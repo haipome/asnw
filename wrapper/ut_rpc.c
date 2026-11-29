@@ -8,7 +8,6 @@
 # include <time.h>
 # include <assert.h>
 # include <endian.h>
-# include <sys/time.h>
 # include <unistd.h>
 
 # include "ut_rpc.h"
@@ -106,7 +105,7 @@ double rpc_monotonic_time(void)
 
 double current_timestamp(void)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (double)tv.tv_sec + tv.tv_usec / 1000000.0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
 }
