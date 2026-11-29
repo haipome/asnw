@@ -20,7 +20,7 @@ it; do not guess a signature.
 |---|---|---|
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
-| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough |
+| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (for processes instead, see "Several threads" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
@@ -163,6 +163,14 @@ program's to lock, or to keep once per thread (set up in
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
 runs on the main thread.
+
+Threads are one of three ways to have several workers. The other two are
+processes: each with a server of its own on the same port (`reuse_port`
+in the cfg, `example/reuse_port_server.c`), or one that accepts and passes
+every connection to a worker (`example/listener_worker.c`). Processes
+share nothing and fail one at a time; threads reach each other's
+connections by id for next to nothing. "Several workers" in the README of
+the repository compares the three.
 
 ## Decisions that are not bugs
 
