@@ -106,6 +106,9 @@ typedef struct nw_ws_svr_cfg {
      * SO_SNDBUF), 0 to keep the system default. see nw_svr_cfg */
     uint32_t read_mem;
     uint32_t write_mem;
+    /* several servers, e.g. one per process, may listen on the same port
+     * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
+    bool reuse_port;
     /* seconds a connection may stay silent before it is closed. anything
      * the client sends counts, including the pong to our ping.
      * 0 for the default, 60 */

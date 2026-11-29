@@ -201,6 +201,9 @@ typedef struct nw_http_svr_cfg {
      * SO_SNDBUF), 0 to keep the system default. see nw_svr_cfg */
     uint32_t read_mem;
     uint32_t write_mem;
+    /* several servers, e.g. one per process, may listen on the same port
+     * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
+    bool reuse_port;
     /* seconds an idle connection is kept open. 0 for the default, 60 */
     double keep_alive_timeout;
     /* seconds a client may take to send a whole request, counted from its

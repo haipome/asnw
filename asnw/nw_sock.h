@@ -157,4 +157,9 @@ int nw_sock_set_no_delay(int sockfd);
 /* allow binding an address still in TIME_WAIT (SO_REUSEADDR) */
 int nw_sock_set_reuse_addr(int sockfd);
 
+/* allow several sockets, each with this option, to be bound to the same
+ * address and port at the same time (SO_REUSEPORT): the kernel spreads the
+ * connections (tcp) or the datagrams (udp) over them. tcp and udp only */
+int nw_sock_set_reuse_port(int sockfd);
+
 # endif

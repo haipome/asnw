@@ -191,6 +191,10 @@ them again without a new reason:
   in the order of the list, and a lost connection sends the client on to
   the next one, not back to the first: which server comes first is said
   by the order the program gives, there is no primary to return to.
+- **`reuse_port` is off by default**, and is one switch of the cfg, not of
+  each bind. Off, because a second server started by mistake must fail to
+  bind, not take a share of the clients. In the cfg, because every program
+  sets its cfg to 0 first and few do so for their binds.
 - **A `nw_addr` can hold a host name** (`NW_SOCK_AF_NAME`), of at most
   `NW_SOCK_MAX_NAME` - 1 characters: the room of a unix path, so that
   sessions are no bigger for it. Only `nw_clt` takes one.
