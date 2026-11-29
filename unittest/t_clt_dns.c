@@ -20,8 +20,8 @@
 static int lookups;                     /* all names together */
 static uint32_t moving_ip = IP(1);
 
-# define ADD(var) __sync_fetch_and_add(&(var), 1)
-# define GET(var) __sync_fetch_and_add(&(var), 0)
+# define ADD(var) __atomic_fetch_add(&(var), 1, __ATOMIC_SEQ_CST)
+# define GET(var) __atomic_load_n(&(var), __ATOMIC_SEQ_CST)
 
 int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)
 {
@@ -41,7 +41,7 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
         ips[count++] = IP(6);           /* takes no connection, and does not say so */
         ips[count++] = IP(1);
     } else if (strcmp(node, "moving.test") == 0) {
-        ips[count++] = __sync_fetch_and_add(&moving_ip, 0);
+        ips[count++] = __atomic_load_n(&moving_ip, __ATOMIC_SEQ_CST);
     } else if (strcmp(node, "slow.test") == 0) {
         usleep(300 * 1000);
         ips[count++] = IP(1);
@@ -307,7 +307,7 @@ int main(void)
     CHECK_EQ(c.peer_ip, IP(1));
     CHECK_EQ(svr1->ses_count, 1);
     CHECK_EQ(GET(lookups), 1);
-    __sync_lock_test_and_set(&moving_ip, IP(3));
+    __atomic_store_n(&moving_ip, IP(3), __ATOMIC_SEQ_CST);
     drop_clients(svr1);
     WAIT(c.connected == 2);
     CHECK_EQ(c.closed, 1);
@@ -318,7 +318,7 @@ int main(void)
     CHECK_EQ(nw_ses_send(&c.clt->ses, "there\n", 6), 0);
     WAIT(c.received == 1);
     /* closed by the application and started again: looked up again too */
-    __sync_lock_test_and_set(&moving_ip, IP(1));
+    __atomic_store_n(&moving_ip, IP(1), __ATOMIC_SEQ_CST);
     CHECK_EQ(nw_clt_stop(c.clt), 0);
     CHECK_EQ(c.closed, 2);
     CHECK_EQ(nw_clt_start(c.clt), 0);

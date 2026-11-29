@@ -94,7 +94,7 @@ static void set_socket_option(nw_clt *clt, int sockfd)
 static void generate_local_path(char *path, size_t size)
 {
     static unsigned int counter;
-    unsigned int seq = __sync_fetch_and_add(&counter, 1);
+    unsigned int seq = __atomic_fetch_add(&counter, 1, __ATOMIC_SEQ_CST);
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     snprintf(path, size, "%s/asnw_dgram_%d_%u_%09ld.sock", P_tmpdir, (int)getpid(), seq, (long)ts.tv_nsec);

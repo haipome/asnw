@@ -26,8 +26,8 @@ static int sleeping, wake_up;
 static int bye_on_close;
 static int fail_start_at = -1;
 
-# define ADD(var) __sync_fetch_and_add(&(var), 1)
-# define GET(var) __sync_fetch_and_add(&(var), 0)
+# define ADD(var) __atomic_fetch_add(&(var), 1, __ATOMIC_SEQ_CST)
+# define GET(var) __atomic_load_n(&(var), __ATOMIC_SEQ_CST)
 
 /* every callback of a connection must run on the worker its id names */
 static void check_thread(nw_ses *ses)

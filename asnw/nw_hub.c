@@ -83,7 +83,7 @@ static __thread nw_hub *hubs_here;
 
 static void shared_unref(struct shared_data *shared)
 {
-    if (__sync_sub_and_fetch(&shared->refs, 1) == 0)
+    if (__atomic_sub_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST) == 0)
         free(shared);
 }
 
@@ -589,7 +589,7 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
             ret = -1;
             continue;
         }
-        __sync_add_and_fetch(&shared->refs, 1);
+        __atomic_add_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST);
         event->shared = shared;
         if (worker_post(worker, event) < 0) {
             event_drop(event);
@@ -658,7 +658,7 @@ int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size
             ret = -1;
             continue;
         }
-        __sync_add_and_fetch(&shared->refs, 1);
+        __atomic_add_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST);
         event->shared = shared;
         event->callback = callback;
         if (worker_post(worker, event) < 0) {

@@ -20,9 +20,9 @@ static void look(nw_ses *ses)
     int read_mem = 0, write_mem = 0;
     CHECK_EQ(nw_sock_get_recv_buf(ses->sockfd, &read_mem), 0);
     CHECK_EQ(nw_sock_get_send_buf(ses->sockfd, &write_mem), 0);
-    __sync_lock_test_and_set(&seen_read, read_mem);
-    __sync_lock_test_and_set(&seen_write, write_mem);
-    __sync_fetch_and_add(&seen, 1);
+    __atomic_store_n(&seen_read, read_mem, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&seen_write, write_mem, __ATOMIC_SEQ_CST);
+    __atomic_fetch_add(&seen, 1, __ATOMIC_SEQ_CST);
 }
 
 static void on_request(nw_ses *ses, nw_http_request *req)
@@ -49,17 +49,17 @@ static int knock(nw_ses *listener, const char *request)
     CHECK(fd >= 0);
     CHECK_EQ(connect(fd, (struct sockaddr *)&addr.in, sizeof(addr.in)), 0);
     CHECK_EQ(send(fd, request, strlen(request), MSG_NOSIGNAL), (ssize_t)strlen(request));
-    __sync_lock_test_and_set(&seen, 0);
-    for (int i = 0; i < 2000 && !__sync_fetch_and_add(&seen, 0); ++i)
+    __atomic_store_n(&seen, 0, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 2000 && !__atomic_load_n(&seen, __ATOMIC_SEQ_CST); ++i)
         ut_run_for(0.005);
-    CHECK_EQ(__sync_fetch_and_add(&seen, 0), 1);
+    CHECK_EQ(__atomic_load_n(&seen, __ATOMIC_SEQ_CST), 1);
     return fd;
 }
 
 static void check(bool set)
 {
-    int read_mem = __sync_fetch_and_add(&seen_read, 0);
-    int write_mem = __sync_fetch_and_add(&seen_write, 0);
+    int read_mem = __atomic_load_n(&seen_read, __ATOMIC_SEQ_CST);
+    int write_mem = __atomic_load_n(&seen_write, __ATOMIC_SEQ_CST);
     if (set) {
         CHECK_EQ(read_mem, READ_MEM * 2);
         CHECK_EQ(write_mem, WRITE_MEM * 2);
