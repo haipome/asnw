@@ -89,7 +89,7 @@ static void on_worker(nw_hub *hub, void *data, size_t size)
 {
     nw_svr *mine = nw_hub_svr(hub);
     if (mine && nw_timer_active(&mine->shrink_timer) && (UT_SHRINK_ALWAYS || mine->shrink_timer.interval == 60.0))
-        __sync_fetch_and_add(&with_timer, 1);
+        __atomic_fetch_add(&with_timer, 1, __ATOMIC_SEQ_CST);
 }
 
 static int knock(void)
@@ -186,9 +186,9 @@ int main(void)
     nw_hub *hub = nw_hub_create(&hc, &ht, NULL);
     CHECK(hub != NULL);
     CHECK_EQ(nw_hub_run_all(hub, on_worker, NULL, 0), 0);
-    for (int i = 0; i < 400 && __sync_fetch_and_add(&with_timer, 0) < 3; ++i)
+    for (int i = 0; i < 400 && __atomic_load_n(&with_timer, __ATOMIC_SEQ_CST) < 3; ++i)
         usleep(5000);
-    CHECK_EQ(__sync_fetch_and_add(&with_timer, 0), 3);
+    CHECK_EQ(__atomic_load_n(&with_timer, __ATOMIC_SEQ_CST), 3);
     nw_hub_release(hub);
 
     svr = ut_svr("tcp@127.0.0.1:0", &st, PKG, NULL);

@@ -8,7 +8,6 @@
 # include <time.h>
 # include <assert.h>
 # include <endian.h>
-# include <sys/time.h>
 # include <unistd.h>
 
 # include "ut_rpc.h"
@@ -44,11 +43,12 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     pkg->magic     = le32toh(pkg->magic);
     pkg->command   = le32toh(pkg->command);
     pkg->pkg_type  = le16toh(pkg->pkg_type);
+    pkg->ext_size  = le16toh(pkg->ext_size);
     pkg->result    = le32toh(pkg->result);
     pkg->sequence  = le32toh(pkg->sequence);
     pkg->req_id    = le64toh(pkg->req_id);
     pkg->body_size = le32toh(pkg->body_size);
-    pkg->ext_size  = le16toh(pkg->ext_size);
+    pkg->resv      = le32toh(pkg->resv);
 
     return pkg_size;
 }
@@ -62,7 +62,7 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg)
         return -1;
 
     /* the packet is put together on the stack, a big one on the heap */
-    char small_buf[4096];
+    char small_buf[65536];
     void *send_buf = small_buf;
     if (pkg_size > sizeof(small_buf)) {
         send_buf = malloc(pkg_size);
@@ -80,11 +80,12 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg)
     pkg->magic     = htole32(RPC_PKG_MAGIC);
     pkg->command   = htole32(pkg->command);
     pkg->pkg_type  = htole16(pkg->pkg_type);
+    pkg->ext_size  = htole16(pkg->ext_size);
     pkg->result    = htole32(pkg->result);
     pkg->sequence  = htole32(pkg->sequence);
     pkg->req_id    = htole64(pkg->req_id);
     pkg->body_size = htole32(pkg->body_size);
-    pkg->ext_size  = htole16(pkg->ext_size);
+    pkg->resv      = 0;
 
     pkg->crc32 = 0;
     pkg->crc32 = htole32(generate_crc32(send_buf, pkg_size));
@@ -104,7 +105,7 @@ double rpc_monotonic_time(void)
 
 double current_timestamp(void)
 {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (double)tv.tv_sec + tv.tv_usec / 1000000.0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
 }

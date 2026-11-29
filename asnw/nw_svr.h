@@ -143,6 +143,11 @@ typedef struct nw_svr_type {
      * a packet for which 0 is returned is dropped; < 0 closes a seqpacket
      * connection and is only reported (on_error_msg) for dgram.
      *
+     * a message whose size it returns goes to on_recv_pkg at once and
+     * exactly once, and is never decoded again: decode_pkg may rewrite
+     * it in place (a header to host byte order ...). data for which it
+     * returns 0 is decoded again later and must be left as it is.
+     *
      * must not close the session or send on it */
     int (*decode_pkg)(nw_ses *ses, void *data, size_t max);
     /* optional
@@ -273,7 +278,8 @@ typedef struct nw_svr {
 /* create a server. cfg and type are copied. the sockets are created here
  * but nothing is bound yet. privdata is stored in nw_svr privdata.
  * return NULL if cfg or type is incomplete (no bind, max_pkg_size 0, a
- * `must` callback missing), a socket can't be created or memory runs out */
+ * `must` callback missing), a bind is the name of a host (a server can't
+ * listen on one), a socket can't be created or memory runs out */
 nw_svr *nw_svr_create(nw_svr_cfg *cfg, nw_svr_type *type, void *privdata);
 
 /* bind every address and start accepting / receiving. return 0, or -1 with

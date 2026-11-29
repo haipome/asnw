@@ -20,7 +20,7 @@ static int ran, finished, cleaned, follow_ups;
 
 static void on_job(nw_job_entry *entry, void *privdata)
 {
-    __sync_fetch_and_add(&ran, 1);
+    __atomic_fetch_add(&ran, 1, __ATOMIC_SEQ_CST);
     entry->result = (void *)(uintptr_t)(entry->id * 3 + 1);
 }
 

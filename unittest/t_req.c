@@ -337,7 +337,7 @@ static void *other_thread(void *arg)
         }
     }
     nw_loop_release();
-    __sync_fetch_and_add(&other_done, 1);
+    __atomic_fetch_add(&other_done, 1, __ATOMIC_SEQ_CST);
     return NULL;
 }
 
@@ -700,7 +700,7 @@ int main(void)
     struct result other;
     memset(&other, 0, sizeof(other));
     CHECK_EQ(pthread_create(&thread, NULL, other_thread, &other), 0);
-    for (int i = 0; i < 3000 && !__sync_fetch_and_add(&other_done, 0); ++i)
+    for (int i = 0; i < 3000 && !__atomic_load_n(&other_done, __ATOMIC_SEQ_CST); ++i)
         ut_run_for(0.01);
     CHECK_EQ(pthread_join(thread, NULL), 0);
     CHECK_EQ(other.calls, 1);

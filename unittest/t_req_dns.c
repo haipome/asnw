@@ -21,10 +21,10 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
 {
     uint32_t ips[4];
     int count = 0;
-    __sync_fetch_and_add(&lookups, 1);
+    __atomic_fetch_add(&lookups, 1, __ATOMIC_SEQ_CST);
     /* asked for the port of the url, and for tcp only */
     if (atoi(service) != port || hints == NULL || hints->ai_socktype != SOCK_STREAM)
-        __sync_fetch_and_add(&wrong, 1);
+        __atomic_fetch_add(&wrong, 1, __ATOMIC_SEQ_CST);
     if (strcmp(node, "two.test") == 0) {
         ips[count++] = IP(2);           /* nobody there */
         ips[count++] = IP(3);           /* nor there */
@@ -154,7 +154,7 @@ int main(void)
     fetch("127.0.0.1", 5.0);
     CHECK_EQ(last_error, NW_REQ_ERR_RESOLVE);
 
-    CHECK_EQ(__sync_fetch_and_add(&wrong, 0), 0);
+    CHECK_EQ(__atomic_load_n(&wrong, __ATOMIC_SEQ_CST), 0);
     nw_http_svr_release(http);
     nw_loop_release();
     return 0;

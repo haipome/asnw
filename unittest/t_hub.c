@@ -26,8 +26,8 @@ static int sleeping, wake_up;
 static int bye_on_close;
 static int fail_start_at = -1;
 
-# define ADD(var) __sync_fetch_and_add(&(var), 1)
-# define GET(var) __sync_fetch_and_add(&(var), 0)
+# define ADD(var) __atomic_fetch_add(&(var), 1, __ATOMIC_SEQ_CST)
+# define GET(var) __atomic_load_n(&(var), __ATOMIC_SEQ_CST)
 
 /* every callback of a connection must run on the worker its id names */
 static void check_thread(nw_ses *ses)
@@ -186,13 +186,12 @@ static void clt_on_connect(nw_ses *ses, bool result)
     CHECK_EQ(nw_ses_send(ses, "echo\n", 5), 0);
 }
 
-static int clt_on_close(nw_ses *ses)
+static void clt_on_close(nw_ses *ses)
 {
     struct client *c = ses->privdata;
     c->closed++;
     c->last_before_close = c->last == 1;
     nw_clt_stop(c->clt);       /* stay closed */
-    return 0;
 }
 
 static void clt_on_recv_pkg(nw_ses *ses, void *data, size_t size)
