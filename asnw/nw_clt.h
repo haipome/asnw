@@ -127,21 +127,6 @@ typedef struct nw_clt_type {
     int (*decode_pkg)(nw_ses *ses, void *data, size_t max);
     /* optional
      *
-     * called once each time the connection is lost, an attempt to connect
-     * has failed (after on_connect with false), or nw_clt_stop is called.
-     * the place to fail the requests that were waiting for a reply.
-     *
-     * the connection is over when this is called: nw_ses_send returns -1.
-     * the client goes on by itself afterwards, unless nw_clt_stop is
-     * called from here: that means "stay closed" */
-    void (*on_close)(nw_ses *ses);
-    /* optional
-     *
-     * called when everything that was queued has been written to the
-     * socket, see on_drain in nw_svr_type */
-    void (*on_drain)(nw_ses *ses);
-    /* optional
-     *
      * called when an attempt to connect ends. result true: connected, the
      * client can send, ses->peer_addr tells to which server. result
      * false: none of the servers could be reached, on_error_msg has said
@@ -150,6 +135,16 @@ typedef struct nw_clt_type {
      * a dgram client is only told, with true, when its server was given by
      * name: the lookup is done */
     void (*on_connect)(nw_ses *ses, bool result);
+    /* optional
+     *
+     * called once each time the connection is lost, an attempt to connect
+     * has failed (after on_connect with false), or nw_clt_stop is called.
+     * the place to fail the requests that were waiting for a reply.
+     *
+     * the connection is over when this is called: nw_ses_send returns -1.
+     * the client goes on by itself afterwards, unless nw_clt_stop is
+     * called from here: that means "stay closed" */
+    void (*on_close)(nw_ses *ses);
     /* must
      *
      * called for every full message, put your business logic here. data is
@@ -167,6 +162,11 @@ typedef struct nw_clt_type {
      * connection, which is over then (stream, seqpacket: on_close is
      * called next). msg is only valid during the call */
     void (*on_error_msg)(nw_ses *ses, const char *msg);
+    /* optional
+     *
+     * called when everything that was queued has been written to the
+     * socket, see on_drain in nw_svr_type */
+    void (*on_drain)(nw_ses *ses);
 } nw_clt_type;
 
 /* the fields are for reading only */
