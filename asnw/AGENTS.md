@@ -1,9 +1,10 @@
 # asnw: notes for AI agents
 
 asnw is an asynchronous network library in C on top of libev
-(github.com/haipome/asnw). This directory is the whole library. The only
-dependencies are libev and pthread. Link with `-lasnw -lev -lpthread`, or
-compile the `.c` files of this directory into the program.
+(github.com/haipome/asnw), for Linux, built with gcc or clang. This
+directory is the whole library. The only dependencies are libev and
+pthread. `make` in this directory builds `libasnw.a`: link with
+`-lasnw -lev -lpthread`, or compile the `.c` files into the program.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -20,7 +21,7 @@ it; do not guess a signature.
 |---|---|---|
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
-| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (for processes instead, see "Several threads" below) |
+| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (or several processes, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
@@ -89,7 +90,9 @@ gives them), `nw_clt_type`, `nw_clt_create`, `nw_clt_start`. An
 HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 `nw_http_reply_body` or `nw_http_reply`. Complete examples are in the
 `example/` directory of the repository: `echo_server.c`, `ping_clt.c`,
-`http_server.c`, `ws_server.c`, `hub_server.c`, `req_get.c`.
+`http_server.c`, `ws_server.c`, `hub_server.c`, `req_get.c`,
+`reuse_port_server.c`, and `tcp_proxy.c` for flow control and for a
+server connection and a client that belong together.
 
 ## Rules that are easy to get wrong
 
@@ -97,8 +100,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    client, timer, job pool) belongs to that thread and its callbacks run
    there, inside `nw_loop_run`. Never touch an object of another thread.
    The functions that may be called from any thread say so in their
-   header: `nw_job_add`, the `nw_hub_*` send / close / post functions,
-   `nw_http_reply_id`, the `nw_ws_*_id` and broadcast functions.
+   header: `nw_job_add`, `nw_hub_send` / `close` / `shutdown` /
+   `broadcast` / `run`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
+   functions.
 
 2. **Never block in a callback.** No sleep, no blocking read, no database
    call, no `getaddrinfo`. Blocking work goes to `nw_job`, a URL to
@@ -123,7 +127,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    connection it is closed already. 0 means sent or queued, not delivered.
 
 7. **`nw_svr_close` drops what was not sent yet.** To say something
-   last, send it and call `nw_svr_shutdown`.
+   last, send it and call `nw_svr_shutdown`. It waits 2 seconds at most:
+   with a lot still queued, wait for `on_drain` first.
 
 8. **Sending is not limited by default.** `buf_limit` 0 queues without
    bound. A program that sends a lot to slow peers looks at
@@ -134,7 +139,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    sending. `on_close` is called once per lost connection or failed
    attempt; the client goes on by itself: to the next server of its list
    at once, and after `reconnect_timeout` seconds when all of them have
-   failed.
+   failed. To stay closed, call `nw_clt_stop` in `on_close`. A datagram
+   client only ever uses the first server of its list.
 
 10. **Release order.** Release what adds work before what does it: a hub
     or server before the `nw_job` its callbacks add to. `nw_loop_release`
@@ -151,7 +157,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
     `nw_svr_create`. For a client `ses->privdata` is what was given to
     `nw_clt_create`.
 
-## Several threads
+## Several workers
 
 `nw_hub` (or `thread_count` in the cfg of `nw_http` / `nw_ws`) gives each
 connection to one of N worker threads, where all its callbacks run. The
@@ -171,6 +177,10 @@ every connection to a worker (`example/listener_worker.c`). Processes
 share nothing and fail one at a time; threads reach each other's
 connections by id for next to nothing. "Several workers" in the README of
 the repository compares the three.
+
+A program that forks does so before it uses anything of the library, and
+every process creates its own objects: a child does not take the threads
+of its parent along.
 
 ## Decisions that are not bugs
 
@@ -208,12 +218,34 @@ them again without a new reason:
   sessions are no bigger for it. Only `nw_clt` takes one.
 - **No TLS, no HTTP/2, no general HTTP client.** `nw_req` is GET and POST
   over plain HTTP inside a trusted network, on purpose: no https, no
-  request headers, no retries. Put a proxy in front for TLS, use libcurl
-  for a real client.
+  request headers, no retries. For TLS put a proxy in front of a server
+  and a local forwarder (stunnel ...) in front of a client; use libcurl
+  for a real HTTP client.
+- **`nw_ws` does not check that a text message is valid UTF-8.** It is
+  listed as not supported in `nw_ws.h`. A program that passes the text of
+  one client on to browsers checks it first, as a browser closes its
+  connection on text that is not UTF-8; one that parses what it receives
+  has no need to.
+- **`nw_ses_send` takes one block, and per connection data comes from
+  `on_privdata_alloc` only.** A send of several parts (`writev`) and a
+  `privdata_size` in the type were looked at and left out: each saves the
+  layers above a few lines and gives the core a second way to do one
+  thing. A protocol puts its header and payload together itself.
+- **`nw_dns` and `nw_req` start two threads for each loop thread that uses
+  them**, not one pool shared by all: nothing is shared between loop
+  threads, and each stops its own in `nw_loop_release`.
+- **A struct is cast from the libev watcher that is its first member**
+  (`nw_ses`, `nw_timer`). It is the convention of libev and needs no
+  assert.
+- **The code is GNU C11 for Linux**: `void *` arithmetic, `%m`, `__thread`,
+  `accept4`, `<endian.h>`. It does not build as ISO C and is not meant to.
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one
   timer that walks the connections.
 - **`wrapper/ut_rpc`** in the repository is an example of a protocol on
-  top of the library, not something to build production systems on.
+  top of the library, not something to build production systems on. Its
+  header is a packed struct (`#pragma pack(1)`) that `rpc_decode` reads
+  and converts to host byte order where it lies in the read buffer,
+  without a copy: rule 5 allows it, and it is on purpose.
 - **Plain C, kept simple.** No C++, no new dependency, no configuration
   knob without a user for it. A fixed constant beats an option.
 
@@ -274,9 +306,9 @@ Words that mean one thing each:
 Style, as in the existing files: 4 spaces, `# include` and `# define` with
 a space after `#`, `snake_case` with the `nw_` prefix for everything
 public, static helpers without it, no braces around a single statement
-that stands alone, no cast where a `void *` is assigned. Comments are
-short lower-case English
-and say why, not what. A public function or callback is documented in the
+that stands alone, no cast where a `void *` is assigned. Atomic operations
+are written with `__atomic_*`. Comments are short lower-case English and
+say why, not what. A public function or callback is documented in the
 header, where its users look.
 
 The tests are in the repository, not in this directory. From its root:
