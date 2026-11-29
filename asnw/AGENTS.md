@@ -115,7 +115,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    (parsed in place), a `nw_req_response`, a `nw_job_entry`. Copy what you keep.
 
 5. **`decode_pkg` only tells where a message ends.** It must not send,
-   close, or keep state about the connection.
+   close, or keep state about the connection. A message it accepts goes to
+   `on_recv_pkg` at once and exactly once, so it may rewrite that message in
+   place; data it returns 0 for is decoded again and must be left as it is.
 
 6. **After `nw_ses_send` returns -1, do not use the session**: for a
    connection it is closed already. 0 means sent or queued, not delivered.
@@ -249,7 +251,7 @@ Words that mean one thing each:
 | `pkg` | One message of the application on a `nw_svr` or `nw_clt` | `decode_pkg`, `on_recv_pkg` |
 | `body` | The payload of an HTTP message | `req->body`, `body_size` |
 | `bind` | An address a server listens on | `binds`, `bind_count` |
-| `name` | The name of a server to connect to | `cfg.name`, `NW_DNS_MAX_NAME` |
+| `name` | The name of a server to connect to | `tcp@db.internal:5432`, `NW_SOCK_MAX_NAME` |
 | `local`, `peer` | The two ends of a socket | `ses->local_addr`, `ses->peer_addr` |
 | `ses` | A connection, in the names of a server | `ses_count`, `nw_svr_get` returns one |
 | `post` | The HTTP method | `nw_req_post` |

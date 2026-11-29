@@ -143,6 +143,11 @@ typedef struct nw_svr_type {
      * a packet for which 0 is returned is dropped; < 0 closes a seqpacket
      * connection and is only reported (on_error_msg) for dgram.
      *
+     * a message whose size it returns goes to on_recv_pkg at once and
+     * exactly once, and is never decoded again: decode_pkg may rewrite
+     * it in place (a header to host byte order ...). data for which it
+     * returns 0 is decoded again later and must be left as it is.
+     *
      * must not close the session or send on it */
     int (*decode_pkg)(nw_ses *ses, void *data, size_t max);
     /* optional
