@@ -1,9 +1,10 @@
 # asnw: notes for AI agents
 
 asnw is an asynchronous network library in C on top of libev
-(github.com/haipome/asnw). This directory is the whole library. The only
-dependencies are libev and pthread. Link with `-lasnw -lev -lpthread`, or
-compile the `.c` files of this directory into the program.
+(github.com/haipome/asnw), for Linux, built with gcc or clang. This
+directory is the whole library. The only dependencies are libev and
+pthread. `make` in this directory builds `libasnw.a`: link with
+`-lasnw -lev -lpthread`, or compile the `.c` files into the program.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -20,7 +21,7 @@ it; do not guess a signature.
 |---|---|---|
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
-| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough |
+| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (or several processes, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
@@ -87,9 +88,8 @@ A client is the same with `nw_clt_cfg` (`addrs` and `addr_count`: one
 server or several, each an address or a name, as `nw_sock_addr_parse`
 gives them), `nw_clt_type`, `nw_clt_create`, `nw_clt_start`. An
 HTTP server sets `on_request` in `nw_http_svr_type` and answers with
-`nw_http_reply_body` or `nw_http_reply`. Complete examples are in the
-`example/` directory of the repository: `echo_server.c`, `ping_clt.c`,
-`http_server.c`, `ws_server.c`, `hub_server.c`, `req_get.c`.
+`nw_http_reply_body` or `nw_http_reply`. Complete programs are in the
+`example/` directory of the repository.
 
 ## Rules that are easy to get wrong
 
@@ -97,8 +97,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    client, timer, job pool) belongs to that thread and its callbacks run
    there, inside `nw_loop_run`. Never touch an object of another thread.
    The functions that may be called from any thread say so in their
-   header: `nw_job_add`, the `nw_hub_*` send / close / post functions,
-   `nw_http_reply_id`, the `nw_ws_*_id` and broadcast functions.
+   header: `nw_job_add`, `nw_hub_send` / `close` / `shutdown` /
+   `broadcast` / `run`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
+   functions.
 
 2. **Never block in a callback.** No sleep, no blocking read, no database
    call, no `getaddrinfo`. Blocking work goes to `nw_job`, a URL to
@@ -123,7 +124,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    connection it is closed already. 0 means sent or queued, not delivered.
 
 7. **`nw_svr_close` drops what was not sent yet.** To say something
-   last, send it and call `nw_svr_shutdown`.
+   last, send it and call `nw_svr_shutdown`. It waits 2 seconds at most:
+   with a lot still queued, wait for `on_drain` first.
 
 8. **Sending is not limited by default.** `buf_limit` 0 queues without
    bound. A program that sends a lot to slow peers looks at
@@ -134,7 +136,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    sending. `on_close` is called once per lost connection or failed
    attempt; the client goes on by itself: to the next server of its list
    at once, and after `reconnect_timeout` seconds when all of them have
-   failed.
+   failed. To stay closed, call `nw_clt_stop` in `on_close`. A datagram
+   client only ever uses the first server of its list.
 
 10. **Release order.** Release what adds work before what does it: a hub
     or server before the `nw_job` its callbacks add to. `nw_loop_release`
@@ -151,7 +154,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
     `nw_svr_create`. For a client `ses->privdata` is what was given to
     `nw_clt_create`.
 
-## Several threads
+## Several workers
 
 `nw_hub` (or `thread_count` in the cfg of `nw_http` / `nw_ws`) gives each
 connection to one of N worker threads, where all its callbacks run. The
@@ -164,96 +167,91 @@ For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
 runs on the main thread.
 
+The workers can be processes instead: with `reuse_port` set in the cfg,
+every process has a server of its own on the same port. Fork before
+anything of the library is used: a child does not take the threads of its
+parent along.
+
 ## Decisions that are not bugs
 
 These were considered and decided. Do not "fix" them, and do not propose
 them again without a new reason:
 
 - **Nothing is freed at the moment it is given back to a pool or a
-  cache.** The library relies on it: memory returned to a `nw_cache` or
-  `nw_buf_pool` stays readable (a session is still read after it is
-  closed, a callback that closed its connection still reads its message,
-  an iterator steps off a deleted entry). Freeing it there creates
-  use-after-free; it has been tried. Memory is given back later and from
-  a timer only: every `nw_svr` calls `nw_buf_pool_shrink` for its bufs and
-  `nw_cache_shrink` for its sessions once a minute, keeping as many free
-  ones as are in use and at least 64. That policy lives in `nw_svr.c`, the
-  two functions only take the number to keep. The other caches (dict
-  entries, `nw_state`, `nw_job`, the connections of `nw_http` and `nw_ws`)
-  and the pool of a client are not shrunk: they are small, or have no
-  timer of their own to do it from.
+  cache.** The library relies on it: such memory stays readable (a session
+  is still read after it is closed, a callback that closed its connection
+  still reads its message, an iterator steps off a deleted entry). Freeing
+  it there creates use-after-free; it has been tried. Memory is given back
+  from a timer only: once a minute every `nw_svr` shrinks its bufs and its
+  sessions, keeping as many free ones as are in use and at least 64. The
+  other caches and the pool of a client are small and are not shrunk.
 - **`buf_limit` defaults to unlimited**, and there is no built-in rate
   limiting or backpressure policy. That belongs to the program.
 - **`nw_clt` has no reconnect backoff, no idle timeout and no heartbeat.**
   Connections between services are few; heartbeats belong to the protocol
-  above (see `wrapper/ut_rpc_clt.c` in the repository).
-- **`nw_clt` has no preference among its servers.** They have their turn
-  in the order of the list, and a lost connection sends the client on to
-  the next one, not back to the first: which server comes first is said
-  by the order the program gives, there is no primary to return to.
+  above.
+- **`nw_clt` has no preference among its servers.** A lost connection
+  sends it on to the next one of the list, not back to the first.
+- **`reuse_port` is off by default**, so that a second server started by
+  mistake fails to bind. It is a switch of the cfg, which every program
+  sets to 0 first, not of each bind.
 - **A `nw_addr` can hold a host name** (`NW_SOCK_AF_NAME`), of at most
   `NW_SOCK_MAX_NAME` - 1 characters: the room of a unix path, so that
   sessions are no bigger for it. Only `nw_clt` takes one.
 - **No TLS, no HTTP/2, no general HTTP client.** `nw_req` is GET and POST
-  over plain HTTP inside a trusted network, on purpose: no https, no
-  request headers, no retries. Put a proxy in front for TLS, use libcurl
-  for a real client.
+  over plain HTTP inside a trusted network: no https, no request headers,
+  no retries. TLS is for a proxy or a forwarder in front.
+- **`nw_ws` does not check that a text message is valid UTF-8.** A program
+  that passes the text of one client on to browsers checks it first.
+- **`nw_ses_send` takes one block, and per connection data comes from
+  `on_privdata_alloc`.** A send of several parts and a `privdata_size`
+  were left out: a second way to do one thing.
+- **`nw_dns` and `nw_req` start two threads for each loop thread that uses
+  them**, not one pool for all: loop threads share nothing.
+- **A struct is cast from the libev watcher that is its first member**
+  (`nw_ses`, `nw_timer`): the convention of libev, no assert needed.
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one
   timer that walks the connections.
-- **`wrapper/ut_rpc`** in the repository is an example of a protocol on
-  top of the library, not something to build production systems on.
-- **Plain C, kept simple.** No C++, no new dependency, no configuration
-  knob without a user for it. A fixed constant beats an option.
+- **Plain C for Linux, kept simple.** GNU C11 (`void *` arithmetic, `%m`,
+  `__thread`), no C++, no new dependency, no configuration knob without a
+  user for it. A fixed constant beats an option.
 
 ## Names
 
-New names follow the ones that exist. The patterns:
+New names follow the ones that exist:
 
 - **Functions** are `nw_<module>_<verb>`, types `nw_<module>`, its config
-  `nw_<module>_cfg`, its set of callbacks `nw_<module>_type`, a single
-  callback `nw_<module>_callback`, an iterator `nw_<module>_iterator` with
-  `nw_<module>_iter_init` and `nw_<module>_next`. No `_t` suffix.
-- **Life of an object**: `create`, `start`, `stop`, `release`, for
-  servers and clients alike. `stop` and `release` act on the object,
-  `close` and `shutdown` on one of its connections: `close` drops it now,
-  `shutdown` closes it once what is pending was sent (`nw_svr_close`,
-  `nw_svr_shutdown`, `nw_hub_close`). `free` gives an item back to a pool
-  (`nw_buf_free`), `cancel` forgets something asynchronous
-  (`nw_dns_cancel`).
-- **Callbacks** start with `on_`. The one exception is `decode_pkg`, which
-  is a question, not an event. A connection of a server opens and closes:
-  `on_open`, `on_close`, in `nw_svr`, `nw_hub`, `nw_http` and `nw_ws`. A
-  client connects, or fails to: `on_connect(ses, result)`, `on_close`.
+  `nw_<module>_cfg`, its callbacks `nw_<module>_type`, a single callback
+  `nw_<module>_callback`. No `_t` suffix.
+- **Life of an object**: `create`, `start`, `stop`, `release`. `close` and
+  `shutdown` act on one connection: `close` drops it now, `shutdown`
+  closes it once what is pending was sent. `free` gives an item back to a
+  pool, `cancel` forgets something asynchronous.
+- **Callbacks** start with `on_`, except `decode_pkg`, which is a question,
+  not an event. A connection of a server opens and closes (`on_open`,
+  `on_close`); a client connects, or fails to (`on_connect`, `on_close`).
 - **By id**: a function that takes an id instead of a `nw_ses` gets the
-  `_id` suffix only when the `nw_ses` version has the same name:
-  `nw_http_reply` / `nw_http_reply_id`. `nw_svr_send` and `nw_hub_send`
-  take an id and need no suffix, their `nw_ses` version being
-  `nw_ses_send`.
-- **Limits** are `max_<unit>_size` in a cfg (`max_pkg_size`,
-  `max_request_size`, `max_message_size`) and `NW_<MODULE>_MAX_<WHAT>` as
+  `_id` suffix only when the `nw_ses` version has the same name
+  (`nw_http_reply` / `nw_http_reply_id`, but `nw_svr_send`).
+- **Limits** are `max_<unit>_size` in a cfg and `NW_<MODULE>_MAX_<WHAT>` as
   constants; a default is `NW_<MODULE>_DEFAULT_<WHAT>`. Times are seconds
   in a `double`, called `<what>_timeout` or `<what>_interval`.
 - **Parameters**: bytes are `data, size`, never `len`. The pointer of the
-  user is `privdata`. An array is a plural with its count: `binds` and
-  `bind_count`, `headers` and `header_count`.
+  user is `privdata`. An array is a plural with its count: `binds`,
+  `bind_count`.
 
 Words that mean one thing each:
 
 | Word | Means | As in |
 |---|---|---|
-| `request`, `response` | The two HTTP messages, as nouns | `nw_http_request`, `nw_req_response`, `on_request` |
-| `reply` | To answer the peer, as a verb | `nw_http_reply`, `nw_http_reply_body` |
+| `request`, `response` | The two HTTP messages, as nouns | `nw_http_request`, `nw_req_response` |
+| `reply` | To answer the peer, as a verb | `nw_http_reply` |
 | `req`, `rsp` | Variables and parameters only, never part of a type | `nw_http_response *rsp` |
-| `result` | What a job produced | `entry->result` |
-| `query` | A name lookup on its way | `nw_dns_query` |
-| `msg` | The text of an error, for a person | `on_error_msg`, `rsp->error_msg` |
+| `msg` | The text of an error, for a person | `on_error_msg` |
 | `message` | A WebSocket message | `on_message`, `max_message_size` |
 | `pkg` | One message of the application on a `nw_svr` or `nw_clt` | `decode_pkg`, `on_recv_pkg` |
-| `body` | The payload of an HTTP message | `req->body`, `body_size` |
-| `bind` | An address a server listens on | `binds`, `bind_count` |
-| `name` | The name of a server to connect to | `tcp@db.internal:5432`, `NW_SOCK_MAX_NAME` |
-| `local`, `peer` | The two ends of a socket | `ses->local_addr`, `ses->peer_addr` |
-| `ses` | A connection, in the names of a server | `ses_count`, `nw_svr_get` returns one |
+| `name` | The name of a server to connect to | `NW_SOCK_MAX_NAME` |
+| `ses` | A connection, in the names of a server | `ses_count` |
 | `post` | The HTTP method | `nw_req_post` |
 | `run` | To have a function called on another thread | `nw_hub_run` |
 
@@ -262,9 +260,9 @@ Words that mean one thing each:
 Style, as in the existing files: 4 spaces, `# include` and `# define` with
 a space after `#`, `snake_case` with the `nw_` prefix for everything
 public, static helpers without it, no braces around a single statement
-that stands alone, no cast where a `void *` is assigned. Comments are
-short lower-case English
-and say why, not what. A public function or callback is documented in the
+that stands alone, no cast where a `void *` is assigned. Atomic operations
+are written with `__atomic_*`. Comments are short lower-case English and
+say why, not what. A public function or callback is documented in the
 header, where its users look.
 
 The tests are in the repository, not in this directory. From its root:

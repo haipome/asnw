@@ -120,6 +120,18 @@ typedef struct nw_svr_cfg {
      * before it times out: on_timeout is called if set, otherwise the
      * connection is closed. 0 for no timeout */
     double idle_timeout;
+    /* optional (SO_REUSEPORT)
+     *
+     * several servers may listen on the same address and port at the same
+     * time, as long as every one of them sets this: the kernel spreads the
+     * connections (or the datagrams) over them, about evenly. it is the
+     * way to run several processes of one server on one port, each with
+     * its own nw_svr and no relation to the others. for the tcp and udp
+     * binds; a unix bind is not affected.
+     *
+     * off by default, so that a second server started by mistake fails to
+     * bind instead of quietly taking a share of the clients */
+    bool reuse_port;
 } nw_svr_cfg;
 
 typedef struct nw_svr_type {

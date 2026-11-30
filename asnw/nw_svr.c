@@ -132,7 +132,7 @@ static void need_timer(nw_svr *svr, double period)
     set_timer(svr, interval);
 }
 
-static int create_socket(int family, int sock_type)
+static int create_socket(int family, int sock_type, bool reuse_port)
 {
     int sockfd = socket(family, sock_type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (sockfd < 0)
@@ -140,6 +140,13 @@ static int create_socket(int family, int sock_type)
     if (nw_sock_set_reuse_addr(sockfd) < 0) {
         close(sockfd);
         return -1;
+    }
+    /* the kernel has it for tcp and udp only */
+    if (reuse_port && (family == AF_INET || family == AF_INET6)) {
+        if (nw_sock_set_reuse_port(sockfd) < 0) {
+            close(sockfd);
+            return -1;
+        }
     }
     if (sock_type == SOCK_STREAM && (family == AF_INET || family == AF_INET6)) {
         if (nw_sock_set_no_delay(sockfd) < 0) {
@@ -376,7 +383,7 @@ nw_svr *nw_svr_create(nw_svr_cfg *cfg, nw_svr_type *type, void *privdata)
     svr->privdata = privdata;
     for (uint32_t i = 0; i < svr->bind_count; ++i) {
         nw_ses *ses = &svr->binds[i];
-        int sockfd = create_socket(cfg->binds[i].addr.family, cfg->binds[i].sock_type);
+        int sockfd = create_socket(cfg->binds[i].addr.family, cfg->binds[i].sock_type, cfg->reuse_port);
         if (sockfd < 0) {
             svr_free(svr);
             return NULL;
