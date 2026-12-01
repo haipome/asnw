@@ -68,6 +68,13 @@
  * nw_ws_svr_create or with the one of any worker: they act at once for a
  * connection of the calling thread and are queued for the others.
  *
+ * the thread that created the server has none of the connections. to
+ * learn something about them it asks the workers with nw_hub_run, on the
+ * hub field of the server, see nw_hub.h. in its on_job, on a worker,
+ * nw_hub_svr(hub) is the raw_svr of that worker and
+ * nw_hub_svr(hub)->privdata its nw_ws_svr. (the privdata of the hub
+ * itself is the server nw_ws_svr_create returned, not yours.)
+ *
  * what is not supported
  *
  *   - TLS (wss): put a reverse proxy in front

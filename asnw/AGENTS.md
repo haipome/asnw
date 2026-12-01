@@ -24,6 +24,7 @@ it; do not guess a signature.
 | `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (or several processes, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
+| `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
 | `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
@@ -163,6 +164,21 @@ shared between connections is then used by several threads and is the
 program's to lock, or to keep once per thread (set up in
 `on_thread_start`). To reach a connection of another thread, use its id.
 
+The hub thread has none of the connections. To learn something about
+them it asks the workers:
+`nw_hub_run(hub, on_job, on_finish, on_cleanup, privdata)` runs `on_job`
+once on every worker, then `on_finish` and `on_cleanup` once, back on the
+hub thread. Only the hub thread may call it. `privdata` is passed on as it
+is, nothing is copied: give it a place for every worker, which each fills
+in for itself, read it in `on_finish` and free it in `on_cleanup`. As in a
+`nw_job`, `on_cleanup` is the one that is always called: releasing the hub
+skips `on_finish`. Both may be NULL.
+
+A layer with a protocol of its own (`nw_ws`, `nw_http`) sets `on_send` in
+the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
+given to it on the worker of the connection, in place of being sent as it
+is.
+
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
 runs on the main thread.
@@ -253,7 +269,7 @@ Words that mean one thing each:
 | `name` | The name of a server to connect to | `NW_SOCK_MAX_NAME` |
 | `ses` | A connection, in the names of a server | `ses_count` |
 | `post` | The HTTP method | `nw_req_post` |
-| `run` | To have a function called on another thread | `nw_hub_run` |
+| `run` | To have a function called on the worker threads | `nw_hub_run` |
 
 ## Changing the library
 

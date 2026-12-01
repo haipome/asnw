@@ -85,7 +85,7 @@ static void on_fast_timer(nw_timer *timer, void *privdata)
 /* the servers of a hub are never started: they have the timer too */
 static int with_timer;
 
-static void on_worker(nw_hub *hub, void *data, size_t size)
+static void on_worker(nw_hub *hub, void *privdata)
 {
     nw_svr *mine = nw_hub_svr(hub);
     if (mine && nw_timer_active(&mine->shrink_timer) && (UT_SHRINK_ALWAYS || mine->shrink_timer.interval == 60.0))
@@ -185,7 +185,7 @@ int main(void)
     ht.svr = st;
     nw_hub *hub = nw_hub_create(&hc, &ht, NULL);
     CHECK(hub != NULL);
-    CHECK_EQ(nw_hub_run_all(hub, on_worker, NULL, 0), 0);
+    CHECK_EQ(nw_hub_run(hub, on_worker, NULL, NULL, NULL), 0);
     for (int i = 0; i < 400 && __atomic_load_n(&with_timer, __ATOMIC_SEQ_CST) < 3; ++i)
         usleep(5000);
     CHECK_EQ(__atomic_load_n(&with_timer, __ATOMIC_SEQ_CST), 3);

@@ -38,6 +38,7 @@ Protocols built on the core, which knows nothing about them:
 |--------|------------|
 | `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. |
 | `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. |
+| `nw_cli` | A command line for the people who run the program: connect with telnet or nc, type a command, get its answer. |
 
 ## Build
 
@@ -228,6 +229,58 @@ int main(void)
 - **Keeping connections alive.** With `ping_interval` set the server pings silent clients; one that stays silent for `idle_timeout` is closed.
 - **Not supported:** TLS, compression (it is declined, clients fall back), UTF-8 validation of text messages, plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
 
+## A command line
+
+`nw_cli` listens on an address of its own, and what is typed there runs a command of the program: to look at its state, change a setting, close a connection.
+
+```c
+# include <string.h>
+# include "nw_cli.h"
+
+static int verbose;
+
+static void on_verbose(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc == 2)
+        verbose = strcmp(argv[1], "on") == 0;
+    nw_cli_printf(ses, "verbose is %s\n", verbose ? "on" : "off");
+}
+
+int main(void)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    nw_sock_addr_parse("tcp@127.0.0.1:7000", &bind.addr, &bind.sock_type);
+
+    nw_cli_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+
+    nw_cli *cli = nw_cli_create(&cfg, NULL, NULL);
+    nw_cli_add_cmd(cli, "verbose", "show or set it: verbose [on|off]", on_verbose);
+    nw_cli_start(cli);
+    nw_loop_run();
+    return 0;
+}
+```
+
+```
+$ telnet 127.0.0.1 7000
+help
+help     list the commands
+quit     close the connection
+verbose  show or set it: verbose [on|off]
+verbose on
+verbose is on
+```
+
+- **A line is a command and its arguments**, split at blanks and handed over as `argc` and `argv`. An argument with blanks in it goes in quotes, `"..."` or `'...'`.
+- **`help` and `quit` are there from the start.** `help` lists the commands in order, each with the line given to `nw_cli_add_cmd`.
+- **Commands run on the thread of the loop**, like every other callback: they use what lives on that thread directly, and must not block. To answer later, keep `ses->id`. On a `nw_hub` that thread is the hub thread, and a command asks the workers with `nw_hub_run` and answers in its `on_finish`; `example/hub_server` has one.
+- **telnet and nc both work**, `nc -U` for a unix socket; ctrl-c in telnet is harmless. A script can use it too: `echo stat | nc -q1 127.0.0.1 7000`, or, for a command that answers later, `(echo stat; sleep 1) | nc -q0 127.0.0.1 7000`, since a connection is closed when its peer has finished sending.
+- **There is no password.** Whoever can connect can run every command: listen on 127.0.0.1 or on a unix socket, never on an address that others reach.
+
 ## Addresses
 
 Addresses are written `protocol@address` and parsed with `nw_sock_addr_parse`:
@@ -287,7 +340,7 @@ One thread with one loop serves a lot. When it is not enough, or when one failur
 
 Threads are for connections that talk to each other across workers (a chat, a push by id): a message to another thread costs next to nothing. Processes are for workers that have nothing to say to each other, and they fail one at a time. Of the two ways to have processes, `reuse_port` is the simple one, and the listener is the one that lets you decide who gets a connection (the worker with the fewest, the one that knows the user): the kernel only spreads new connections evenly, so a worker that was just restarted starts empty and stays behind the others for as long as their connections last. The next three paragraphs have the details.
 
-**Several threads.** `nw_hub` takes the same config and callbacks as `nw_svr` (in `cfg.svr` and `type.svr`) plus a thread count. A connection is given to one worker thread and stays there; its callbacks run on that thread, where `ses->svr` is an ordinary `nw_svr` holding the connections of that thread, so everything under "Servers" applies unchanged. Connections on different threads reach each other by id: `nw_hub_send`, `nw_hub_close`, `nw_hub_shutdown` and `nw_hub_broadcast` may be called from any thread and queue the request for the thread that owns the connection (`queue_limit` bounds what may wait for a thread that is stuck); `nw_hub_run` runs a function of yours on a given worker. What the library cannot do for you: data of your own that several connections share is now used by several threads, so lock it or keep one copy per thread, set up in `on_thread_start`. Stream and seqpacket binds only.
+**Several threads.** `nw_hub` takes the same config and callbacks as `nw_svr` (in `cfg.svr` and `type.svr`) plus a thread count. A connection is given to one worker thread and stays there; its callbacks run on that thread, where `ses->svr` is an ordinary `nw_svr` holding the connections of that thread, so everything under "Servers" applies unchanged. Connections on different threads reach each other by id: `nw_hub_send`, `nw_hub_close`, `nw_hub_shutdown` and `nw_hub_broadcast` may be called from any thread and queue the request for the thread that owns the connection (`queue_limit` bounds what may wait for a thread that is stuck); The hub thread has none of the connections; to learn something about them it calls `nw_hub_run`, which runs a function of yours (`on_job`) once on every worker and then two more once back on the hub thread: `on_finish`, to use the results, and `on_cleanup`, to free them. All get the pointer you gave, as it is: typically a block with a place for every worker. As with `nw_job`, `on_cleanup` is always called, and alone if the hub is released before the answers are in. What the library cannot do for you: data of your own that several connections share is now used by several threads, so lock it or keep one copy per thread, set up in `on_thread_start`. Stream and seqpacket binds only.
 
 **Threads.** Every thread has an event loop of its own: what a thread creates (servers, clients, timers ...) runs on that thread, inside its `nw_loop_run`. A program with one thread need not think about any of this. Several threads can each run their own loop side by side, as nothing is shared between them, but there is no locking: an object and its connections may only be used by the thread that created them. To pass something to another thread, use a queue of your own and an `ev_async` watcher on the receiver's `nw_default_loop`. A thread other than the main one calls `nw_loop_release` before it exits. For blocking work there is `nw_job`: the work runs on worker threads and its `on_finish` callback runs back on the loop thread that created the pool. `nw_job_add` may be called from any thread, so several loop threads can share one pool: its results arrive on the thread that created it, which answers by id. Name lookups and `nw_req` use pools of their own: the first lookup or request of a loop thread starts two threads for it, which `nw_loop_release` stops.
 
@@ -301,7 +354,8 @@ Built into `build/debug/example/`, `build/debug/wrapper/` and `build/debug/c1000
 |---------|---------------|
 | `example/echo_server` | Echo server on any number of addresses: `echo_server 'tcp@127.0.0.1:1234' 'stream@/tmp/echo.sock'` |
 | `example/http_server` | HTTP server, try it with curl: `http_server 'tcp@127.0.0.1:8080'`. `http_server 4 'tcp@...'` runs it on 4 threads |
-| `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals |
+| `example/cli_server` | An echo server with a command line to look at and close its connections: `cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'`, then `telnet 127.0.0.1 1235` |
+| `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals. With `'cli=tcp@127.0.0.1:1235'` as a last argument it has a command line that asks the threads what they have |
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |

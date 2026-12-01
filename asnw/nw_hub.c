@@ -19,7 +19,8 @@ enum {
     EVENT_CLOSE,
     EVENT_SHUTDOWN,
     EVENT_BROADCAST,
-    EVENT_CALL,
+    EVENT_RUN,
+    EVENT_DONE,
     EVENT_EXIT,
 };
 
@@ -30,7 +31,19 @@ struct shared_data {
     char data[];
 };
 
-/* a request to a worker, made by another thread */
+/* one nw_hub_run: every worker is sent an EVENT_RUN that points here, and
+ * sends it back as an EVENT_DONE when it has done the job */
+struct run {
+    nw_hub_callback on_job;
+    nw_hub_callback on_finish;
+    nw_hub_callback on_cleanup;
+    void *privdata;
+    /* workers that have not done it yet. only the hub thread counts */
+    uint32_t waiting;
+};
+
+/* a request to a worker, made by another thread, or the answer of a
+ * worker to the hub thread */
 struct event {
     struct event *next;
     int type;
@@ -39,11 +52,11 @@ struct event {
     uint32_t bind_index;
     /* EVENT_SEND, EVENT_CLOSE, EVENT_SHUTDOWN */
     uint64_t id;
-    /* EVENT_BROADCAST, or EVENT_CALL for all workers */
+    /* EVENT_BROADCAST */
     struct shared_data *shared;
-    /* EVENT_CALL */
-    nw_hub_callback callback;
-    /* EVENT_SEND, EVENT_CALL: the data. EVENT_ADD_FD: the peer address */
+    /* EVENT_RUN, EVENT_DONE */
+    struct run *run;
+    /* EVENT_SEND: the data. EVENT_ADD_FD: the peer address */
     size_t size;
     char data[];
 };
@@ -54,6 +67,8 @@ enum {
     WORKER_FAILED,
 };
 
+/* a worker thread and its queue. the hub thread has such a queue too, for
+ * what the workers answer (hub->inbox): of that one only the queue is used */
 struct nw_hub_worker {
     nw_hub *hub;
     uint32_t index;
@@ -114,7 +129,7 @@ static size_t event_cost(struct event *event)
 {
     if (event->shared)
         return event->shared->size;
-    if (event->type == EVENT_SEND || event->type == EVENT_CALL)
+    if (event->type == EVENT_SEND)
         return event->size;
     return 0;
 }
@@ -155,13 +170,40 @@ static struct event *worker_take(struct nw_hub_worker *worker)
     return head;
 }
 
-static void broadcast_here(nw_svr *svr, const void *data, size_t size)
+/* on the worker of a connection: what was sent to it through the hub. a
+ * layer above (on_send) takes it as a message of its own; otherwise it is
+ * the bytes to send */
+static int send_here(nw_hub *hub, nw_ses *ses, const void *data, size_t size)
+{
+    if (hub->type.on_send == NULL)
+        return nw_ses_send(ses, data, size);
+    hub->type.on_send(ses, data, size);
+    return 0;
+}
+
+static void broadcast_here(nw_hub *hub, nw_svr *svr, const void *data, size_t size)
 {
     nw_svr_iterator iter;
     nw_ses *ses;
     nw_svr_iter_init(&iter, svr);
+    /* a connection may be closed by what is done with it, which the
+     * iterator allows */
     while ((ses = nw_svr_next(&iter)) != NULL)
-        nw_ses_send(ses, data, size);
+        send_here(hub, ses, data, size);
+}
+
+/* on the hub thread: one more worker has done the job of a nw_hub_run.
+ * finish is false when the hub is being released: nobody is told then,
+ * but what was given is still to be freed */
+static void run_done(nw_hub *hub, struct run *run, bool finish)
+{
+    if (--run->waiting > 0)
+        return;
+    if (finish && run->on_finish)
+        run->on_finish(hub, run->privdata);
+    if (run->on_cleanup)
+        run->on_cleanup(hub, run->privdata);
+    free(run);
 }
 
 static void worker_handle(struct nw_hub_worker *worker, struct event *event)
@@ -175,7 +217,9 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             event->fd = -1;
         break;
     case EVENT_SEND:
-        nw_svr_send(svr, event->id, event->data, event->size);
+        ses = nw_svr_get(svr, event->id);
+        if (ses)
+            send_here(worker->hub, ses, event->data, event->size);
         break;
     case EVENT_CLOSE:
         ses = nw_svr_get(svr, event->id);
@@ -188,14 +232,21 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             nw_svr_shutdown(svr, ses);
         break;
     case EVENT_BROADCAST:
-        broadcast_here(svr, event->shared->data, event->shared->size);
+        broadcast_here(worker->hub, svr, event->shared->data, event->shared->size);
         break;
-    case EVENT_CALL:
-        if (event->shared) {
-            event->callback(worker->hub, event->shared->data, event->shared->size);
-        } else {
-            event->callback(worker->hub, event->data, event->size);
-        }
+    case EVENT_RUN:
+        event->run->on_job(worker->hub, event->run->privdata);
+        /* the event that brought the job goes back to say that it is
+         * done: there is nothing to allocate, it counts for nothing
+         * against queue_limit, and the queue of the hub thread is there
+         * for as long as there are workers. so it always arrives */
+        event->type = EVENT_DONE;
+        event->next = NULL;
+        if (worker_post(worker->hub->inbox, event) == 0)
+            return;
+        break;
+    case EVENT_DONE:
+        run_done(worker->hub, event->run, true);
         break;
     case EVENT_EXIT:
         worker->exit = true;
@@ -334,7 +385,9 @@ static void hub_free(nw_hub *hub)
     if (hub->workers) {
         /* tell all of them, then wait for all of them: while one is still
          * running it may send to any other, so nothing is taken apart
-         * before the last one has ended */
+         * before the last one has ended. the jobs of nw_hub_run that a
+         * worker was sent before come before this in its queue: it does
+         * them first */
         for (uint32_t i = 0; i < hub->thread_count; ++i) {
             struct nw_hub_worker *worker = &hub->workers[i];
             if (!worker->thread_created || worker->state != WORKER_READY)
@@ -351,17 +404,32 @@ static void hub_free(nw_hub *hub)
             if (worker->thread_created)
                 pthread_join(worker->thread, NULL);
         }
-        for (uint32_t i = 0; i < hub->thread_count; ++i) {
+        if (hub->inbox->loop) {
+            worker_set_open(hub->inbox, false);
+            ev_ref(hub->inbox->loop);
+            ev_async_stop(hub->inbox->loop, &hub->inbox->wakeup);
+        }
+        for (uint32_t i = 0; i <= hub->thread_count; ++i) {
             struct nw_hub_worker *worker = &hub->workers[i];
-            /* what came too late */
+            /* what came too late. the answers of the workers that the hub
+             * thread has not heard are among it: their on_finish is not
+             * called any more, their on_cleanup is, so that a nw_hub_run
+             * that was accepted gets it whatever happens. (no job is left
+             * behind by a worker, but if one were, it would count too) */
             struct event *event = worker_take(worker);
             while (event) {
                 struct event *next = event->next;
+                if (event->type == EVENT_RUN || event->type == EVENT_DONE)
+                    run_done(hub, event->run, false);
                 event_drop(event);
                 event = next;
             }
-            pthread_mutex_destroy(&worker->lock);
         }
+        /* only now: an on_cleanup above may still have used the hub, and
+         * is then refused by a queue that is closed, not by one that is
+         * gone */
+        for (uint32_t i = 0; i <= hub->thread_count; ++i)
+            pthread_mutex_destroy(&hub->workers[i].lock);
         free(hub->workers);
     }
     if (hub->acceptor)
@@ -406,13 +474,15 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
     }
     memcpy(hub->svr_cfg.binds, cfg->svr.binds, sizeof(nw_svr_bind) * cfg->svr.bind_count);
 
-    hub->workers = calloc(cfg->thread_count, sizeof(struct nw_hub_worker));
+    /* one more than there are threads: the queue of this thread */
+    hub->workers = calloc(cfg->thread_count + 1, sizeof(struct nw_hub_worker));
     if (hub->workers == NULL) {
         hub_free(hub);
         return NULL;
     }
     hub->thread_count = cfg->thread_count;
-    for (uint32_t i = 0; i < hub->thread_count; ++i) {
+    hub->inbox = &hub->workers[hub->thread_count];
+    for (uint32_t i = 0; i <= hub->thread_count; ++i) {
         struct nw_hub_worker *worker = &hub->workers[i];
         worker->hub = hub;
         worker->index = i;
@@ -427,6 +497,15 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
         hub_free(hub);
         return NULL;
     }
+
+    /* what the workers answer wakes this thread up. the loop is not kept
+     * running for it alone */
+    hub->inbox->loop = nw_default_loop;
+    ev_async_init(&hub->inbox->wakeup, on_wakeup);
+    hub->inbox->wakeup.data = hub->inbox;
+    ev_async_start(hub->inbox->loop, &hub->inbox->wakeup);
+    ev_unref(hub->inbox->loop);
+    worker_set_open(hub->inbox, true);
 
     /* signals are for the threads of the application, not for the workers */
     sigset_t all, old;
@@ -510,14 +589,19 @@ int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
     struct nw_hub_worker *worker = worker_of(hub, id, &local);
     if (worker == NULL)
         return -1;
-    if (local)
-        return nw_svr_send(worker->svr, id, data, size);
+    if (local) {
+        nw_ses *ses = nw_svr_get(worker->svr, id);
+        if (ses == NULL)
+            return -1;
+        return send_here(hub, ses, data, size);
+    }
 
     struct event *event = event_new(EVENT_SEND, size);
     if (event == NULL)
         return -1;
     event->id = id;
-    memcpy(event->data, data, size);
+    if (size > 0)
+        memcpy(event->data, data, size);
     if (worker_post(worker, event) < 0) {
         event_drop(event);
         return -1;
@@ -582,7 +666,8 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
             /* one reference is ours until the loop is done */
             shared->refs = 1;
             shared->size = size;
-            memcpy(shared->data, data, size);
+            if (size > 0)
+                memcpy(shared->data, data, size);
         }
         struct event *event = event_new(EVENT_BROADCAST, 0);
         if (event == NULL) {
@@ -601,75 +686,64 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
 
     /* the connections of this thread, if it is a worker of this hub */
     if (current && current->hub == hub)
-        broadcast_here(current->svr, data, size);
+        broadcast_here(hub, current->svr, data, size);
     return ret;
 }
 
-int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback callback, const void *data, size_t size)
+int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata)
 {
-    if (index >= hub->thread_count)
-        return -1;
-    struct nw_hub_worker *worker = &hub->workers[index];
-    if (worker == current) {
-        /* a copy, as promised: the callback may do with it what it likes */
-        void *copy = NULL;
-        if (size > 0) {
-            copy = malloc(size);
-            if (copy == NULL)
-                return -1;
-            memcpy(copy, data, size);
-        }
-        callback(hub, copy, size);
-        free(copy);
-        return 0;
+    /* only the thread that has the queue the workers answer to, and not
+     * once nw_hub_release has begun: the hub is then no longer on its list */
+    bool here = false;
+    for (nw_hub *one = hubs_here; one; one = one->next) {
+        if (one == hub)
+            here = true;
     }
-
-    struct event *event = event_new(EVENT_CALL, size);
-    if (event == NULL)
+    if (!here)
         return -1;
-    event->callback = callback;
-    if (size > 0)
-        memcpy(event->data, data, size);
-    if (worker_post(worker, event) < 0) {
-        event_drop(event);
+
+    /* everything it takes first: every worker gets the job, or none does */
+    struct run *run = malloc(sizeof(struct run));
+    if (run == NULL)
+        return -1;
+    run->on_job = on_job;
+    run->on_finish = on_finish;
+    run->on_cleanup = on_cleanup;
+    run->privdata = privdata;
+    run->waiting = hub->thread_count;
+    struct event *events = NULL;
+    for (uint32_t i = 0; i < hub->thread_count; ++i) {
+        struct event *event = event_new(EVENT_RUN, 0);
+        if (event == NULL) {
+            while (events) {
+                struct event *next = events->next;
+                event_drop(events);
+                events = next;
+            }
+            free(run);
+            return -1;
+        }
+        event->run = run;
+        event->next = events;
+        events = event;
+    }
+    for (uint32_t i = 0; i < hub->thread_count; ++i) {
+        struct event *event = events;
+        events = event->next;
+        event->next = NULL;
+        /* a job is not held back by queue_limit, and the workers are
+         * there until the hub is released: this can't fail. if it did,
+         * that worker would not be waited for */
+        if (worker_post(&hub->workers[i], event) < 0) {
+            event_drop(event);
+            run->waiting--;
+        }
+    }
+    if (run->waiting == 0) {
+        free(run);
         return -1;
     }
     return 0;
-}
-
-int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size_t size)
-{
-    struct shared_data *shared = malloc(sizeof(struct shared_data) + size);
-    if (shared == NULL)
-        return -1;
-    /* one reference is ours until the end */
-    shared->refs = 1;
-    shared->size = size;
-    if (size > 0)
-        memcpy(shared->data, data, size);
-
-    int ret = 0;
-    for (uint32_t i = 0; i < hub->thread_count; ++i) {
-        struct nw_hub_worker *worker = &hub->workers[i];
-        if (worker == current)
-            continue;
-        struct event *event = event_new(EVENT_CALL, 0);
-        if (event == NULL) {
-            ret = -1;
-            continue;
-        }
-        __atomic_add_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST);
-        event->shared = shared;
-        event->callback = callback;
-        if (worker_post(worker, event) < 0) {
-            event_drop(event);
-            ret = -1;
-        }
-    }
-    if (current && current->hub == hub)
-        callback(hub, shared->data, shared->size);
-    shared_unref(shared);
-    return ret;
 }
 
 nw_hub *nw_hub_of(nw_ses *ses)

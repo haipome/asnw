@@ -26,11 +26,11 @@
  * you write the same callbacks as for a nw_svr. they are called on the
  * worker thread of the connection, and inside them everything works as in
  * a single threaded server: ses->svr is the nw_svr of that worker (the
- * privdata of every nw_svr of a hub is the one given to nw_hub_create),
- * and every nw_svr function
- * can be used on it and on the connections of the same worker
- * (nw_ses_send, nw_svr_close, nw_svr_shutdown, the timeouts, the
- * iterator ...). there are no locks to take.
+ * privdata of every nw_svr of a hub is the one given to nw_hub_create,
+ * unless a layer creates them itself with on_svr_create: see nw_ws.h and
+ * nw_http.h for theirs), and every nw_svr function can be used on it and on the connections of
+ * the same worker (nw_ses_send, nw_svr_close, nw_svr_shutdown, the
+ * timeouts, the iterator ...). there are no locks to take.
  *
  * what is new is that connections on different workers cannot touch each
  * other directly, and that your own data, if several connections share
@@ -44,8 +44,10 @@
  * they act at once; from elsewhere the request is queued for that worker
  * (the data is copied) and carried out a moment later.
  *
- * for anything else that has to happen on a certain worker there is
- * nw_hub_run, which runs a function of yours there.
+ * the hub thread has none of the connections. to learn something about
+ * them (how many, who, what they have done) it asks the workers:
+ * nw_hub_run has a function of yours run on every one of them, and then
+ * another one on the hub thread, when all of them are done.
  *
  * ids are unique in the whole hub, never 0 and never reused; the worker
  * of a connection can be told from its id.
@@ -56,9 +58,9 @@
 
 typedef struct nw_hub nw_hub;
 
-/* a function to run on a worker thread, see nw_hub_run. data is only
- * valid during the call */
-typedef void (*nw_hub_callback)(nw_hub *hub, void *data, size_t size);
+/* a function to run on the worker threads, or on the hub thread when they
+ * are done, see nw_hub_run */
+typedef void (*nw_hub_callback)(nw_hub *hub, void *privdata);
 
 typedef struct nw_hub_cfg {
     /* addresses, sizes, limits and the idle timeout: see nw_svr_cfg. a
@@ -66,10 +68,12 @@ typedef struct nw_hub_cfg {
     nw_svr_cfg svr;
     /* number of worker threads, 1 to NW_HUB_MAX_THREADS */
     uint32_t thread_count;
-    /* max bytes of data (nw_hub_send, nw_hub_broadcast, nw_hub_run from
-     * other threads) that may wait for one worker; beyond it they fail. a worker
-     * that is stuck in a callback can then not pile up memory without
-     * end. 0 means no limit */
+    /* max bytes of data, sent with nw_hub_send and nw_hub_broadcast from
+     * other threads, that may wait for one worker; beyond it they fail. a
+     * worker that is stuck in a callback can then not pile up memory
+     * without end. 0 means no limit.
+     * what carries no data is not counted and never refused for it: a
+     * new connection, nw_hub_close, nw_hub_shutdown, nw_hub_run */
     size_t queue_limit;
 } nw_hub_cfg;
 
@@ -111,12 +115,24 @@ typedef struct nw_hub_type {
     /* called on the worker thread when it ends, after on_thread_stop, to
      * release what on_svr_create made. the connections are closed already */
     void (*on_svr_release)(nw_hub *hub, uint32_t index, nw_svr *svr);
+    /* optional, for a layer with a protocol of its own (nw_ws, nw_http)
+     *
+     * called on the worker of a connection for what nw_hub_send and
+     * nw_hub_broadcast bring to it, in place of sending those bytes as
+     * they are. the layer decides what they mean: it is on the thread
+     * where the state of the connection (ses->privdata) may be looked at,
+     * so it can check it before it sends, and do more than send.
+     * nw_hub_broadcast calls it once for every connection. ses may be
+     * closed in it */
+    void (*on_send)(nw_ses *ses, const void *data, size_t size);
 } nw_hub_type;
 
 /* the fields are for reading only */
 struct nw_hub {
     uint32_t thread_count;
     struct nw_hub_worker *workers;
+    /* the queue of the hub thread, for what the workers answer */
+    struct nw_hub_worker *inbox;
     /* accepts, on the hub thread. its binds holds the listening
      * sessions */
     nw_svr *acceptor;
@@ -152,15 +168,21 @@ int nw_hub_stop(nw_hub *hub);
 
 /* close every connection (on_close is called for each, on its
  * worker), end the worker threads (on_thread_stop) and free the hub.
- * returns when all of that is done. no other thread may still be using
- * the hub. don't call it from a callback of the hub */
+ * returns when all of that is done. for what nw_hub_run was asked and the
+ * hub thread has not heard of yet, on_finish is not called any more;
+ * on_cleanup is, from here. no other thread may still be using the hub.
+ * don't call it from a callback of the hub */
 void nw_hub_release(nw_hub *hub);
 
 /*
- * the next four may be called from any thread.
+ * the next four may be called from any thread. requests made by one
+ * thread for one connection, or for the connections of one worker, are
+ * carried out in the order they were made.
  */
 
-/* send to a connection by id.
+/* send to a connection by id. (in a hub with an on_send, that is called
+ * with the data on the worker of the connection, here and for
+ * nw_hub_broadcast, and "sent" means handed to it.)
  * on the worker of that connection: sent at once. return 0, or -1 if the
  * connection is gone or nw_ses_send failed.
  * from any other thread: data is copied and queued for that worker. return
@@ -184,19 +206,45 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id);
  * (queue_limit, out of memory); the others still get it */
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
 
-/* run callback on worker `index`, with a copy of data (size may be 0).
- * if the calling thread is that worker, it is called at once, before this
- * returns; otherwise a moment later. on the worker nw_hub_svr gives its
- * nw_svr. requests made by one thread to one worker are carried out in
- * the order they were made, this one and the four above alike.
- * return 0, or -1 if it could not be queued (no such worker, queue_limit,
- * out of memory) */
-int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback callback, const void *data, size_t size);
+/*
+ * the next one is for the hub thread only.
+ */
 
-/* run callback on every worker, each with the same copy of data, which
- * the callback must not change. return 0, or -1 if some worker could not
- * be reached; the others still run it */
-int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size_t size);
+/* have every worker do something and learn of it when all are done.
+ *
+ *   hub thread       nw_hub_run(hub, on_job, on_finish, on_cleanup, privdata)
+ *   every worker     on_job(hub, privdata)        do it, write the result
+ *   hub thread       on_finish(hub, privdata)     use the results
+ *   hub thread       on_cleanup(hub, privdata)    free privdata
+ *
+ * on_job is called once on each worker thread, at the same time on all of
+ * them, a moment later. on a worker nw_hub_index says which one it is and
+ * nw_hub_svr gives its nw_svr, with the connections of that thread. when
+ * the last of them is done, on_finish is called once on the hub thread,
+ * from its nw_loop_run, and right after it on_cleanup. both may be NULL.
+ *
+ * privdata is passed on as it is: nothing is copied, and the memory is
+ * yours. the usual way is to allocate a block before the call, with one
+ * place in it for every worker, which on_job fills in for its own worker
+ * and no other (the workers write at the same time), to read it in
+ * on_finish and to free it in on_cleanup:
+ *
+ *   struct report { uint64_t who_asked; uint32_t ses_count[THREADS]; };
+ *
+ *   on_job:      report->ses_count[nw_hub_index(hub)] = nw_hub_svr(hub)->ses_count;
+ *   on_finish:   add them up, answer
+ *   on_cleanup:  free(report);
+ *
+ * on_cleanup is kept apart from on_finish, as in a nw_job, because it is
+ * also called alone: nw_hub_release calls no on_finish for what the hub
+ * thread has not heard of yet, as there may be nobody left to answer, but
+ * the memory is still to be freed. once this has returned 0, on_cleanup
+ * is called exactly once, without exception (a job is not held back by
+ * queue_limit).
+ *
+ * return 0, or -1 if the calling thread is not the hub thread, the hub is
+ * being released, or memory runs out; nothing is called then */
+int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata);
 
 /*
  * for the callbacks

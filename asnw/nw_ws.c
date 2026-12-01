@@ -22,6 +22,8 @@
 /* a frame up to this size is put together and sent in one write, bigger
  * payloads are written separately and never copied */
 # define NW_WS_SMALL_FRAME_SIZE     4096
+/* the most payload a control frame (close, ping, pong) may have */
+# define NW_WS_MAX_CONTROL_SIZE     125
 
 # define NW_WS_OP_CONTINUATION      0x0
 # define NW_WS_OP_TEXT              0x1
@@ -264,45 +266,72 @@ static nw_ws_svr *server_here(nw_ws_svr *svr, uint64_t id)
     return nw_hub_svr(svr->hub)->privdata;
 }
 
-/* what travels to the worker of a connection: a frame to send, or a close */
-struct id_request {
-    uint64_t id;
-    uint8_t opcode;
-    uint16_t code;
-    char data[];
-};
-
-static void on_id_request(nw_hub *hub, void *data, size_t size)
+/* put a frame together, in `small` if it fits there, else in a block that
+ * the caller frees. NULL if there is no memory */
+static uint8_t *make_frame(uint8_t *small, uint8_t opcode, const void *data, size_t size, size_t *frame_size)
 {
-    struct id_request *request = data;
-    nw_svr *raw_svr = nw_hub_svr(hub);
-    nw_ses *ses = nw_svr_get(raw_svr, request->id);
-    if (ses == NULL)
-        return;
-    size_t data_size = size - sizeof(struct id_request);
-    if (request->opcode == NW_WS_OP_CLOSE) {
-        /* the reason was sent along with its '\0' */
-        nw_ws_close(ses, request->code, data_size > 1 ? request->data : NULL);
-    } else if (can_send(ses)) {
-        send_frame(ses, request->opcode, request->data, data_size);
+    uint8_t *frame = small;
+    if (size > NW_WS_SMALL_FRAME_SIZE) {
+        frame = malloc(NW_WS_MAX_HEADER_SIZE + size);
+        if (frame == NULL)
+            return NULL;
     }
+    size_t header_size = frame_header(frame, opcode, size);
+    if (size > 0)
+        memcpy(frame + header_size, data, size);
+    *frame_size = header_size + size;
+    return frame;
 }
 
-static int post_id_request(nw_ws_svr *svr, uint64_t id, uint8_t opcode, uint16_t code, const void *data, size_t size)
+/* the payload of a close frame: the code, then the reason as far as it
+ * fits. return its size */
+static size_t close_payload(uint8_t *payload, uint16_t code, const char *reason)
 {
-    if (id == 0)
+    size_t reason_size = reason ? strlen(reason) : 0;
+    if (reason_size > NW_WS_MAX_CONTROL_SIZE - 2)
+        reason_size = NW_WS_MAX_CONTROL_SIZE - 2;
+    payload[0] = (uint8_t)(code >> 8);
+    payload[1] = (uint8_t)code;
+    if (reason_size > 0)
+        memcpy(payload + 2, reason, reason_size);
+    return 2 + reason_size;
+}
+
+/*
+ * what goes to a connection of another thread, or to all of them, goes
+ * through the hub (nw_hub_send, nw_hub_broadcast) as a frame that is ready
+ * to be sent. the hub calls this with it on the worker of the connection,
+ * the one thread that may look at the state of the connection, in place
+ * of sending it.
+ */
+static void on_hub_send(nw_ses *ses, const void *data, size_t size)
+{
+    const uint8_t *frame = data;
+    if ((frame[0] & 0x0f) != NW_WS_OP_CLOSE) {
+        if (can_send(ses))
+            nw_ses_send(ses, frame, size);
+        return;
+    }
+    /* a close is more than its frame: taken apart again, 2 bytes of
+     * header, the code and the reason, it goes the way of every close */
+    char reason[NW_WS_MAX_CONTROL_SIZE];
+    size_t reason_size = size - 4;
+    memcpy(reason, frame + 4, reason_size);
+    reason[reason_size] = '\0';
+    nw_ws_close(ses, (uint16_t)(frame[2] << 8 | frame[3]), reason_size > 0 ? reason : NULL);
+}
+
+/* send a frame to a connection of another thread */
+static int post_frame(nw_ws_svr *svr, uint64_t id, uint8_t opcode, const void *data, size_t size)
+{
+    uint8_t small[NW_WS_MAX_HEADER_SIZE + NW_WS_SMALL_FRAME_SIZE];
+    size_t frame_size;
+    uint8_t *frame = make_frame(small, opcode, data, size, &frame_size);
+    if (frame == NULL)
         return -1;
-    struct id_request *request = malloc(sizeof(struct id_request) + size);
-    if (request == NULL)
-        return -1;
-    memset(request, 0, sizeof(struct id_request));
-    request->id = id;
-    request->opcode = opcode;
-    request->code = code;
-    if (size > 0)
-        memcpy(request->data, data, size);
-    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_id_request, request, sizeof(struct id_request) + size);
-    free(request);
+    int ret = nw_hub_send(svr->hub, id, frame, frame_size);
+    if (frame != small)
+        free(frame);
     return ret;
 }
 
@@ -310,7 +339,7 @@ static int send_id(nw_ws_svr *svr, uint64_t id, uint8_t opcode, const void *data
 {
     nw_ws_svr *here = server_here(svr, id);
     if (here == NULL)
-        return post_id_request(svr, id, opcode, 0, data, size);
+        return post_frame(svr, id, opcode, data, size);
     nw_ses *ses = nw_svr_get(here->raw_svr, id);
     if (ses == NULL || !can_send(ses))
         return -1;
@@ -343,30 +372,19 @@ static int broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_size
     return count;
 }
 
-static void on_broadcast(nw_hub *hub, void *data, size_t size)
-{
-    broadcast_frame(nw_hub_svr(hub), data, size);
-}
-
 static int broadcast(nw_ws_svr *svr, uint8_t opcode, const void *data, size_t size)
 {
     /* the frame is the same for everybody: it is put together once, here,
      * and the same bytes go to every connection, on every thread */
     uint8_t small[NW_WS_MAX_HEADER_SIZE + NW_WS_SMALL_FRAME_SIZE];
-    uint8_t *frame = small;
-    if (size > NW_WS_SMALL_FRAME_SIZE) {
-        frame = malloc(NW_WS_MAX_HEADER_SIZE + size);
-        if (frame == NULL)
-            return svr->hub ? -1 : 0;
-    }
-    size_t frame_size = frame_header(frame, opcode, size);
-    if (size > 0)
-        memcpy(frame + frame_size, data, size);
-    frame_size += size;
+    size_t frame_size;
+    uint8_t *frame = make_frame(small, opcode, data, size, &frame_size);
+    if (frame == NULL)
+        return svr->hub ? -1 : 0;
 
     int ret;
     if (svr->hub) {
-        ret = nw_hub_run_all(svr->hub, on_broadcast, frame, frame_size);
+        ret = nw_hub_broadcast(svr->hub, frame, frame_size);
     } else {
         ret = broadcast_frame(svr->raw_svr, frame, frame_size);
     }
@@ -388,18 +406,12 @@ int nw_ws_broadcast_binary(nw_ws_svr *svr, const void *data, size_t size)
 /* send a close frame, then wait for the client to hang up */
 static void ws_close(nw_ses *ses, nw_ws_conn *conn, uint16_t code, const char *reason)
 {
-    uint8_t payload[125];
-    size_t reason_size = reason ? strlen(reason) : 0;
-    if (reason_size > sizeof(payload) - 2)
-        reason_size = sizeof(payload) - 2;
-    payload[0] = (uint8_t)(code >> 8);
-    payload[1] = (uint8_t)code;
-    if (reason_size > 0)
-        memcpy(payload + 2, reason, reason_size);
+    uint8_t payload[NW_WS_MAX_CONTROL_SIZE];
+    size_t payload_size = close_payload(payload, code, reason);
 
     nw_svr *raw_svr = ses->svr;
     uint64_t id = ses->id;
-    if (send_frame(ses, NW_WS_OP_CLOSE, payload, 2 + reason_size) < 0)
+    if (send_frame(ses, NW_WS_OP_CLOSE, payload, payload_size) < 0)
         return;
     if (nw_svr_get(raw_svr, id) != ses)
         return;
@@ -653,7 +665,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         goto protocol_error;
     if (conn->opcode > NW_WS_OP_PONG)
         goto protocol_error;
-    if (control && (!conn->fin || payload_size > 125))
+    if (control && (!conn->fin || payload_size > NW_WS_MAX_CONTROL_SIZE))
         goto protocol_error;
 
     if (payload_size == 126) {
@@ -844,8 +856,10 @@ static void on_close(nw_ses *ses)
 int nw_ws_close_id(nw_ws_svr *svr, uint64_t id, uint16_t code, const char *reason)
 {
     nw_ws_svr *here = server_here(svr, id);
-    if (here == NULL)
-        return post_id_request(svr, id, NW_WS_OP_CLOSE, code, reason, reason ? strlen(reason) + 1 : 0);
+    if (here == NULL) {
+        uint8_t payload[NW_WS_MAX_CONTROL_SIZE];
+        return post_frame(svr, id, NW_WS_OP_CLOSE, payload, close_payload(payload, code, reason));
+    }
     nw_ses *ses = nw_svr_get(here->raw_svr, id);
     if (ses)
         nw_ws_close(ses, code, reason);
@@ -1040,6 +1054,7 @@ nw_ws_svr *nw_ws_svr_create(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *priv
     hub_cfg.queue_limit = cfg->queue_limit;
     hub_type.on_svr_create = worker_svr_create;
     hub_type.on_svr_release = worker_svr_release;
+    hub_type.on_send = on_hub_send;
     if (type->on_thread_start)
         hub_type.on_thread_start = on_thread_start;
     if (type->on_thread_stop)
