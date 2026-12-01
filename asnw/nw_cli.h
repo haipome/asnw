@@ -37,6 +37,16 @@
  * commands too: they can use whatever lives on that thread, without a
  * lock, and must not block.
  *
+ * a command may answer later, when it has what it was asked for. in a
+ * program on a nw_hub that is the rule: the command line is on the hub
+ * thread and the connections are on the workers, so a command asks them
+ * with nw_hub_run and answers in its on_finish (example/hub_server.c).
+ * one thing to know then: a connection is closed when its peer has
+ * finished sending, so `echo stat | nc -q1 ...` is gone before a later
+ * answer comes. a script keeps it open for a moment:
+ * `(echo stat; sleep 1) | nc -q0 ...`. a person at a telnet is there
+ * anyway.
+ *
  * THERE IS NO PASSWORD. whoever can connect can run every command: listen
  * on 127.0.0.1 or on a unix socket, never on an address that others
  * reach.

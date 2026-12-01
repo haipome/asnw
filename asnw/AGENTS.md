@@ -164,6 +164,12 @@ shared between connections is then used by several threads and is the
 program's to lock, or to keep once per thread (set up in
 `on_thread_start`). To reach a connection of another thread, use its id.
 
+The hub thread has none of the connections. To learn something about
+them it asks a worker: `nw_hub_run(hub, index, on_job, on_finish, ...)`
+runs `on_job` on that worker and then `on_finish` back on the thread that
+asked, with the same block of data, into which `on_job` wrote its result.
+`on_finish` may be NULL when nothing has to come back.
+
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
 runs on the main thread.

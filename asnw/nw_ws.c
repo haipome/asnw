@@ -301,7 +301,7 @@ static int post_id_request(nw_ws_svr *svr, uint64_t id, uint8_t opcode, uint16_t
     request->code = code;
     if (size > 0)
         memcpy(request->data, data, size);
-    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_id_request, request, sizeof(struct id_request) + size);
+    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_id_request, NULL, request, sizeof(struct id_request) + size);
     free(request);
     return ret;
 }

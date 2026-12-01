@@ -769,7 +769,7 @@ static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
     if (rsp->body_size > 0)
         memcpy(p, rsp->body, rsp->body_size);
 
-    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_reply_request, request, size);
+    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_reply_request, NULL, request, size);
     free(request);
     return ret;
 }

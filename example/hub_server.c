@@ -7,6 +7,19 @@
  *
  * every line a client sends goes to all clients, whichever thread they
  * are on. "who" tells a client where it is, "quit" says goodbye.
+ *
+ * with a command line for the one who runs it (see nw_cli.h), given as a
+ * last argument:
+ *
+ *   hub_server 4 'tcp@127.0.0.1:1234' 'cli=tcp@127.0.0.1:1235'
+ *   telnet 127.0.0.1 1235      (or nc)
+ *
+ *   stat          what every thread has and has done
+ *   kick <id>     close a connection
+ *
+ * the command line lives on the hub thread and the numbers on the
+ * workers: stat shows how the hub thread asks them (nw_hub_run with an
+ * on_finish).
  */
 
 # include <stdio.h>
@@ -14,8 +27,10 @@
 # include <string.h>
 
 # include "nw_hub.h"
+# include "nw_cli.h"
 
 static nw_hub *hub;
+static nw_cli *cli;
 
 /* one per worker thread, no lock needed: only that thread touches it */
 static __thread uint64_t lines_handled;
@@ -75,12 +90,94 @@ static int on_thread_start(nw_hub *h, uint32_t index)
     return 0;
 }
 
+/*
+ * the command line. its commands run on the hub thread
+ */
+
+struct stat_req {
+    /* who waits for the answer */
+    uint64_t cli_id;
+    /* the answer */
+    int index;
+    uint32_t connections;
+    uint64_t lines;
+};
+
+/* on a worker: its own numbers, which only it may read */
+static void on_stat_job(nw_hub *h, void *data, size_t size)
+{
+    struct stat_req *req = data;
+    req->index = nw_hub_index(h);
+    req->connections = nw_hub_svr(h)->ses_count;
+    req->lines = lines_handled;
+}
+
+/* back on the hub thread, with what the worker wrote */
+static void on_stat_finish(nw_hub *h, void *data, size_t size)
+{
+    struct stat_req *req = data;
+    nw_ses *ses = nw_svr_get(cli->raw_svr, req->cli_id);
+    if (ses)
+        nw_cli_printf(ses, "thread %d: %u connections, %llu lines\n", req->index, req->connections, (unsigned long long)req->lines);
+}
+
+static void on_stat(nw_ses *ses, int argc, char *argv[])
+{
+    /* every call takes a copy of its own along, to the worker and back */
+    struct stat_req req;
+    memset(&req, 0, sizeof(req));
+    req.cli_id = ses->id;
+    for (uint32_t i = 0; i < hub->thread_count; ++i)
+        nw_hub_run(hub, i, on_stat_job, on_stat_finish, &req, sizeof(req));
+}
+
+static void on_kick(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc != 2) {
+        nw_cli_printf(ses, "usage: kick <id>   (the number that who shows)\n");
+        return;
+    }
+    /* by id from any thread: nothing to wait for */
+    if (nw_hub_close(hub, strtoull(argv[1], NULL, 10)) < 0)
+        nw_cli_printf(ses, "no such connection\n");
+    else
+        nw_cli_printf(ses, "asked its thread to close it\n");
+}
+
+static void cli_start(const char *addr)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    if (nw_sock_addr_parse(addr, &bind.addr, &bind.sock_type) < 0) {
+        printf("parse cli bind: %s fail\n", addr);
+        exit(0);
+    }
+    nw_cli_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+    cli = nw_cli_create(&cfg, NULL, NULL);
+    if (cli == NULL) {
+        printf("nw_cli_create fail\n");
+        exit(0);
+    }
+    nw_cli_add_cmd(cli, "stat", "what every thread has and has done", on_stat);
+    nw_cli_add_cmd(cli, "kick", "close a connection: kick <id>", on_kick);
+    if (nw_cli_start(cli) < 0) {
+        printf("nw_cli_start fail: %m\n");
+        exit(0);
+    }
+}
+
 int main(int argc, char *argv[])
 {
     if (argc < 3) {
-        printf("usage: %s threads bind...\n", argv[0]);
+        printf("usage: %s threads bind... [cli=bind]\n", argv[0]);
         exit(0);
     }
+    const char *cli_addr = NULL;
+    if (argc > 3 && strncmp(argv[argc - 1], "cli=", 4) == 0)
+        cli_addr = argv[--argc] + 4;
 
     int bind_count = argc - 2;
     nw_svr_bind *binds = calloc(bind_count, sizeof(nw_svr_bind));
@@ -119,11 +216,16 @@ int main(int argc, char *argv[])
         exit(0);
     }
     free(binds);
+    if (cli_addr)
+        cli_start(cli_addr);
 
     printf("hub server start, %u threads\n", hub->thread_count);
     nw_loop_run();
     printf("hub server stop\n");
 
+    /* the command line first: its commands ask the hub */
+    if (cli)
+        nw_cli_release(cli);
     nw_hub_release(hub);
     return 0;
 }

@@ -20,6 +20,7 @@ enum {
     EVENT_SHUTDOWN,
     EVENT_BROADCAST,
     EVENT_CALL,
+    EVENT_FINISH,
     EVENT_EXIT,
 };
 
@@ -43,7 +44,12 @@ struct event {
     struct shared_data *shared;
     /* EVENT_CALL */
     nw_hub_callback callback;
-    /* EVENT_SEND, EVENT_CALL: the data. EVENT_ADD_FD: the peer address */
+    /* EVENT_CALL with something to do afterwards, EVENT_FINISH: what to
+     * call, and the queue of the thread that asked, where it is called */
+    nw_hub_callback finish;
+    struct nw_hub_worker *origin;
+    /* EVENT_SEND, EVENT_CALL, EVENT_FINISH: the data. EVENT_ADD_FD: the
+     * peer address */
     size_t size;
     char data[];
 };
@@ -54,6 +60,8 @@ enum {
     WORKER_FAILED,
 };
 
+/* a worker thread and its queue. the hub thread has such a queue too, for
+ * what comes back to it (hub->inbox): of that one only the queue is used */
 struct nw_hub_worker {
     nw_hub *hub;
     uint32_t index;
@@ -196,6 +204,19 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
         } else {
             event->callback(worker->hub, event->data, event->size);
         }
+        if (event->finish) {
+            /* the event that brought the request takes the result back:
+             * there is nothing to allocate, and it counts for nothing
+             * against queue_limit, so it only fails to arrive when the
+             * one who asked is ending */
+            event->type = EVENT_FINISH;
+            event->next = NULL;
+            if (worker_post(event->origin, event) == 0)
+                return;
+        }
+        break;
+    case EVENT_FINISH:
+        event->finish(worker->hub, event->data, event->size);
         break;
     case EVENT_EXIT:
         worker->exit = true;
@@ -332,6 +353,12 @@ static int on_accept(nw_ses *ses, int sockfd, nw_addr *peer_addr)
 static void hub_free(nw_hub *hub)
 {
     if (hub->workers) {
+        /* nothing comes back to this thread any more */
+        if (hub->inbox->loop) {
+            worker_set_open(hub->inbox, false);
+            ev_ref(hub->inbox->loop);
+            ev_async_stop(hub->inbox->loop, &hub->inbox->wakeup);
+        }
         /* tell all of them, then wait for all of them: while one is still
          * running it may send to any other, so nothing is taken apart
          * before the last one has ended */
@@ -351,7 +378,8 @@ static void hub_free(nw_hub *hub)
             if (worker->thread_created)
                 pthread_join(worker->thread, NULL);
         }
-        for (uint32_t i = 0; i < hub->thread_count; ++i) {
+        /* the inbox is one more of them */
+        for (uint32_t i = 0; i <= hub->thread_count; ++i) {
             struct nw_hub_worker *worker = &hub->workers[i];
             /* what came too late */
             struct event *event = worker_take(worker);
@@ -406,13 +434,15 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
     }
     memcpy(hub->svr_cfg.binds, cfg->svr.binds, sizeof(nw_svr_bind) * cfg->svr.bind_count);
 
-    hub->workers = calloc(cfg->thread_count, sizeof(struct nw_hub_worker));
+    /* one more than there are threads: the queue of this thread */
+    hub->workers = calloc(cfg->thread_count + 1, sizeof(struct nw_hub_worker));
     if (hub->workers == NULL) {
         hub_free(hub);
         return NULL;
     }
     hub->thread_count = cfg->thread_count;
-    for (uint32_t i = 0; i < hub->thread_count; ++i) {
+    hub->inbox = &hub->workers[hub->thread_count];
+    for (uint32_t i = 0; i <= hub->thread_count; ++i) {
         struct nw_hub_worker *worker = &hub->workers[i];
         worker->hub = hub;
         worker->index = i;
@@ -427,6 +457,15 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
         hub_free(hub);
         return NULL;
     }
+
+    /* what the workers send back wakes this thread up. the loop is not
+     * kept running for it alone */
+    hub->inbox->loop = nw_default_loop;
+    ev_async_init(&hub->inbox->wakeup, on_wakeup);
+    hub->inbox->wakeup.data = hub->inbox;
+    ev_async_start(hub->inbox->loop, &hub->inbox->wakeup);
+    ev_unref(hub->inbox->loop);
+    worker_set_open(hub->inbox, true);
 
     /* signals are for the threads of the application, not for the workers */
     sigset_t all, old;
@@ -605,13 +644,26 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
     return ret;
 }
 
-int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback callback, const void *data, size_t size)
+/* the queue of the calling thread, if it is one that this hub can wake
+ * up: one of its workers, or the thread that created it */
+static struct nw_hub_worker *queue_here(nw_hub *hub)
+{
+    if (current && current->hub == hub)
+        return current;
+    for (nw_hub *here = hubs_here; here; here = here->next) {
+        if (here == hub)
+            return hub->inbox;
+    }
+    return NULL;
+}
+
+int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback on_job, nw_hub_callback on_finish, const void *data, size_t size)
 {
     if (index >= hub->thread_count)
         return -1;
     struct nw_hub_worker *worker = &hub->workers[index];
     if (worker == current) {
-        /* a copy, as promised: the callback may do with it what it likes */
+        /* a copy, as promised: the callbacks may do with it what they like */
         void *copy = NULL;
         if (size > 0) {
             copy = malloc(size);
@@ -619,15 +671,25 @@ int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback callback, const void
                 return -1;
             memcpy(copy, data, size);
         }
-        callback(hub, copy, size);
+        on_job(hub, copy, size);
+        if (on_finish)
+            on_finish(hub, copy, size);
         free(copy);
         return 0;
     }
 
+    struct nw_hub_worker *origin = NULL;
+    if (on_finish) {
+        origin = queue_here(hub);
+        if (origin == NULL)
+            return -1;
+    }
     struct event *event = event_new(EVENT_CALL, size);
     if (event == NULL)
         return -1;
-    event->callback = callback;
+    event->callback = on_job;
+    event->finish = on_finish;
+    event->origin = origin;
     if (size > 0)
         memcpy(event->data, data, size);
     if (worker_post(worker, event) < 0) {

@@ -45,7 +45,9 @@
  * (the data is copied) and carried out a moment later.
  *
  * for anything else that has to happen on a certain worker there is
- * nw_hub_run, which runs a function of yours there.
+ * nw_hub_run, which runs a function of yours there and, if you want,
+ * another one with its result back on the thread that asked: the way for
+ * the hub thread to learn something from its workers.
  *
  * ids are unique in the whole hub, never 0 and never reused; the worker
  * of a connection can be told from its id.
@@ -56,8 +58,8 @@
 
 typedef struct nw_hub nw_hub;
 
-/* a function to run on a worker thread, see nw_hub_run. data is only
- * valid during the call */
+/* a function to run on a worker thread, or with its result on the thread
+ * that asked, see nw_hub_run. data is only valid during the call */
 typedef void (*nw_hub_callback)(nw_hub *hub, void *data, size_t size);
 
 typedef struct nw_hub_cfg {
@@ -117,6 +119,8 @@ typedef struct nw_hub_type {
 struct nw_hub {
     uint32_t thread_count;
     struct nw_hub_worker *workers;
+    /* the queue of the hub thread, for what comes back to it */
+    struct nw_hub_worker *inbox;
     /* accepts, on the hub thread. its binds holds the listening
      * sessions */
     nw_svr *acceptor;
@@ -184,14 +188,35 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id);
  * (queue_limit, out of memory); the others still get it */
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
 
-/* run callback on worker `index`, with a copy of data (size may be 0).
- * if the calling thread is that worker, it is called at once, before this
+/* run on_job on worker `index`, with a copy of data (size may be 0). if
+ * the calling thread is that worker, it is called at once, before this
  * returns; otherwise a moment later. on the worker nw_hub_svr gives its
  * nw_svr. requests made by one thread to one worker are carried out in
  * the order they were made, this one and the four above alike.
+ *
+ * on_finish may be NULL. if it is not, it is called after on_job, back on
+ * the thread that called nw_hub_run, with that same copy: what on_job
+ * wrote into it is the result, and what the caller put into it (the id
+ * of the connection that waits for the answer ...) tells on_finish what
+ * it is the result of. a result that is bigger than the request goes in
+ * a block that on_job allocates and on_finish frees, with its pointer in
+ * the copy.
+ *
+ *   hub thread      nw_hub_run(hub, index, on_job, on_finish, &req, sizeof(req))
+ *   worker `index`  on_job(hub, copy, size)        look, act, write the result
+ *   hub thread      on_finish(hub, copy, size)     use the result
+ *
+ * with on_finish the caller has to be the hub thread or a worker of this
+ * hub, the threads that the hub can wake up; a worker gets the result of
+ * what it asked another worker, and of what it asked itself before
+ * nw_hub_run returns. once this has returned 0, on_finish is called
+ * exactly once: the way back can't fail, for lack of memory or for
+ * queue_limit. the only exception is a hub (or, for a worker that asked,
+ * a worker) that ends before the result is back.
+ *
  * return 0, or -1 if it could not be queued (no such worker, queue_limit,
- * out of memory) */
-int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback callback, const void *data, size_t size);
+ * out of memory, on_finish from a thread that is none of this hub) */
+int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback on_job, nw_hub_callback on_finish, const void *data, size_t size);
 
 /* run callback on every worker, each with the same copy of data, which
  * the callback must not change. return 0, or -1 if some worker could not
