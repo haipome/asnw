@@ -180,6 +180,13 @@ typedef struct nw_http_svr nw_http_svr;
  * be called from any thread, with the server returned by
  * nw_http_svr_create or the one of any worker.
  *
+ * the thread that created the server has none of the connections. to
+ * learn something about them it asks the workers with nw_hub_run, on the
+ * hub field of the server, see nw_hub.h. in its on_job, on a worker,
+ * nw_hub_svr(hub) is the raw_svr of that worker and
+ * nw_hub_svr(hub)->privdata its nw_http_svr. (the privdata of the hub
+ * itself is the server nw_http_svr_create returned, not yours.)
+ *
  * to answer later without leaving the thread, give every worker what it
  * needs in on_thread_start: a nw_job created there hands its results back
  * on that thread, where nw_http_reply_id acts at once.

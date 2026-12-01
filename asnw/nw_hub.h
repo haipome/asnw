@@ -26,8 +26,9 @@
  * you write the same callbacks as for a nw_svr. they are called on the
  * worker thread of the connection, and inside them everything works as in
  * a single threaded server: ses->svr is the nw_svr of that worker (the
- * privdata of every nw_svr of a hub is the one given to nw_hub_create),
- * and every nw_svr function can be used on it and on the connections of
+ * privdata of every nw_svr of a hub is the one given to nw_hub_create,
+ * unless a layer creates them itself with on_svr_create: see nw_ws.h and
+ * nw_http.h for theirs), and every nw_svr function can be used on it and on the connections of
  * the same worker (nw_ses_send, nw_svr_close, nw_svr_shutdown, the
  * timeouts, the iterator ...). there are no locks to take.
  *
