@@ -299,7 +299,7 @@ int main(void)
     CHECK(hub->acceptor->privdata == &hub);
 
     /* a function of ours on every worker */
-    CHECK_EQ(nw_hub_run(hub, on_ran, NULL, &hub), 0);
+    CHECK_EQ(nw_hub_run(hub, on_ran, NULL, NULL, &hub), 0);
     for (int i = 0; i < THREADS; ++i) {
         for (int n = 0; n < 1000 && GET(ran[i]) == 0; ++n)
             usleep(1000);

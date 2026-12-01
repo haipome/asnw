@@ -185,7 +185,7 @@ int main(void)
     ht.svr = st;
     nw_hub *hub = nw_hub_create(&hc, &ht, NULL);
     CHECK(hub != NULL);
-    CHECK_EQ(nw_hub_run(hub, on_worker, NULL, NULL), 0);
+    CHECK_EQ(nw_hub_run(hub, on_worker, NULL, NULL, NULL), 0);
     for (int i = 0; i < 400 && __atomic_load_n(&with_timer, __ATOMIC_SEQ_CST) < 3; ++i)
         usleep(5000);
     CHECK_EQ(__atomic_load_n(&with_timer, __ATOMIC_SEQ_CST), 3);

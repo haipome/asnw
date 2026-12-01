@@ -167,10 +167,10 @@ int nw_hub_stop(nw_hub *hub);
 
 /* close every connection (on_close is called for each, on its
  * worker), end the worker threads (on_thread_stop) and free the hub.
- * returns when all of that is done. what nw_hub_run was asked before is
- * done first, its on_finish included, which is then called from here. no
- * other thread may still be using the hub. don't call it from a callback
- * of the hub */
+ * returns when all of that is done. for what nw_hub_run was asked and the
+ * hub thread has not heard of yet, on_finish is not called any more;
+ * on_cleanup is, from here. no other thread may still be using the hub.
+ * don't call it from a callback of the hub */
 void nw_hub_release(nw_hub *hub);
 
 /*
@@ -211,37 +211,39 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
 
 /* have every worker do something and learn of it when all are done.
  *
+ *   hub thread       nw_hub_run(hub, on_job, on_finish, on_cleanup, privdata)
+ *   every worker     on_job(hub, privdata)        do it, write the result
+ *   hub thread       on_finish(hub, privdata)     use the results
+ *   hub thread       on_cleanup(hub, privdata)    free privdata
+ *
  * on_job is called once on each worker thread, at the same time on all of
  * them, a moment later. on a worker nw_hub_index says which one it is and
  * nw_hub_svr gives its nw_svr, with the connections of that thread. when
- * the last of them is done, on_finish is called once, on the hub thread.
- * on_finish may be NULL.
- *
- *   hub thread       nw_hub_run(hub, on_job, on_finish, privdata)
- *   every worker     on_job(hub, privdata)
- *   hub thread       on_finish(hub, privdata)
+ * the last of them is done, on_finish is called once on the hub thread,
+ * from its nw_loop_run, and right after it on_cleanup. both may be NULL.
  *
  * privdata is passed on as it is: nothing is copied, and the memory is
  * yours. the usual way is to allocate a block before the call, with one
  * place in it for every worker, which on_job fills in for its own worker
- * and no other (the workers write at the same time), and to read and
- * free it in on_finish:
+ * and no other (the workers write at the same time), to read it in
+ * on_finish and to free it in on_cleanup:
  *
  *   struct report { uint64_t who_asked; uint32_t ses_count[THREADS]; };
  *
- *   on_job:     report->ses_count[nw_hub_index(hub)] = nw_hub_svr(hub)->ses_count;
- *   on_finish:  add them up, answer, free(report);
+ *   on_job:      report->ses_count[nw_hub_index(hub)] = nw_hub_svr(hub)->ses_count;
+ *   on_finish:   add them up, answer
+ *   on_cleanup:  free(report);
  *
- * once this has returned 0, on_job is called on every worker and then
- * on_finish, without exception: a job is not held back by queue_limit,
- * and nw_hub_release does what is still on the way before it returns
- * (on_finish is then called from nw_hub_release: what it uses must
- * still be there, so release the hub first). on_finish is otherwise
- * called from the nw_loop_run of the hub thread.
+ * on_cleanup is kept apart from on_finish, as in a nw_job, because it is
+ * also called alone: nw_hub_release calls no on_finish for what the hub
+ * thread has not heard of yet, as there may be nobody left to answer, but
+ * the memory is still to be freed. once this has returned 0, on_cleanup
+ * is called exactly once, without exception (a job is not held back by
+ * queue_limit).
  *
  * return 0, or -1 if the calling thread is not the hub thread, the hub is
  * being released, or memory runs out; nothing is called then */
-int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, void *privdata);
+int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata);
 
 /*
  * for the callbacks

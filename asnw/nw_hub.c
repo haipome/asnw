@@ -36,6 +36,7 @@ struct shared_data {
 struct run {
     nw_hub_callback on_job;
     nw_hub_callback on_finish;
+    nw_hub_callback on_cleanup;
     void *privdata;
     /* workers that have not done it yet. only the hub thread counts */
     uint32_t waiting;
@@ -191,13 +192,17 @@ static void broadcast_here(nw_hub *hub, nw_svr *svr, const void *data, size_t si
         send_here(hub, ses, data, size);
 }
 
-/* on the hub thread: one more worker has done the job of a nw_hub_run */
-static void run_done(nw_hub *hub, struct run *run)
+/* on the hub thread: one more worker has done the job of a nw_hub_run.
+ * finish is false when the hub is being released: nobody is told then,
+ * but what was given is still to be freed */
+static void run_done(nw_hub *hub, struct run *run, bool finish)
 {
     if (--run->waiting > 0)
         return;
-    if (run->on_finish)
+    if (finish && run->on_finish)
         run->on_finish(hub, run->privdata);
+    if (run->on_cleanup)
+        run->on_cleanup(hub, run->privdata);
     free(run);
 }
 
@@ -241,7 +246,7 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             return;
         break;
     case EVENT_DONE:
-        run_done(worker->hub, event->run);
+        run_done(worker->hub, event->run, true);
         break;
     case EVENT_EXIT:
         worker->exit = true;
@@ -399,30 +404,32 @@ static void hub_free(nw_hub *hub)
             if (worker->thread_created)
                 pthread_join(worker->thread, NULL);
         }
-        /* every job is done now, and the workers have said so: what waits
-         * here is carried out, so that a nw_hub_run that was accepted
-         * gets its on_finish whatever happens */
         if (hub->inbox->loop) {
             worker_set_open(hub->inbox, false);
             ev_ref(hub->inbox->loop);
             ev_async_stop(hub->inbox->loop, &hub->inbox->wakeup);
-            on_wakeup(hub->inbox->loop, &hub->inbox->wakeup, 0);
         }
         for (uint32_t i = 0; i <= hub->thread_count; ++i) {
             struct nw_hub_worker *worker = &hub->workers[i];
-            /* what came too late */
+            /* what came too late. the answers of the workers that the hub
+             * thread has not heard are among it: their on_finish is not
+             * called any more, their on_cleanup is, so that a nw_hub_run
+             * that was accepted gets it whatever happens. (no job is left
+             * behind by a worker, but if one were, it would count too) */
             struct event *event = worker_take(worker);
             while (event) {
                 struct event *next = event->next;
-                /* no job is left behind by a worker, but if one were, the
-                 * one who asked would still have to hear of it */
-                if (event->type == EVENT_RUN)
-                    run_done(hub, event->run);
+                if (event->type == EVENT_RUN || event->type == EVENT_DONE)
+                    run_done(hub, event->run, false);
                 event_drop(event);
                 event = next;
             }
-            pthread_mutex_destroy(&worker->lock);
         }
+        /* only now: an on_cleanup above may still have used the hub, and
+         * is then refused by a queue that is closed, not by one that is
+         * gone */
+        for (uint32_t i = 0; i <= hub->thread_count; ++i)
+            pthread_mutex_destroy(&hub->workers[i].lock);
         free(hub->workers);
     }
     if (hub->acceptor)
@@ -683,7 +690,7 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
     return ret;
 }
 
-int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, void *privdata)
+int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata)
 {
     /* only the thread that has the queue the workers answer to, and not
      * once nw_hub_release has begun: the hub is then no longer on its list */
@@ -701,6 +708,7 @@ int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, v
         return -1;
     run->on_job = on_job;
     run->on_finish = on_finish;
+    run->on_cleanup = on_cleanup;
     run->privdata = privdata;
     run->waiting = hub->thread_count;
     struct event *events = NULL;

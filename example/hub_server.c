@@ -118,22 +118,27 @@ static void on_stat_finish(nw_hub *h, void *privdata)
     struct stat_req *req = privdata;
     /* the one who asked may have left meanwhile */
     nw_ses *ses = nw_svr_get(cli->raw_svr, req->cli_id);
-    if (ses) {
-        for (uint32_t i = 0; i < h->thread_count; ++i)
-            nw_cli_printf(ses, "thread %u: %u connections, %llu lines\n", i, req->threads[i].connections, (unsigned long long)req->threads[i].lines);
-    }
-    free(req);
+    if (ses == NULL)
+        return;
+    for (uint32_t i = 0; i < h->thread_count; ++i)
+        nw_cli_printf(ses, "thread %u: %u connections, %llu lines\n", i, req->threads[i].connections, (unsigned long long)req->threads[i].lines);
+}
+
+/* after on_stat_finish, or without it if the hub is released first */
+static void on_stat_cleanup(nw_hub *h, void *privdata)
+{
+    free(privdata);
 }
 
 static void on_stat(nw_ses *ses, int argc, char *argv[])
 {
     /* nothing is copied: the workers write into this block, and
-     * on_stat_finish frees it */
+     * on_stat_cleanup frees it */
     struct stat_req *req = calloc(1, sizeof(struct stat_req) + sizeof(req->threads[0]) * hub->thread_count);
     if (req == NULL)
         return;
     req->cli_id = ses->id;
-    if (nw_hub_run(hub, on_stat_job, on_stat_finish, req) < 0) {
+    if (nw_hub_run(hub, on_stat_job, on_stat_finish, on_stat_cleanup, req) < 0) {
         nw_cli_printf(ses, "can't ask the threads\n");
         free(req);
     }
@@ -231,10 +236,8 @@ int main(int argc, char *argv[])
     nw_loop_run();
     printf("hub server stop\n");
 
-    /* the hub first: it finishes what stat has asked, and on_stat_finish
-     * looks for the one who asked on the command line */
-    nw_hub_release(hub);
     if (cli)
         nw_cli_release(cli);
+    nw_hub_release(hub);
     return 0;
 }

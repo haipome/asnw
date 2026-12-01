@@ -165,12 +165,14 @@ program's to lock, or to keep once per thread (set up in
 `on_thread_start`). To reach a connection of another thread, use its id.
 
 The hub thread has none of the connections. To learn something about
-them it asks the workers: `nw_hub_run(hub, on_job, on_finish, privdata)`
-runs `on_job` once on every worker and then `on_finish` once, back on the
+them it asks the workers:
+`nw_hub_run(hub, on_job, on_finish, on_cleanup, privdata)` runs `on_job`
+once on every worker, then `on_finish` and `on_cleanup` once, back on the
 hub thread. Only the hub thread may call it. `privdata` is passed on as it
 is, nothing is copied: give it a place for every worker, which each fills
-in for itself, and free it in `on_finish`. `on_finish` may be NULL when
-nothing has to come back.
+in for itself, read it in `on_finish` and free it in `on_cleanup`. As in a
+`nw_job`, `on_cleanup` is the one that is always called: releasing the hub
+skips `on_finish`. Both may be NULL.
 
 A layer with a protocol of its own (`nw_ws`, `nw_http`) sets `on_send` in
 the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
