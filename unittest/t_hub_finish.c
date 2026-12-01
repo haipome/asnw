@@ -9,9 +9,13 @@
  * - nw_hub_run_all: a result from every worker, to the hub thread and to
  *   a worker that asked
  * - a thread that is none of the hub can't ask for a result
- * - the way back is not held up by queue_limit
+ * - queue_limit: what is asked of a worker that is stuck is refused beyond
+ *   it, by nw_hub_run, nw_hub_run_all and nw_hub_send, and the others go
+ *   on; what comes back is never held up by it
  * - the queue of the hub thread does not keep its loop running
- * - a hub released while requests and results are on the way
+ * - a hub released while results wait for the hub thread, which are then
+ *   dropped
+ * - nothing to send, with no pointer to it
  *
  * Says most under ThreadSanitizer (make check-tsan).
  */
@@ -204,6 +208,35 @@ static void on_ask_all(nw_hub *h, void *data, size_t size)
         ADD(wrong);
 }
 
+/* ---- a worker that is stuck ---- */
+
+static int stuck, let_go, sized[THREADS], sized_finished;
+
+static void on_stuck_job(nw_hub *h, void *data, size_t size)
+{
+    ADD(stuck);
+    while (GET(let_go) == 0)
+        usleep(1000);
+}
+
+/* counts what it is given on each worker */
+static void on_sized_job(nw_hub *h, void *data, size_t size)
+{
+    __atomic_fetch_add(&sized[nw_hub_index(h)], (int)size + 1, __ATOMIC_SEQ_CST);
+}
+
+static void on_sized_finish(nw_hub *h, void *data, size_t size)
+{
+    sized_finished++;
+}
+
+static int sentinel;
+
+static void on_sentinel_job(nw_hub *h, void *data, size_t size)
+{
+    ADD(sentinel);
+}
+
 /* ---- a thread that is none of the hub ---- */
 
 static void *stranger(void *arg)
@@ -333,19 +366,73 @@ int main(void)
     WAIT(finished == ROUNDS);
     CHECK_EQ(GET(wrong), 0);
 
-    /* released with requests and results still on the way: they are
-     * dropped, nothing is called any more and nothing is lost track of */
-    int before = finished;
-    for (int seq = ROUNDS + 1; seq <= ROUNDS + 2; ++seq) {
+    nw_hub_release(hub);
+
+    /* a worker that is stuck: what is asked of it waits, up to queue_limit */
+    hub = create(1000);
+    CHECK(hub != NULL);
+    CHECK_EQ(nw_hub_run(hub, 1, on_stuck_job, NULL, NULL, 0), 0);
+    for (int i = 0; i < 5000 && GET(stuck) == 0; ++i)
+        usleep(1000);
+    CHECK_EQ(GET(stuck), 1);
+    char block[400];
+    memset(block, 'x', sizeof(block));
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, NULL, block, 400), 0);
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, on_sized_finish, block, 400), 0);
+    /* 1200 would wait: refused, with or without a result to bring back,
+     * and so is a send */
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, NULL, block, 400), -1);
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, on_sized_finish, block, 400), -1);
+    uint64_t nobody = ((uint64_t)1 << 48) + 12345;
+    CHECK_EQ(nw_hub_send(hub, nobody, block, 400), -1);
+    /* all of them: not the one that is stuck, and the others still do it */
+    CHECK_EQ(nw_hub_run_all(hub, on_sized_job, NULL, block, 400), -1);
+    CHECK_EQ(nw_hub_run_all(hub, on_sized_job, on_sized_finish, block, 400), -1);
+    /* what still fits is taken, and what has no data always is */
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, NULL, block, 150), 0);
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, NULL, NULL, 0), 0);
+    CHECK_EQ(nw_hub_close(hub, nobody), 0);
+    CHECK_EQ(nw_hub_shutdown(hub, nobody), 0);
+    /* the others did it while that one was stuck: both calls for all,
+     * and the result of the second came back from each of them */
+    WAIT(GET(sized[0]) == 802 && GET(sized[2]) == 802 && GET(sized[3]) == 802 && sized_finished == 3);
+    CHECK_EQ(GET(sized[1]), 0);
+    ADD(let_go);
+    /* now it does what was taken, and none of what was refused: 400, 400
+     * with its result, 150 and the empty one */
+    WAIT(GET(sized[1]) == 401 + 401 + 151 + 1 && sized_finished == 4);
+    ut_run_for(0.05);
+    CHECK_EQ(GET(sized[1]), 954);
+    CHECK_EQ(sized_finished, 4);
+    /* and there is room again */
+    CHECK_EQ(nw_hub_run(hub, 1, on_sized_job, NULL, block, 400), 0);
+    CHECK_EQ(nw_hub_send(hub, nobody, block, 400), 0);
+    WAIT(GET(sized[1]) == 954 + 401);
+
+    /* nothing to send, and no pointer to it */
+    CHECK_EQ(nw_hub_send(hub, nobody, NULL, 0), 0);
+    CHECK_EQ(nw_hub_broadcast(hub, NULL, 0), 0);
+    CHECK_EQ(GET(wrong), 0);
+
+    /* released while results wait here: the job after them on the same
+     * worker has run, so they have all arrived. they are dropped, nothing
+     * is called any more, and nothing is lost track of */
+    finished = 0;
+    memset(last_seq, 0, sizeof(last_seq));
+    for (int seq = 1; seq <= 5; ++seq) {
         struct req req;
         memset(&req, 0, sizeof(req));
-        req.index = 1;
+        req.index = 2;
         req.seq = seq;
-        CHECK_EQ(nw_hub_run(hub, 1, on_job, on_finish, &req, sizeof(req)), 0);
+        CHECK_EQ(nw_hub_run(hub, 2, on_job, on_finish, &req, sizeof(req)), 0);
     }
+    CHECK_EQ(nw_hub_run(hub, 2, on_sentinel_job, NULL, NULL, 0), 0);
+    for (int i = 0; i < 5000 && GET(sentinel) == 0; ++i)
+        usleep(1000);
+    CHECK_EQ(GET(sentinel), 1);
     nw_hub_release(hub);
     ut_run_for(0.05);
-    CHECK_EQ(finished, before);
+    CHECK_EQ(finished, 0);
 
     nw_loop_release();
     return 0;

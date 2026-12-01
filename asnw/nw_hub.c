@@ -556,7 +556,8 @@ int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
     if (event == NULL)
         return -1;
     event->id = id;
-    memcpy(event->data, data, size);
+    if (size > 0)
+        memcpy(event->data, data, size);
     if (worker_post(worker, event) < 0) {
         event_drop(event);
         return -1;
@@ -621,7 +622,8 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
             /* one reference is ours until the loop is done */
             shared->refs = 1;
             shared->size = size;
-            memcpy(shared->data, data, size);
+            if (size > 0)
+                memcpy(shared->data, data, size);
         }
         struct event *event = event_new(EVENT_BROADCAST, 0);
         if (event == NULL) {
