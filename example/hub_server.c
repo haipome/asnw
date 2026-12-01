@@ -15,10 +15,12 @@
  *   telnet 127.0.0.1 1235      (or nc)
  *
  *   stat          what every thread has and has done
+ *   list          the connections, with their ids
  *   kick <id>     close a connection
  *
- * the command line lives on the hub thread and the numbers on the
- * workers: stat shows how the hub thread asks them (nw_hub_run).
+ * the command line lives on the hub thread and the connections on the
+ * workers: stat and list show how the hub thread asks them (nw_hub_run),
+ * stat with an answer of a fixed size, list with one that is not.
  */
 
 # include <stdio.h>
@@ -144,10 +146,83 @@ static void on_stat(nw_ses *ses, int argc, char *argv[])
     }
 }
 
+struct list_conn {
+    uint64_t id;
+    nw_addr peer;
+};
+
+struct list_req {
+    uint64_t cli_id;
+    /* every worker brings as many as it has */
+    struct {
+        uint32_t count;
+        struct list_conn *conns;
+    } threads[];
+};
+
+/* on every worker: a copy of what the hub thread may not look at */
+static void on_list_job(nw_hub *h, void *privdata)
+{
+    struct list_req *req = privdata;
+    nw_svr *svr = nw_hub_svr(h);
+    int index = nw_hub_index(h);
+    if (svr->ses_count == 0)
+        return;
+    struct list_conn *conns = malloc(sizeof(struct list_conn) * svr->ses_count);
+    if (conns == NULL)
+        return;
+    uint32_t count = 0;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr);
+    while ((ses = nw_svr_next(&iter)) != NULL && count < svr->ses_count) {
+        conns[count].id = ses->id;
+        conns[count].peer = ses->peer_addr;
+        count++;
+    }
+    req->threads[index].conns = conns;
+    req->threads[index].count = count;
+}
+
+static void on_list_finish(nw_hub *h, void *privdata)
+{
+    struct list_req *req = privdata;
+    nw_ses *ses = nw_svr_get(cli->raw_svr, req->cli_id);
+    if (ses == NULL)
+        return;
+    nw_cli_printf(ses, "%-20s %-6s %s\n", "id", "thread", "peer");
+    for (uint32_t i = 0; i < h->thread_count; ++i) {
+        for (uint32_t n = 0; n < req->threads[i].count; ++n) {
+            struct list_conn *conn = &req->threads[i].conns[n];
+            nw_cli_printf(ses, "%-20llu %-6u %s\n", (unsigned long long)conn->id, i, nw_sock_human_addr(&conn->peer));
+        }
+    }
+}
+
+static void on_list_cleanup(nw_hub *h, void *privdata)
+{
+    struct list_req *req = privdata;
+    for (uint32_t i = 0; i < h->thread_count; ++i)
+        free(req->threads[i].conns);
+    free(req);
+}
+
+static void on_list(nw_ses *ses, int argc, char *argv[])
+{
+    struct list_req *req = calloc(1, sizeof(struct list_req) + sizeof(req->threads[0]) * hub->thread_count);
+    if (req == NULL)
+        return;
+    req->cli_id = ses->id;
+    if (nw_hub_run(hub, on_list_job, on_list_finish, on_list_cleanup, req) < 0) {
+        nw_cli_printf(ses, "can't ask the threads\n");
+        free(req);
+    }
+}
+
 static void on_kick(nw_ses *ses, int argc, char *argv[])
 {
     if (argc != 2) {
-        nw_cli_printf(ses, "usage: kick <id>   (the number that who shows)\n");
+        nw_cli_printf(ses, "usage: kick <id>   (the id that list shows)\n");
         return;
     }
     /* by id from any thread: nothing to wait for */
@@ -175,6 +250,7 @@ static void cli_start(const char *addr)
         exit(0);
     }
     nw_cli_add_cmd(cli, "stat", "what every thread has and has done", on_stat);
+    nw_cli_add_cmd(cli, "list", "the connections, with their ids", on_list);
     nw_cli_add_cmd(cli, "kick", "close a connection: kick <id>", on_kick);
     if (nw_cli_start(cli) < 0) {
         printf("nw_cli_start fail: %m\n");
