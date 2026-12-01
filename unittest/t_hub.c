@@ -123,35 +123,17 @@ static void svr_on_recv_pkg(nw_ses *ses, void *data, size_t size)
     }
 }
 
-/* nw_hub_run: runs on the worker asked for, with the data given */
-static int posted[THREADS], posted_all, posted_inline;
+/* nw_hub_run: on every worker, with what was given. more of it in
+ * t_hub_run.c */
+static int ran[THREADS];
 
-static void on_post(nw_hub *h, void *data, size_t size)
+static void on_ran(nw_hub *h, void *privdata)
 {
-    int *want = data;
-    if (h != hub || size != sizeof(int) || nw_hub_index(h) != *want || nw_hub_svr(h) == NULL)
+    int index = nw_hub_index(h);
+    if (h != hub || privdata != &hub || index < 0 || nw_hub_svr(h) == NULL)
         ADD(wrong_thread);
-    ADD(posted[*want]);
-}
-
-static void on_post_all(nw_hub *h, void *data, size_t size)
-{
-    if (size != 5 || memcmp(data, "hello", 5) != 0 || nw_hub_index(h) < 0)
-        ADD(wrong_thread);
-    ADD(posted_all);
-}
-
-static void on_post_empty(nw_hub *h, void *data, size_t size)
-{
-    if (size != 0)
-        ADD(wrong_thread);
-    /* a worker asking itself is served at once */
-    int before = GET(posted[nw_hub_index(h)]);
-    int me = nw_hub_index(h);
-    if (nw_hub_run(h, me, on_post, NULL, &me, sizeof(me)) != 0 || GET(posted[me]) != before + 1)
-        ADD(wrong_thread);
-    nw_hub_run_all(h, on_post_all, NULL, "hello", 5);
-    ADD(posted_inline);
+    else
+        ADD(ran[index]);
 }
 
 static int on_thread_start(nw_hub *h, uint32_t index)
@@ -316,18 +298,13 @@ int main(void)
     CHECK(nw_hub_of(&hub->acceptor->binds[1]) == hub);
     CHECK(hub->acceptor->privdata == &hub);
 
-    /* a function of ours on a worker, and on all of them */
-    for (int i = 0; i < THREADS; ++i)
-        CHECK_EQ(nw_hub_run(hub, i, on_post, NULL, &i, sizeof(i)), 0);
-    CHECK_EQ(nw_hub_run(hub, THREADS, on_post, NULL, NULL, 0), -1);
-    CHECK_EQ(nw_hub_run_all(hub, on_post_all, NULL, "hello", 5), 0);
-    CHECK_EQ(nw_hub_run(hub, 1, on_post_empty, NULL, NULL, 0), 0);
-    for (int i = 0; i < 1000 && GET(posted_all) < 2 * THREADS; ++i)
-        usleep(1000);
-    for (int i = 0; i < THREADS; ++i)
-        CHECK_EQ(GET(posted[i]), i == 1 ? 2 : 1);
-    CHECK_EQ(GET(posted_all), 2 * THREADS);
-    CHECK_EQ(GET(posted_inline), 1);
+    /* a function of ours on every worker */
+    CHECK_EQ(nw_hub_run(hub, on_ran, NULL, &hub), 0);
+    for (int i = 0; i < THREADS; ++i) {
+        for (int n = 0; n < 1000 && GET(ran[i]) == 0; ++n)
+            usleep(1000);
+        CHECK_EQ(GET(ran[i]), 1);
+    }
     snprintf(tcp_cfg, sizeof(tcp_cfg), "tcp@127.0.0.1:%d", ut_svr_port(hub->acceptor, 0));
 
     nw_clt_type ct;

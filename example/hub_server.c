@@ -18,8 +18,7 @@
  *   kick <id>     close a connection
  *
  * the command line lives on the hub thread and the numbers on the
- * workers: stat shows how the hub thread asks them (nw_hub_run_all with
- * an on_finish).
+ * workers: stat shows how the hub thread asks them (nw_hub_run).
  */
 
 # include <stdio.h>
@@ -97,37 +96,47 @@ static int on_thread_start(nw_hub *h, uint32_t index)
 struct stat_req {
     /* who waits for the answer */
     uint64_t cli_id;
-    /* the answer */
-    int index;
-    uint32_t connections;
-    uint64_t lines;
+    /* the answer: a place for every worker, each written by its own */
+    struct {
+        uint32_t connections;
+        uint64_t lines;
+    } threads[];
 };
 
-/* on a worker: its own numbers, which only it may read */
-static void on_stat_job(nw_hub *h, void *data, size_t size)
+/* on every worker: its own numbers, which only it may read */
+static void on_stat_job(nw_hub *h, void *privdata)
 {
-    struct stat_req *req = data;
-    req->index = nw_hub_index(h);
-    req->connections = nw_hub_svr(h)->ses_count;
-    req->lines = lines_handled;
+    struct stat_req *req = privdata;
+    int index = nw_hub_index(h);
+    req->threads[index].connections = nw_hub_svr(h)->ses_count;
+    req->threads[index].lines = lines_handled;
 }
 
-/* back on the hub thread, with what the worker wrote */
-static void on_stat_finish(nw_hub *h, void *data, size_t size)
+/* back on the hub thread, once, when every worker has written */
+static void on_stat_finish(nw_hub *h, void *privdata)
 {
-    struct stat_req *req = data;
+    struct stat_req *req = privdata;
+    /* the one who asked may have left meanwhile */
     nw_ses *ses = nw_svr_get(cli->raw_svr, req->cli_id);
-    if (ses)
-        nw_cli_printf(ses, "thread %d: %u connections, %llu lines\n", req->index, req->connections, (unsigned long long)req->lines);
+    if (ses) {
+        for (uint32_t i = 0; i < h->thread_count; ++i)
+            nw_cli_printf(ses, "thread %u: %u connections, %llu lines\n", i, req->threads[i].connections, (unsigned long long)req->threads[i].lines);
+    }
+    free(req);
 }
 
 static void on_stat(nw_ses *ses, int argc, char *argv[])
 {
-    /* every worker takes a copy of its own along, there and back */
-    struct stat_req req;
-    memset(&req, 0, sizeof(req));
-    req.cli_id = ses->id;
-    nw_hub_run_all(hub, on_stat_job, on_stat_finish, &req, sizeof(req));
+    /* nothing is copied: the workers write into this block, and
+     * on_stat_finish frees it */
+    struct stat_req *req = calloc(1, sizeof(struct stat_req) + sizeof(req->threads[0]) * hub->thread_count);
+    if (req == NULL)
+        return;
+    req->cli_id = ses->id;
+    if (nw_hub_run(hub, on_stat_job, on_stat_finish, req) < 0) {
+        nw_cli_printf(ses, "can't ask the threads\n");
+        free(req);
+    }
 }
 
 static void on_kick(nw_ses *ses, int argc, char *argv[])
@@ -222,9 +231,10 @@ int main(int argc, char *argv[])
     nw_loop_run();
     printf("hub server stop\n");
 
-    /* the command line first: its commands ask the hub */
+    /* the hub first: it finishes what stat has asked, and on_stat_finish
+     * looks for the one who asked on the command line */
+    nw_hub_release(hub);
     if (cli)
         nw_cli_release(cli);
-    nw_hub_release(hub);
     return 0;
 }

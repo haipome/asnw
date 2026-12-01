@@ -41,6 +41,8 @@
  * program on a nw_hub that is the rule: the command line is on the hub
  * thread and the connections are on the workers, so a command asks them
  * with nw_hub_run and answers in its on_finish (example/hub_server.c).
+ * release the hub before the nw_cli then: nw_hub_release still calls the
+ * on_finish of what was asked.
  * one thing to know then: a connection is closed when its peer has
  * finished sending, so `echo stat | nc -q1 ...` is gone before a later
  * answer comes. a script keeps it open for a moment:

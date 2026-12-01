@@ -688,11 +688,10 @@ int nw_http_reply(nw_ses *ses, nw_http_response *rsp)
 
 /*
  * with threads a response for a connection of another thread travels
- * there as one block: this header, the lengths of the header names and
- * values, then all the strings and the body.
+ * there as one block, sent through the hub (nw_hub_send): this header,
+ * then all the strings and the body.
  */
 struct reply_request {
-    uint64_t id;
     int status;
     bool close;
     uint32_t reason_len;
@@ -703,16 +702,13 @@ struct reply_request {
     char data[];
 };
 
-/* on the worker of the connection: put the response together again */
-static void on_reply_request(nw_hub *hub, void *data, size_t size)
+/* on the worker of the connection, called by the hub with what was sent
+ * to it: put the response together again */
+static void on_hub_send(nw_ses *ses, const void *data, size_t size)
 {
-    struct reply_request *request = data;
-    nw_ses *ses = nw_svr_get(nw_hub_svr(hub), request->id);
-    if (ses == NULL)
-        return;
-
+    const struct reply_request *request = data;
     nw_http_response rsp;
-    char *p = request->data;
+    const char *p = request->data;
     rsp.status = request->status;
     rsp.close = request->close;
     rsp.reason = NULL;
@@ -723,9 +719,11 @@ static void on_reply_request(nw_hub *hub, void *data, size_t size)
     }
     rsp.header_count = request->header_count;
     for (uint32_t i = 0; i < rsp.header_count; ++i) {
-        rsp.headers[i].name = p;
+        /* a header is not const in its type, as a request is parsed in
+         * place. a response is only read */
+        rsp.headers[i].name = (char *)p;
         p += strlen(p) + 1;
-        rsp.headers[i].value = p;
+        rsp.headers[i].value = (char *)p;
         p += strlen(p) + 1;
     }
     rsp.body = p;
@@ -746,7 +744,6 @@ static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
     if (request == NULL)
         return -1;
     memset(request, 0, sizeof(struct reply_request));
-    request->id = id;
     request->status = rsp->status;
     request->close = rsp->close;
     request->reason_len = reason_len;
@@ -769,7 +766,7 @@ static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
     if (rsp->body_size > 0)
         memcpy(p, rsp->body, rsp->body_size);
 
-    int ret = nw_hub_run(svr->hub, nw_hub_index_of(id), on_reply_request, NULL, request, size);
+    int ret = nw_hub_send(svr->hub, id, request, size);
     free(request);
     return ret;
 }
@@ -1114,6 +1111,7 @@ nw_http_svr *nw_http_svr_create(nw_http_svr_cfg *cfg, nw_http_svr_type *type, vo
     hub_cfg.queue_limit = cfg->queue_limit;
     hub_type.on_svr_create = worker_svr_create;
     hub_type.on_svr_release = worker_svr_release;
+    hub_type.on_send = on_hub_send;
     if (type->on_thread_start)
         hub_type.on_thread_start = on_thread_start;
     if (type->on_thread_stop)
