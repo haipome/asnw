@@ -699,8 +699,19 @@ int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback on_job, nw_hub_callb
     return 0;
 }
 
-int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size_t size)
+int nw_hub_run_all(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, const void *data, size_t size)
 {
+    if (on_finish) {
+        /* a result needs a block of its own for every worker to write
+         * to: the one copy that all of them read won't do */
+        int ret = 0;
+        for (uint32_t i = 0; i < hub->thread_count; ++i) {
+            if (nw_hub_run(hub, i, on_job, on_finish, data, size) < 0)
+                ret = -1;
+        }
+        return ret;
+    }
+
     struct shared_data *shared = malloc(sizeof(struct shared_data) + size);
     if (shared == NULL)
         return -1;
@@ -722,14 +733,14 @@ int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size
         }
         __atomic_add_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST);
         event->shared = shared;
-        event->callback = callback;
+        event->callback = on_job;
         if (worker_post(worker, event) < 0) {
             event_drop(event);
             ret = -1;
         }
     }
     if (current && current->hub == hub)
-        callback(hub, shared->data, shared->size);
+        on_job(hub, shared->data, shared->size);
     shared_unref(shared);
     return ret;
 }

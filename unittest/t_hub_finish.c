@@ -6,6 +6,8 @@
  *   the order
  * - a result that is bigger than the request, and one with no data at all
  * - a worker that asks another worker, and one that asks itself
+ * - nw_hub_run_all: a result from every worker, to the hub thread and to
+ *   a worker that asked
  * - a thread that is none of the hub can't ask for a result
  * - the way back is not held up by queue_limit
  * - the queue of the hub thread does not keep its loop running
@@ -31,6 +33,10 @@ static int wrong, jobs_done;
 static int finished, last_seq[THREADS], big_finished, empty_finished;
 /* written by worker 0 */
 static int relay_finished, self_finished;
+/* only used on the main thread */
+static int all_finished, all_seen[THREADS];
+/* written by worker 3 */
+static int all_finished_on_worker, all_seen_on_worker[THREADS];
 
 struct req {
     int index;
@@ -159,6 +165,45 @@ static void on_ask(nw_hub *h, void *data, size_t size)
         ADD(wrong);
 }
 
+/* ---- all of them ---- */
+
+static void on_all_job(nw_hub *h, void *data, size_t size)
+{
+    int *value = data;
+    /* the block is this worker's own: what the others write is not seen */
+    if (*value != 1000)
+        ADD(wrong);
+    *value += nw_hub_index(h);
+}
+
+static void on_all_finish(nw_hub *h, void *data, size_t size)
+{
+    int *value = data;
+    CHECK(pthread_equal(pthread_self(), main_thread));
+    CHECK(*value >= 1000 && *value < 1000 + THREADS);
+    all_seen[*value - 1000]++;
+    all_finished++;
+}
+
+/* back on worker 3, which asked, its own answer among them */
+static void on_all_finish_on_worker(nw_hub *h, void *data, size_t size)
+{
+    int *value = data;
+    if (nw_hub_index(h) != 3 || *value < 1000 || *value >= 1000 + THREADS)
+        ADD(wrong);
+    else
+        ADD(all_seen_on_worker[*value - 1000]);
+    ADD(all_finished_on_worker);
+}
+
+/* on worker 3 */
+static void on_ask_all(nw_hub *h, void *data, size_t size)
+{
+    int value = 1000;
+    if (nw_hub_run_all(h, on_all_job, on_all_finish_on_worker, &value, sizeof(value)) != 0)
+        ADD(wrong);
+}
+
 /* ---- a thread that is none of the hub ---- */
 
 static void *stranger(void *arg)
@@ -168,6 +213,9 @@ static void *stranger(void *arg)
     req.seq = -1;
     /* nowhere to bring a result back to */
     if (nw_hub_run(hub, 0, on_job, on_finish, &req, sizeof(req)) != -1)
+        ADD(wrong);
+    int value = 1000;
+    if (nw_hub_run_all(hub, on_all_job, on_all_finish, &value, sizeof(value)) != -1)
         ADD(wrong);
     /* without one it may ask, as before */
     if (nw_hub_run(hub, 1, on_empty_job, NULL, NULL, 0) != 0)
@@ -242,6 +290,17 @@ int main(void)
     /* a worker asks another one, and itself */
     CHECK_EQ(nw_hub_run(hub, 0, on_ask, NULL, NULL, 0), 0);
     WAIT(GET(relay_finished) == 1 && GET(self_finished) == 1);
+
+    /* all of them at once: one answer from each, here and on a worker */
+    int value = 1000;
+    CHECK_EQ(nw_hub_run_all(hub, on_all_job, on_all_finish, &value, sizeof(value)), 0);
+    CHECK_EQ(nw_hub_run(hub, 3, on_ask_all, NULL, NULL, 0), 0);
+    WAIT(all_finished == THREADS && GET(all_finished_on_worker) == THREADS);
+    for (int i = 0; i < THREADS; ++i) {
+        CHECK_EQ(all_seen[i], 1);
+        CHECK_EQ(GET(all_seen_on_worker[i]), 1);
+    }
+    CHECK_EQ(value, 1000);
 
     /* a thread of our own */
     pthread_t thread;

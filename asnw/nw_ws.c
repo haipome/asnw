@@ -366,7 +366,7 @@ static int broadcast(nw_ws_svr *svr, uint8_t opcode, const void *data, size_t si
 
     int ret;
     if (svr->hub) {
-        ret = nw_hub_run_all(svr->hub, on_broadcast, frame, frame_size);
+        ret = nw_hub_run_all(svr->hub, on_broadcast, NULL, frame, frame_size);
     } else {
         ret = broadcast_frame(svr->raw_svr, frame, frame_size);
     }

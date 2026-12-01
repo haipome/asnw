@@ -168,7 +168,8 @@ The hub thread has none of the connections. To learn something about
 them it asks a worker: `nw_hub_run(hub, index, on_job, on_finish, ...)`
 runs `on_job` on that worker and then `on_finish` back on the thread that
 asked, with the same block of data, into which `on_job` wrote its result.
-`on_finish` may be NULL when nothing has to come back.
+`on_finish` may be NULL when nothing has to come back. `nw_hub_run_all`
+does the same with every worker.
 
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which

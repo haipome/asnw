@@ -218,10 +218,19 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
  * out of memory, on_finish from a thread that is none of this hub) */
 int nw_hub_run(nw_hub *hub, uint32_t index, nw_hub_callback on_job, nw_hub_callback on_finish, const void *data, size_t size);
 
-/* run callback on every worker, each with the same copy of data, which
- * the callback must not change. return 0, or -1 if some worker could not
- * be reached; the others still run it */
-int nw_hub_run_all(nw_hub *hub, nw_hub_callback callback, const void *data, size_t size);
+/* run on_job on every worker.
+ *
+ * without on_finish (NULL) all of them are given the same copy of data,
+ * which on_job must not change: one copy, whatever the number of threads.
+ *
+ * with on_finish it is nw_hub_run for each worker: each gets a copy of
+ * its own to write its result into, and on_finish is called with it on
+ * the thread that asked, once for every worker that was reached. the
+ * results come back one by one, in no particular order between workers.
+ *
+ * return 0, or -1 if some worker could not be reached; the others still
+ * run it */
+int nw_hub_run_all(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, const void *data, size_t size);
 
 /*
  * for the callbacks

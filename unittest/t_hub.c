@@ -150,7 +150,7 @@ static void on_post_empty(nw_hub *h, void *data, size_t size)
     int me = nw_hub_index(h);
     if (nw_hub_run(h, me, on_post, NULL, &me, sizeof(me)) != 0 || GET(posted[me]) != before + 1)
         ADD(wrong_thread);
-    nw_hub_run_all(h, on_post_all, "hello", 5);
+    nw_hub_run_all(h, on_post_all, NULL, "hello", 5);
     ADD(posted_inline);
 }
 
@@ -320,7 +320,7 @@ int main(void)
     for (int i = 0; i < THREADS; ++i)
         CHECK_EQ(nw_hub_run(hub, i, on_post, NULL, &i, sizeof(i)), 0);
     CHECK_EQ(nw_hub_run(hub, THREADS, on_post, NULL, NULL, 0), -1);
-    CHECK_EQ(nw_hub_run_all(hub, on_post_all, "hello", 5), 0);
+    CHECK_EQ(nw_hub_run_all(hub, on_post_all, NULL, "hello", 5), 0);
     CHECK_EQ(nw_hub_run(hub, 1, on_post_empty, NULL, NULL, 0), 0);
     for (int i = 0; i < 1000 && GET(posted_all) < 2 * THREADS; ++i)
         usleep(1000);

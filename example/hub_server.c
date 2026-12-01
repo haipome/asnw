@@ -18,8 +18,8 @@
  *   kick <id>     close a connection
  *
  * the command line lives on the hub thread and the numbers on the
- * workers: stat shows how the hub thread asks them (nw_hub_run with an
- * on_finish).
+ * workers: stat shows how the hub thread asks them (nw_hub_run_all with
+ * an on_finish).
  */
 
 # include <stdio.h>
@@ -123,12 +123,11 @@ static void on_stat_finish(nw_hub *h, void *data, size_t size)
 
 static void on_stat(nw_ses *ses, int argc, char *argv[])
 {
-    /* every call takes a copy of its own along, to the worker and back */
+    /* every worker takes a copy of its own along, there and back */
     struct stat_req req;
     memset(&req, 0, sizeof(req));
     req.cli_id = ses->id;
-    for (uint32_t i = 0; i < hub->thread_count; ++i)
-        nw_hub_run(hub, i, on_stat_job, on_stat_finish, &req, sizeof(req));
+    nw_hub_run_all(hub, on_stat_job, on_stat_finish, &req, sizeof(req));
 }
 
 static void on_kick(nw_ses *ses, int argc, char *argv[])
