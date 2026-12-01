@@ -8,6 +8,7 @@ all:
 	gcc req_get.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o req_get
 	gcc tcp_proxy.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o tcp_proxy
 	gcc reuse_port_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o reuse_port_server
+	gcc cli_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o cli_server
 
 clean:
-	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server
+	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server

@@ -38,6 +38,7 @@ Protocols built on the core, which knows nothing about them:
 |--------|------------|
 | `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. |
 | `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. |
+| `nw_cli` | A command line for the people who run the program: connect with telnet or nc, type a command, get its answer. |
 
 ## Build
 
@@ -228,6 +229,58 @@ int main(void)
 - **Keeping connections alive.** With `ping_interval` set the server pings silent clients; one that stays silent for `idle_timeout` is closed.
 - **Not supported:** TLS, compression (it is declined, clients fall back), UTF-8 validation of text messages, plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
 
+## A command line
+
+`nw_cli` listens on an address of its own, and what is typed there runs a command of the program: to look at its state, change a setting, close a connection.
+
+```c
+# include <string.h>
+# include "nw_cli.h"
+
+static int verbose;
+
+static void on_verbose(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc == 2)
+        verbose = strcmp(argv[1], "on") == 0;
+    nw_cli_printf(ses, "verbose is %s\n", verbose ? "on" : "off");
+}
+
+int main(void)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    nw_sock_addr_parse("tcp@127.0.0.1:7000", &bind.addr, &bind.sock_type);
+
+    nw_cli_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+
+    nw_cli *cli = nw_cli_create(&cfg, NULL, NULL);
+    nw_cli_add_cmd(cli, "verbose", "show or set it: verbose [on|off]", on_verbose);
+    nw_cli_start(cli);
+    nw_loop_run();
+    return 0;
+}
+```
+
+```
+$ telnet 127.0.0.1 7000
+help
+help     list the commands
+quit     close the connection
+verbose  show or set it: verbose [on|off]
+verbose on
+verbose is on
+```
+
+- **A line is a command and its arguments**, split at blanks and handed over as `argc` and `argv`. An argument with blanks in it goes in quotes, `"..."` or `'...'`.
+- **`help` and `quit` are there from the start.** `help` lists the commands in order, each with the line given to `nw_cli_add_cmd`.
+- **Commands run on the thread of the loop**, like every other callback: they use what lives on that thread directly, and must not block. To answer later, keep `ses->id`.
+- **telnet and nc both work**, `nc -U` for a unix socket; ctrl-c in telnet is harmless. A script can use it too: `echo stat | nc -q1 127.0.0.1 7000`.
+- **There is no password.** Whoever can connect can run every command: listen on 127.0.0.1 or on a unix socket, never on an address that others reach.
+
 ## Addresses
 
 Addresses are written `protocol@address` and parsed with `nw_sock_addr_parse`:
@@ -301,6 +354,7 @@ Built into `build/debug/example/`, `build/debug/wrapper/` and `build/debug/c1000
 |---------|---------------|
 | `example/echo_server` | Echo server on any number of addresses: `echo_server 'tcp@127.0.0.1:1234' 'stream@/tmp/echo.sock'` |
 | `example/http_server` | HTTP server, try it with curl: `http_server 'tcp@127.0.0.1:8080'`. `http_server 4 'tcp@...'` runs it on 4 threads |
+| `example/cli_server` | An echo server with a command line to look at and close its connections: `cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'`, then `telnet 127.0.0.1 1235` |
 | `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals |
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
