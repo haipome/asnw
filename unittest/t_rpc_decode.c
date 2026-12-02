@@ -84,5 +84,23 @@ int main(void)
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), RPC_PKG_HEAD_SIZE + 7);
     buf[RPC_PKG_HEAD_SIZE + 3] ^= 1;
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), -3);
+
+    /* a crc32 of 0: the sender has computed none, and nothing is verified.
+     * the header is converted as usual */
+    memset(buf, 0, sizeof(buf));
+    pkg->magic = htole32(RPC_PKG_MAGIC);
+    pkg->command = htole32(7);
+    pkg->body_size = htole32(5);
+    memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
+    CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), RPC_PKG_HEAD_SIZE + 5);
+    CHECK_EQ(pkg->command, 7);
+    CHECK_EQ(pkg->crc32, 0);
+    /* any other value is a checksum, and has to be the right one */
+    memset(buf, 0, sizeof(buf));
+    pkg->magic = htole32(RPC_PKG_MAGIC);
+    pkg->body_size = htole32(5);
+    pkg->crc32 = htole32(1);
+    memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
+    CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), -3);
     return 0;
 }

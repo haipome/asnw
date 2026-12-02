@@ -1,4 +1,5 @@
-/* wrapper/ut_rpc: request/reply round trip plus heartbeat keep-alive */
+/* wrapper/ut_rpc: request/reply round trip plus heartbeat keep-alive, with
+ * a checksum and without */
 # include "common.h"
 # include "ut_rpc_svr.h"
 # include "ut_rpc_clt.h"
@@ -7,10 +8,13 @@ static int svr_recv;
 static int clt_recv;
 static int connected;
 static rpc_clt *clt;
+/* whether what arrives is to have a checksum */
+static bool with_checksum = true;
 
 static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     svr_recv++;
+    CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REQUEST);
     CHECK_EQ(pkg->sequence, 7);
@@ -33,6 +37,7 @@ static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     clt_recv++;
+    CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REPLY);
     CHECK_EQ(pkg->result, 42);
@@ -41,11 +46,8 @@ static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     CHECK(memcmp(pkg->body, "world!", 6) == 0);
 }
 
-static void clt_on_connect(nw_ses *ses, bool result)
+static void send_request(void)
 {
-    CHECK(result);
-    connected++;
-
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
     pkg.command = 100;
@@ -57,6 +59,13 @@ static void clt_on_connect(nw_ses *ses, bool result)
     pkg.body = "hello";
     pkg.body_size = 5;
     CHECK_EQ(rpc_clt_send(clt, &pkg), 0);
+}
+
+static void clt_on_connect(nw_ses *ses, bool result)
+{
+    CHECK(result);
+    connected++;
+    send_request();
 }
 
 int main(void)
@@ -111,6 +120,23 @@ int main(void)
     CHECK_EQ(recv(mute, &c, 1, MSG_DONTWAIT), 0);
     close(mute);
     CHECK_EQ(svr->raw_svr->ses_count, 1);
+
+    /* without a checksum: request, reply and the heartbeats in between
+     * are sent with a crc32 of 0 and taken as they are */
+    rpc_set_checksum(false);
+    with_checksum = false;
+    send_request();
+    ut_run_for(RPC_HEARTBEAT_INTERVAL + 0.3);
+    CHECK_EQ(svr_recv, 2);
+    CHECK_EQ(clt_recv, 2);
+    CHECK(rpc_clt_connected(clt));
+    /* and with one again */
+    rpc_set_checksum(true);
+    with_checksum = true;
+    send_request();
+    ut_run_for(0.1);
+    CHECK_EQ(svr_recv, 3);
+    CHECK_EQ(clt_recv, 3);
 
     rpc_clt_release(clt);
     ut_run_for(0.05);

@@ -51,7 +51,7 @@ All integers are little endian, and every field of the header sits at a multiple
 | 8 | 2 | `pkg_type` | 0 request, 1 reply, 2 push |
 | 10 | 2 | `ext_size` | Size of the ext block |
 | 12 | 4 | `result` | Result code of a reply, defined by the application |
-| 16 | 4 | `crc32` | Checksum of the whole packet, filled in by `rpc_send` |
+| 16 | 4 | `crc32` | Checksum of the whole packet, filled in by `rpc_send`. 0: none |
 | 20 | 4 | `sequence` | Set by the requester and copied into the reply, to match the two |
 | 24 | 8 | `req_id` | An id for the application, e.g. to trace a request across services |
 | 32 | 4 | `body_size` | Size of the body |
@@ -60,6 +60,7 @@ All integers are little endian, and every field of the header sits at a multiple
 - A whole packet is at most 1M (`RPC_MAX_PKG_SIZE`), the ext block at most 65535 bytes.
 - The content of ext and body is up to the application. ext is meant for what travels with a request but is not part of it, such as routing or tracing data.
 - The checksum is the standard CRC-32 (IEEE 802.3, the one of zlib and zip, not CRC-32C), computed over the whole packet with the `crc32` field set to 0. A peer written in another language can use its ordinary crc32 function.
+- A `crc32` of 0 means that the sender has computed none, and the receiver does not verify. `rpc_set_checksum(false)` makes `rpc_send` send such packets, for the whole process; it is on by default. It saves about half a millisecond for every megabyte on each side and next to nothing on a small packet. A peer built before this option existed refuses a packet without a checksum, so update the receivers first.
 - `pkg_type` is a convention between the two ends, the library does not act on it: a request expects a reply with the same `sequence`, a push expects nothing back.
 
 A packet with a bad magic, a size over the limit or a wrong checksum closes the connection.

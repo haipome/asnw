@@ -15,6 +15,14 @@
 
 /* htole16/32/64 and le16/32/64toh come from <endian.h> */
 
+/* whether rpc_send computes a checksum, see rpc_set_checksum */
+static bool checksum = true;
+
+void rpc_set_checksum(bool on)
+{
+    checksum = on;
+}
+
 int rpc_decode(nw_ses *ses, void *data, size_t max)
 {
     if (max < RPC_PKG_HEAD_SIZE)
@@ -34,11 +42,14 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     if (max < pkg_size)
         return 0;
 
+    /* 0: the sender has computed none */
     uint32_t crc32 = le32toh(pkg->crc32);
-    pkg->crc32 = 0;
-    if (crc32 != generate_crc32(data, pkg_size))
-        return -3;
-    pkg->crc32 = crc32;
+    if (crc32 != 0) {
+        pkg->crc32 = 0;
+        if (crc32 != generate_crc32(data, pkg_size))
+            return -3;
+        pkg->crc32 = crc32;
+    }
 
     pkg->magic     = le32toh(pkg->magic);
     pkg->command   = le32toh(pkg->command);
@@ -88,7 +99,8 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg)
     pkg->resv      = 0;
 
     pkg->crc32 = 0;
-    pkg->crc32 = htole32(generate_crc32(send_buf, pkg_size));
+    if (checksum)
+        pkg->crc32 = htole32(generate_crc32(send_buf, pkg_size));
 
     int ret = nw_ses_send(ses, send_buf, pkg_size);
     if (send_buf != small_buf)

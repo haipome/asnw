@@ -56,7 +56,7 @@ typedef struct rpc_pkg {
     /* result code of a reply, defined by the application */
     uint32_t result;
     /* checksum of the whole packet, filled in by rpc_send and verified by
-     * rpc_decode */
+     * rpc_decode. 0 if the sender has computed none, see rpc_set_checksum */
     uint32_t crc32;
     /* set by the requester and copied into the reply, to match the two */
     uint32_t sequence;
@@ -79,7 +79,8 @@ _Static_assert(RPC_PKG_HEAD_SIZE == 40, "the header of rpc_pkg is 40 bytes on th
 
 /*
  * the decode_pkg callback for nw_svr / nw_clt. checks magic, size and
- * checksum and converts the header to host byte order in place.
+ * checksum (if the packet has one: a crc32 of 0 says it has none) and
+ * converts the header to host byte order in place.
  * return the packet size, 0 if the packet is not complete yet, or
  *   -1: bad magic
  *   -2: bigger than RPC_MAX_PKG_SIZE
@@ -95,6 +96,22 @@ int rpc_decode(nw_ses *ses, void *data, size_t max);
  * nw_ses_send failed (see there). call it on the thread ses belongs to.
  */
 int rpc_send(nw_ses *ses, rpc_pkg *pkg);
+
+/*
+ * whether rpc_send computes the checksum of what it sends, for the whole
+ * process. on by default. without it the crc32 of a packet is 0, which
+ * tells the receiver not to verify it: there is nothing to set on the
+ * receiving side, and the two ends need not agree.
+ *
+ * the checksum finds what the one of TCP lets through. it costs little on
+ * a small packet and about half a millisecond for every megabyte on each
+ * side, so turn it off only for big packets whose content may be wrong.
+ * a peer built before this option existed refuses a packet without a
+ * checksum: update the receivers first.
+ *
+ * call it once at startup, before any other thread uses ut_rpc.
+ */
+void rpc_set_checksum(bool on);
 
 /* wall clock, seconds since the epoch */
 double current_timestamp(void);
