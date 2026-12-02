@@ -44,7 +44,7 @@ static int on_thread_start(void *privdata)
     worker->thread = pthread_self();
     worker->started = 1;
     ADD(started);
-    return worker == &workers[fail_at] ? -1 : 0;
+    return worker - workers == fail_at ? -1 : 0;
 }
 
 static void on_job(nw_job_entry *entry, void *privdata)
@@ -78,7 +78,7 @@ static void on_release(void *privdata)
     struct worker *worker = privdata;
     CHECK(pthread_equal(pthread_self(), main_thread));
     /* its thread has ended, and has said so if it had started well */
-    CHECK_EQ(worker->stopped, worker == &workers[fail_at] ? 0 : 1);
+    CHECK_EQ(worker->stopped, worker - workers == fail_at ? 0 : 1);
     worker->released++;
 }
 
