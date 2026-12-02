@@ -64,30 +64,28 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     return pkg_size;
 }
 
-int rpc_send(nw_ses *ses, rpc_pkg *pkg)
+void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size)
 {
     if (pkg->body_size > RPC_MAX_PKG_SIZE)
-        return -1;
+        return NULL;
     uint32_t pkg_size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
     if (pkg_size > RPC_MAX_PKG_SIZE)
-        return -1;
+        return NULL;
 
-    /* the packet is put together on the stack, a big one on the heap */
-    char small_buf[65536];
-    void *send_buf = small_buf;
-    if (pkg_size > sizeof(small_buf)) {
-        send_buf = malloc(pkg_size);
-        if (send_buf == NULL)
-            return -1;
+    void *buf = small;
+    if (pkg_size > small_size) {
+        buf = malloc(pkg_size);
+        if (buf == NULL)
+            return NULL;
     }
 
-    memcpy(send_buf, pkg, RPC_PKG_HEAD_SIZE);
+    memcpy(buf, pkg, RPC_PKG_HEAD_SIZE);
     if (pkg->ext_size)
-        memcpy(send_buf + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
+        memcpy(buf + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
     if (pkg->body_size)
-        memcpy(send_buf + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
+        memcpy(buf + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
 
-    pkg = send_buf;
+    pkg = buf;
     pkg->magic     = htole32(RPC_PKG_MAGIC);
     pkg->command   = htole32(pkg->command);
     pkg->pkg_type  = htole16(pkg->pkg_type);
@@ -100,11 +98,23 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg)
 
     pkg->crc32 = 0;
     if (checksum)
-        pkg->crc32 = htole32(generate_crc32(send_buf, pkg_size));
+        pkg->crc32 = htole32(generate_crc32(buf, pkg_size));
 
-    int ret = nw_ses_send(ses, send_buf, pkg_size);
-    if (send_buf != small_buf)
-        free(send_buf);
+    *size = pkg_size;
+    return buf;
+}
+
+int rpc_send(nw_ses *ses, rpc_pkg *pkg)
+{
+    /* the packet is put together on the stack, a big one on the heap */
+    char small[65536];
+    uint32_t size;
+    void *data = rpc_pack(pkg, small, sizeof(small), &size);
+    if (data == NULL)
+        return -1;
+    int ret = nw_ses_send(ses, data, size);
+    if (data != small)
+        free(data);
     return ret;
 }
 

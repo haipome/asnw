@@ -60,7 +60,7 @@ static rpc_svr *server(char *cfg_str, size_t size)
     rpc_svr_type st;
     memset(&st, 0, sizeof(st));
     st.on_recv_pkg = on_recv_pkg;
-    rpc_svr *svr = rpc_svr_create(&cfg, &st);
+    rpc_svr *svr = rpc_svr_create(&cfg, &st, 0);
     CHECK(svr != NULL);
     CHECK_EQ(rpc_svr_start(svr), 0);
     snprintf(cfg_str, size, "tcp@127.0.0.1:%d", ut_svr_port(svr->raw_svr, 0));

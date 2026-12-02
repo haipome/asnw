@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
     type.on_open = on_open;
     type.on_close = on_close;
 
-    rpc_svr *svr = rpc_svr_create(&cfg, &type);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type, 0);
     if (svr == NULL)
         error(1, errno, "rpc_svr_create fail");
     rpc_svr_start(svr);

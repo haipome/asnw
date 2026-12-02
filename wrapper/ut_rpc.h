@@ -98,6 +98,17 @@ int rpc_decode(nw_ses *ses, void *data, size_t max);
 int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 
 /*
+ * the bytes of a packet as they go over the wire, which is what rpc_send
+ * and rpc_svr_send send. pkg is filled in as for rpc_send and not
+ * modified. the bytes are written to small if its small_size bytes are
+ * enough (it may be NULL with a small_size of 0), and to memory of their
+ * own otherwise: free what is returned unless it is small. *size is set
+ * to their number. return NULL if the packet is bigger than
+ * RPC_MAX_PKG_SIZE or memory ran out.
+ */
+void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size);
+
+/*
  * whether rpc_send computes the checksum of what it sends, for the whole
  * process. on by default. without it the crc32 of a packet is 0, which
  * tells the receiver not to verify it: there is nothing to set on the

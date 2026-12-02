@@ -99,7 +99,7 @@ int main(void)
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
 
-    rpc_svr *svr = rpc_svr_create(&cfg, &type);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type, 0);
     if (svr == NULL || rpc_svr_start(svr) < 0)
         return 1;
     nw_loop_run();
@@ -107,7 +107,7 @@ int main(void)
 }
 ```
 
-The config is a plain `nw_svr_cfg`, so a server can listen on several addresses of different types. `rpc_svr_create` overwrites two of its fields: `max_pkg_size` (1M) and `idle_timeout` (3 seconds, see Heartbeats). `on_open` and `on_close` are optional and behave as in `nw_svr`.
+The config is a plain `nw_svr_cfg`, so a server can listen on several addresses of different types. `rpc_svr_create` overwrites two of its fields: `max_pkg_size` (1M) and `idle_timeout` (3 seconds, see Heartbeats). `on_open` and `on_close` are optional and behave as in `nw_svr`. The last argument is the number of worker threads, 0 for none: see "Several threads" below.
 
 `svr->raw_svr` is the `nw_svr` underneath, for everything `rpc_svr` does not wrap: finding a connection by id, walking the connections, flow control. To push to a client, keep its `ses->id` and send when there is something to say:
 
@@ -188,6 +188,38 @@ if (entry) {
 }
 ```
 
+## Several threads
+
+`rpc_svr_create(&cfg, &type, 4)` runs the server on a `nw_hub` with 4 worker threads: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
+
+To answer from another thread, keep `ses->id` and call `rpc_svr_send(svr, id, &pkg)`: it puts the packet together where it is called and hands the bytes to the thread of the connection. That is how a request is given to a thread that owns the state all requests act on, a `nw_exe`, and answered from there:
+
+```c
+/* on a worker thread */
+static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
+{
+    struct order order;
+    order.id = ses->id;
+    order.sequence = pkg->sequence;
+    /* ... the rest, from pkg->body ... */
+    if (nw_exe_add(exe, &order, sizeof(order)) < 0)
+        reply_busy(ses, pkg);
+}
+
+/* on the thread of the exe */
+static void on_task(nw_exe *exe, void *data, size_t size)
+{
+    struct order *order = data;
+    rpc_pkg reply;
+    memset(&reply, 0, sizeof(reply));
+    /* ... do it, fill in the reply ... */
+    reply.sequence = order->sequence;
+    rpc_svr_send(svr, order->id, &reply);
+}
+```
+
+With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr` of a connection is `ses->svr`. At the end the server and the exe need each other: `nw_exe_stop`, then `rpc_svr_release`, then `nw_exe_release`. Stream and seqpacket addresses only, as for any hub.
+
 ## Heartbeats
 
 On stream and seqpacket connections the client sends a heartbeat (command 0) every second and the server sends it back. Heartbeats are handled inside `ut_rpc` and never reach `on_recv_pkg`.
@@ -203,11 +235,11 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 - **Command 0 is reserved** for the heartbeat. Use other numbers for your own packets.
 - **Received packets live in the read buffer.** `pkg`, `pkg->ext` and `pkg->body` are valid during `on_recv_pkg` only; copy what you keep. The header is already in host byte order.
-- **One thread.** Like the rest of asnw, a server or a client belongs to the thread whose loop runs it, and `rpc_send` must be called there. To do slow work for a request, hand it to `nw_job` and reply from its finish callback, finding the connection again by id.
+- **One thread, unless you ask for more.** Like the rest of asnw, a server or a client belongs to the thread whose loop runs it, and `rpc_send` must be called on the thread of the connection. To do slow work for a request, hand it to `nw_job` and reply from its finish callback, finding the connection again by id. A server with a thread count is the exception, see "Several threads".
 - **Errors are silent.** A packet that fails to decode closes the connection and nothing is logged: `on_error_msg` of the session underneath is swallowed. Change `on_error_msg` in `ut_rpc_svr.c` and `ut_rpc_clt.c` if you want to see them.
 - **Linux only**, like the library (`<endian.h>`).
 - `rpc_clt_release` must not be called from one of the client's callbacks.
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats), `t_rpc_decode.c` (sizes and checksum), `t_rpc_failover.c` (dead servers, a server that stops answering, a server by name) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats), `t_rpc_hub.c` (a server on threads, answers from another thread), `t_rpc_decode.c` (sizes and checksum), `t_rpc_failover.c` (dead servers, a server that stops answering, a server by name) and `t_crc32.c`, all run by `make check`.

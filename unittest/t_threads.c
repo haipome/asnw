@@ -232,7 +232,7 @@ static void *run(void *arg)
     rpc_svr_type rst;
     memset(&rst, 0, sizeof(rst));
     rst.on_recv_pkg = rpc_svr_on_recv_pkg;
-    w->rsvr = rpc_svr_create(&rscfg, &rst);
+    w->rsvr = rpc_svr_create(&rscfg, &rst, 0);
     CHECK(w->rsvr != NULL);
     CHECK_EQ(rpc_svr_start(w->rsvr), 0);
     CHECK_EQ(nw_sock_local_addr(w->rsvr->raw_svr->binds[0].sockfd, &addr), 0);

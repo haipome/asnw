@@ -8,12 +8,17 @@ static int svr_recv;
 static int clt_recv;
 static int connected;
 static rpc_clt *clt;
+static rpc_svr *the_svr;
+/* the connection of the client, as the server knows it */
+static uint64_t svr_ses_id;
+static int pushes;
 /* whether what arrives is to have a checksum */
 static bool with_checksum = true;
 
 static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     svr_recv++;
+    svr_ses_id = ses->id;
     CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REQUEST);
@@ -36,6 +41,13 @@ static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 
 static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
+    if (pkg->pkg_type == RPC_PKG_TYPE_PUSH) {
+        CHECK_EQ(pkg->command, 200);
+        CHECK_EQ(pkg->body_size, 4);
+        CHECK(memcmp(pkg->body, "push", 4) == 0);
+        pushes++;
+        return;
+    }
     clt_recv++;
     CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
@@ -79,10 +91,12 @@ int main(void)
 
     rpc_svr_type st;
     memset(&st, 0, sizeof(st));
-    CHECK(rpc_svr_create(&cfg, &st) == NULL);
+    CHECK(rpc_svr_create(&cfg, &st, 0) == NULL);
     st.on_recv_pkg = svr_on_recv_pkg;
-    rpc_svr *svr = rpc_svr_create(&cfg, &st);
+    rpc_svr *svr = rpc_svr_create(&cfg, &st, 0);
     CHECK(svr != NULL);
+    CHECK(svr->raw_svr != NULL && svr->hub == NULL);
+    the_svr = svr;
     CHECK_EQ(rpc_svr_start(svr), 0);
 
     char addr_str[64];
@@ -120,6 +134,18 @@ int main(void)
     CHECK_EQ(recv(mute, &c, 1, MSG_DONTWAIT), 0);
     close(mute);
     CHECK_EQ(svr->raw_svr->ses_count, 1);
+
+    /* by id, without threads: from the thread of the server */
+    rpc_pkg push;
+    memset(&push, 0, sizeof(push));
+    push.command = 200;
+    push.pkg_type = RPC_PKG_TYPE_PUSH;
+    push.body = "push";
+    push.body_size = 4;
+    CHECK_EQ(rpc_svr_send(the_svr, svr_ses_id, &push), 0);
+    CHECK_EQ(rpc_svr_send(the_svr, svr_ses_id + 1000, &push), -1);
+    ut_run_for(0.1);
+    CHECK_EQ(pushes, 1);
 
     /* without a checksum: request, reply and the heartbeats in between
      * are sent with a crc32 of 0 and taken as they are */
