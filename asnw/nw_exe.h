@@ -47,6 +47,19 @@
  * sleeps. with spin_timeout the thread keeps looking at its queue for a
  * while before it goes to sleep, which saves the wake-up when the next
  * task comes soon after, at the price of a busy cpu.
+ *
+ * two things to know about the thread of an exe:
+ *
+ * - it takes all the tasks that have come at once, and does them before
+ *   it looks at anything else. its timers and connections wait that
+ *   long: at the worst the time a full queue of tasks takes. if the
+ *   thread has any that can't wait, keep the tasks short or the queue
+ *   small.
+ * - no lock, but before it reads what it took it waits for the threads
+ *   that are in the middle of copying a task in. that is a moment, unless
+ *   one of them has just lost its cpu, which happens when more threads
+ *   are busy than there are cpus: then it waits until that one runs
+ *   again.
  */
 
 # define NW_EXE_DEFAULT_QUEUE_SIZE (1024 * 1024)
@@ -152,14 +165,22 @@ nw_exe *nw_exe_create(nw_exe_cfg *cfg, nw_exe_type *type, void *privdata);
  *
  * return 0: on_task will be called with it, without exception, also when
  * the exe is stopped or released right after. return -1 if the queue has
- * no room for it or the exe was stopped: nothing was taken */
+ * no room for it or the exe was stopped: nothing was taken.
+ *
+ * what to do when there is no room is yours to decide. either say that
+ * the server is busy; or keep the request, stop reading from its
+ * connection (nw_ses_pause_read), try again from a timer of your thread a
+ * millisecond later, and read again (nw_ses_resume_read) once it is
+ * taken. nothing tells a thread that there is room again: it would have
+ * to be told on its own thread, of which the exe knows nothing */
 int nw_exe_add(nw_exe *exe, const void *data, size_t size);
 
 /* the number of tasks that wait: added, and on_task not yet called. may
  * be called from any thread. while tasks are added and done it is a
- * moment old, and for an instant, when the thread takes what has come,
- * too high: a number to show, or to decide by that there is too much, not
- * one to count with */
+ * moment old; it is never below what waited at that moment, and at times
+ * above it (by what was done in the same instant, and by the tasks the
+ * thread is just taking): a number to show, or to decide by that there
+ * is too much, not one to count with */
 uint32_t nw_exe_pending(nw_exe *exe);
 
 /* stop the exe: from here on nw_exe_add returns -1, the tasks that were

@@ -13,7 +13,8 @@
  * - spin_timeout: tasks that keep coming don't keep the timers of the
  *   thread waiting
  * - queue_size: what fits and what does not, room again once tasks are
- *   done, and nw_exe_pending all along
+ *   done, and nw_exe_pending all along. read from another thread while
+ *   tasks go round, it is never below what waits
  * - nw_exe_stop: what was taken before is done before it returns, also
  *   with other threads adding all the while; nw_exe_add returns -1 from
  *   then on; a second stop does nothing. nw_exe_release without a stop
@@ -397,6 +398,53 @@ static void test_queue_size(void)
     CHECK_EQ(c.last[0], added);
 }
 
+/* ---- nw_exe_pending, read while the thread takes one lot after the other ---- */
+
+# define ROUND 64
+
+static int round_stop;
+
+/* every task that is done adds one: ROUND of them wait, or one less */
+static void on_round(nw_exe *exe, void *data, size_t size)
+{
+    if (!GET(round_stop) && nw_exe_add(exe, NULL, 0) != 0)
+        ADD(wrong);
+}
+
+static int on_round_start(nw_exe *exe)
+{
+    for (int i = 0; i < ROUND; ++i) {
+        if (nw_exe_add(exe, NULL, 0) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void test_pending_while_taken(void)
+{
+    nw_exe_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_thread_start = on_round_start;
+    type.on_task = on_round;
+    SET(round_stop, 0);
+    nw_exe *exe = nw_exe_create(NULL, &type, NULL);
+    CHECK(exe != NULL);
+    /* a lot that is on its way from the queue to the thread is counted
+     * on one side or on both, never on neither */
+    uint32_t lowest = ROUND, highest = 0;
+    for (int i = 0; i < 2000000; ++i) {
+        uint32_t pending = nw_exe_pending(exe);
+        if (pending < lowest)
+            lowest = pending;
+        if (pending > highest)
+            highest = pending;
+    }
+    fprintf(stderr, "pending with %d going round: %u to %u\n", ROUND, lowest, highest);
+    CHECK(lowest >= ROUND - 1);
+    SET(round_stop, 1);
+    nw_exe_release(exe);
+}
+
 /* ---- tasks that keep coming, a thread that spins, and its timer ---- */
 
 static void test_timer_not_starved(void)
@@ -493,6 +541,7 @@ int main(void)
     test_each_other(0);
     test_each_other(0.00005);
     test_queue_size();
+    test_pending_while_taken();
     test_timer_not_starved();
     for (int i = 0; i < 20; ++i) {
         test_stop(i % 2 ? 0.00005 : 0, false);

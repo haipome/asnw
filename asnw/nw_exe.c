@@ -120,16 +120,17 @@ static void run(nw_exe *exe, struct nw_exe_buf *buf)
     if (buf == NULL)
         return;
     uint64_t used = __atomic_load_n(&buf->used, __ATOMIC_ACQUIRE);
-    /* for nw_exe_pending: they wait here now, and no more in the block */
-    __atomic_store_n(&exe->taken, exe->taken + (used >> 32), __ATOMIC_RELAXED);
-    __atomic_store_n(&buf->used, 0, __ATOMIC_RELAXED);
+    /* for nw_exe_pending, which relies on the order of these: they wait
+     * here now, and then no more in the block */
+    __atomic_store_n(&exe->taken, exe->taken + (used >> 32), __ATOMIC_RELEASE);
+    __atomic_store_n(&buf->used, 0, __ATOMIC_RELEASE);
 
     char *at = buf->data;
     char *end = at + (uint32_t)used;
     while (at < end) {
         struct record *record = (struct record *)at;
         at += RECORD_HEAD + ROUND_UP(record->size);
-        __atomic_store_n(&exe->done, exe->done + 1, __ATOMIC_RELAXED);
+        __atomic_store_n(&exe->done, exe->done + 1, __ATOMIC_RELEASE);
         exe->type.on_task(exe, record + 1, record->size);
     }
 }
@@ -321,13 +322,22 @@ int nw_exe_add(nw_exe *exe, const void *data, size_t size)
 
 uint32_t nw_exe_pending(nw_exe *exe)
 {
-    /* done first: it is never ahead of taken */
-    uint64_t done = __atomic_load_n(&exe->done, __ATOMIC_RELAXED);
-    uint64_t taken = __atomic_load_n(&exe->taken, __ATOMIC_RELAXED);
-    uint64_t waiting = taken - done;
-    waiting += __atomic_load_n(&exe->bufs[0].used, __ATOMIC_RELAXED) >> 32;
-    waiting += __atomic_load_n(&exe->bufs[1].used, __ATOMIC_RELAXED) >> 32;
-    return waiting;
+    /* tasks move one way: from a block to taken, a lot at a time, and one
+     * by one to done. the three can't be read at one instant, and a
+     * thread that is held up between two of them would add up numbers of
+     * different times: to none of the tasks, when a lot has gone all the
+     * way meanwhile. so they are read between two looks at taken, which
+     * changes with every lot that moves, and read again if it has.
+     * without such a move the sum can only be too high: done is read
+     * first, and what is done or added after that is still counted */
+    uint64_t taken, done, waiting;
+    do {
+        taken = __atomic_load_n(&exe->taken, __ATOMIC_ACQUIRE);
+        done = __atomic_load_n(&exe->done, __ATOMIC_ACQUIRE);
+        waiting = __atomic_load_n(&exe->bufs[0].used, __ATOMIC_ACQUIRE) >> 32;
+        waiting += __atomic_load_n(&exe->bufs[1].used, __ATOMIC_ACQUIRE) >> 32;
+    } while (__atomic_load_n(&exe->taken, __ATOMIC_ACQUIRE) != taken);
+    return waiting + (taken - done);
 }
 
 void nw_exe_stop(nw_exe *exe)
