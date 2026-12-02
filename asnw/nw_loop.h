@@ -20,7 +20,8 @@
  * thread that created it, and so do its connections: only that thread may
  * call a function on them (send, close, release ...), and its callbacks
  * run there. no function may be called on another thread's object, there
- * is no locking. to hand something to another thread, use a queue of your
+ * is no locking. to hand work to a thread of its own, use a nw_exe; to
+ * hand something to a loop thread that is there already, a queue of your
  * own with an ev_async watcher on the loop of the receiver. the one
  * exception is the on_job callback of nw_job, see there.
  */
