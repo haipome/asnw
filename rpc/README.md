@@ -18,20 +18,19 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 | `ut_rpc_svr.h`, `ut_rpc_svr.c` | The server |
 | `ut_rpc_clt.h`, `ut_rpc_clt.c` | The client, with heartbeats and several servers |
 | `ut_crc32.h`, `ut_crc32.c` | The checksum: standard CRC-32, 8 bytes at a time |
-| `test_rpc_svr.c`, `test_rpc_clt.c` | Examples: an echo server and a client that pings it once a second |
 
 ## Build
 
-From the top of the repository, `make` builds `build/debug/libutrpc.a` and the two examples in `build/debug/rpc/`. Link with `-lutrpc -lasnw -lev -lpthread` and add `asnw/` and `rpc/` to the include path.
+From the top of the repository, `make` builds `build/debug/libutrpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lutrpc -lasnw -lev -lpthread` and add `asnw/` and `rpc/` to the include path.
 
-The `makefile` in this directory also still builds the two examples on its own, once `asnw/libasnw.a` exists (`make -C ../asnw`).
+To take `rpc/` into a project of your own, the `makefile` in this directory builds `libutrpc.a` on its own, as the one in `asnw/` builds `libasnw.a`.
 
-Try it:
+Try it, an echo server on two ports and a client that pings it once a second:
 
 ```
-build/debug/rpc/test_rpc_svr 'tcp@127.0.0.1:4000' &
-build/debug/rpc/test_rpc_svr 'tcp@127.0.0.1:4001' &
-build/debug/rpc/test_rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'
+build/debug/example/rpc_server 'tcp@127.0.0.1:4000' &
+build/debug/example/rpc_server 'tcp@127.0.0.1:4001' &
+build/debug/example/rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'
 ```
 
 Kill the first server and the client moves to the second.

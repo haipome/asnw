@@ -48,7 +48,7 @@ RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/libutrpc.a
 
-EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c) rpc/test_rpc_svr.c rpc/test_rpc_clt.c
+EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
 
 UT_SRC := $(wildcard unittest/*.c)

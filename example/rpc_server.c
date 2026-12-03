@@ -1,5 +1,5 @@
 /*
- * Description: example: rpc server
+ * Description: example: ut_rpc echo server on any number of addresses
  *     History: yang@haipo.me, 2016/03/30, create
  */
 

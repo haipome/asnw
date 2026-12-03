@@ -1,3 +1,22 @@
-all:
-	gcc test_rpc_svr.c ut_rpc_svr.c ut_rpc.c ut_crc32.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -g -Wall -std=gnu99 -o test_rpc_svr
-	gcc test_rpc_clt.c ut_rpc_clt.c ut_rpc.c ut_crc32.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -g -Wall -std=gnu99 -o test_rpc_clt
+SOURCE  := $(wildcard *.c)
+OBJS    := $(patsubst %.c, %.o, $(SOURCE))
+CC      := gcc
+CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -O2 -g -std=gnu11 -MMD -MP
+INCS    := -I ../asnw
+
+.PHONY : all clean
+
+TARGET  := libutrpc.a
+
+all : $(TARGET)
+
+clean :
+	rm -rf *.d *.o $(TARGET)
+
+$(TARGET) : $(OBJS)
+	rm -f $@
+	ar -rs $@ $^
+.c.o :
+	$(CC) $(CFLAGS) -c -o $@ $< $(INCS)
+
+-include $(OBJS:.o=.d)

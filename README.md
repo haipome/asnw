@@ -396,7 +396,7 @@ At the end the hub and the exes need each other, so neither can be released firs
 
 ## Examples
 
-Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
+Built into `build/debug/example/` and `build/debug/c1000k/`.
 
 | Program | What it shows |
 |---------|---------------|
@@ -407,12 +407,13 @@ Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
+| `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
 | `example/req_get` | GET a url with `nw_req` and print the response: `req_get 'http://127.0.0.1:8080/hello'` |
 | `example/exe_server` | Counters behind N network threads, each counter owned by one of M threads of their own (`nw_exe`): `exe_server 4 2 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` and `add apples 3` |
 | `example/reuse_port_server` | N processes that each listen on the same port (`reuse_port`), and a parent that replaces one that dies: `reuse_port_server 4 'tcp@127.0.0.1:1234'` |
 | `example/listener_worker` | One process accepts and hands each connection to one of N worker processes by passing its fd: `listener_worker 'tcp@127.0.0.1:1234' 10` |
 | `example/timer`, `example/state` | Timer and state table |
-| `example/*_clt` | Plain socket clients, one per transport, for poking at a server |
+| `example/tcp_clt`, `udp_clt`, `unix_*_clt` | Plain socket clients, one per transport, for poking at a server |
 | `c1000k/` | Server and client for a one million connection test |
 
 Also in the repository:
