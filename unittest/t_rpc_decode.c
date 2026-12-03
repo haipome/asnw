@@ -6,6 +6,7 @@
  * the packet was accepted, handing the handler body_size = 0xFFFFFFxx with
  * a body pointer into a 1MB buffer.
  */
+# include <pthread.h>
 # include "common.h"
 # include "ut_rpc.h"
 # include "ut_crc32.h"
@@ -78,9 +79,8 @@ static void test_pack_head(void)
         memcpy(wire + RPC_PKG_HEAD_SIZE + sizeof(ext), body, sizeof(body));
 
         uint32_t size = 0;
-        char room[128];
-        void *whole = rpc_pack(&pkg, room, sizeof(room), &size);
-        CHECK(whole == room);
+        void *whole = rpc_pack(&pkg, &size);
+        CHECK(whole != NULL);
         CHECK_EQ(size, total);
         CHECK(memcmp(whole, wire, total) == 0);
 
@@ -122,10 +122,60 @@ static void test_pack_head(void)
     CHECK_EQ(rpc_pack_head(&bare, only), -1);
 }
 
+/* rpc_pack puts a packet together in a buffer that every thread has for
+ * itself: the same one each time on a thread, another one on another
+ * thread, freed when that thread ends (the leak checkers look at that),
+ * and big enough for the biggest packet */
+static void *pack_on_thread(void *arg)
+{
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = 3;
+    uint32_t size = 0;
+    void *data = rpc_pack(&pkg, &size);
+    CHECK_EQ(size, RPC_PKG_HEAD_SIZE);
+    return data;
+}
+
+static void test_pack_buffer(void)
+{
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = 3;
+    uint32_t size = 0;
+    void *mine = rpc_pack(&pkg, &size);
+    CHECK(mine != NULL);
+    CHECK(rpc_pack(&pkg, &size) == mine);
+
+    pthread_t thread;
+    void *theirs = NULL;
+    CHECK_EQ(pthread_create(&thread, NULL, pack_on_thread, NULL), 0);
+    CHECK_EQ(pthread_join(thread, &theirs), 0);
+    CHECK(theirs != NULL && theirs != mine);
+
+    /* the biggest packet there is, and one byte more */
+    uint32_t most = RPC_MAX_PKG_SIZE - RPC_PKG_HEAD_SIZE;
+    char *body = malloc(most + 1);
+    CHECK(body != NULL);
+    for (uint32_t i = 0; i <= most; ++i)
+        body[i] = (char)(i * 31 + 7);
+    pkg.body = body;
+    pkg.body_size = most;
+    char *big = rpc_pack(&pkg, &size);
+    CHECK(big == mine);
+    CHECK_EQ(size, RPC_MAX_PKG_SIZE);
+    CHECK(memcmp(big + RPC_PKG_HEAD_SIZE, body, most) == 0);
+    CHECK_EQ(rpc_decode(NULL, big, size), (int)RPC_MAX_PKG_SIZE);
+    pkg.body_size = most + 1;
+    CHECK(rpc_pack(&pkg, &size) == NULL);
+    free(body);
+}
+
 int main(void)
 {
     test_unaligned();
     test_pack_head();
+    test_pack_buffer();
 
     char buf[256];
     memset(buf, 0, sizeof(buf));

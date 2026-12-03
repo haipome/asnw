@@ -100,13 +100,13 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 /*
  * the bytes of a packet as they go over the wire, which is what rpc_send
  * and rpc_svr_send send. pkg is filled in as for rpc_send and not
- * modified. the bytes are written to small if its small_size bytes are
- * enough (it may be NULL with a small_size of 0), and to memory of their
- * own otherwise: free what is returned unless it is small. *size is set
- * to their number. return NULL if the packet is bigger than
- * RPC_MAX_PKG_SIZE or memory ran out.
+ * modified. the packet is put together in a buffer that ut_rpc keeps for
+ * the calling thread, and that is what is returned: the bytes are good
+ * until this thread calls rpc_pack, rpc_send or rpc_svr_send again, and
+ * are not to be freed. *size is set to their number. return NULL if the
+ * packet is bigger than RPC_MAX_PKG_SIZE or memory ran out.
  */
-void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size);
+void *rpc_pack(rpc_pkg *pkg, uint32_t *size);
 
 /*
  * the header alone as it goes over the wire: RPC_PKG_HEAD_SIZE bytes are

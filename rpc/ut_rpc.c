@@ -9,6 +9,7 @@
 # include <assert.h>
 # include <endian.h>
 # include <unistd.h>
+# include <pthread.h>
 
 # include "ut_rpc.h"
 # include "ut_crc32.h"
@@ -97,42 +98,59 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
     return 0;
 }
 
-void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size)
+/* the buffer a packet is put together in before it is sent, as big as a
+ * packet can be. every thread that sends has one, so that threads can
+ * send at the same time: it is allocated with the first packet of the
+ * thread and freed when the thread ends */
+static __thread void *send_buf;
+static pthread_key_t send_buf_key;
+static pthread_once_t send_buf_once = PTHREAD_ONCE_INIT;
+
+static void create_send_buf_key(void)
 {
-    char head[RPC_PKG_HEAD_SIZE];
-    if (rpc_pack_head(pkg, head) < 0)
+    pthread_key_create(&send_buf_key, free);
+}
+
+static void *get_send_buf(void)
+{
+    if (send_buf)
+        return send_buf;
+    pthread_once(&send_buf_once, create_send_buf_key);
+    void *buf = malloc(RPC_MAX_PKG_SIZE);
+    if (buf == NULL)
         return NULL;
-
-    uint32_t pkg_size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
-    void *buf = small;
-    if (pkg_size > small_size) {
-        buf = malloc(pkg_size);
-        if (buf == NULL)
-            return NULL;
+    /* the key is what frees it at the end of the thread */
+    if (pthread_setspecific(send_buf_key, buf) != 0) {
+        free(buf);
+        return NULL;
     }
+    send_buf = buf;
+    return buf;
+}
 
-    memcpy(buf, head, RPC_PKG_HEAD_SIZE);
+void *rpc_pack(rpc_pkg *pkg, uint32_t *size)
+{
+    void *buf = get_send_buf();
+    if (buf == NULL)
+        return NULL;
+    if (rpc_pack_head(pkg, buf) < 0)
+        return NULL;
     if (pkg->ext_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
     if (pkg->body_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
 
-    *size = pkg_size;
+    *size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
     return buf;
 }
 
 int rpc_send(nw_ses *ses, rpc_pkg *pkg)
 {
-    /* the packet is put together on the stack, a big one on the heap */
-    char small[65536];
     uint32_t size;
-    void *data = rpc_pack(pkg, small, sizeof(small), &size);
+    void *data = rpc_pack(pkg, &size);
     if (data == NULL)
         return -1;
-    int ret = nw_ses_send(ses, data, size);
-    if (data != small)
-        free(data);
-    return ret;
+    return nw_ses_send(ses, data, size);
 }
 
 double rpc_monotonic_time(void)

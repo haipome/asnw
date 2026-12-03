@@ -129,15 +129,11 @@ void rpc_svr_close(rpc_svr *svr, nw_ses *ses)
 
 int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg)
 {
-    char small[65536];
     uint32_t size;
-    void *data = rpc_pack(pkg, small, sizeof(small), &size);
+    void *data = rpc_pack(pkg, &size);
     if (data == NULL)
         return -1;
-    int ret = rpc_svr_send_raw(svr, id, data, size);
-    if (data != small)
-        free(data);
-    return ret;
+    return rpc_svr_send_raw(svr, id, data, size);
 }
 
 int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)

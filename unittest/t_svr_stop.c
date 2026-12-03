@@ -139,25 +139,24 @@ static void test_rpc(uint32_t threads)
     CHECK_EQ(rpc_svr_start(svr), 0);
     int port = ut_svr_port(threads ? svr->hub->acceptor : svr->raw_svr, 0);
 
-    /* a request as it goes over the wire, put together by rpc_pack: into
-     * the room that is given, as it fits there */
+    /* a request as it goes over the wire, put together by rpc_pack in
+     * the buffer of this thread. the server sends from other threads or,
+     * without threads, into this very buffer: keep a copy */
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
     pkg.command = 1;
     pkg.pkg_type = RPC_PKG_TYPE_REQUEST;
     pkg.body = "ping";
     pkg.body_size = 4;
-    char room[128];
+    char request[128];
     uint32_t size = 0;
-    void *request = rpc_pack(&pkg, room, sizeof(room), &size);
-    CHECK(request == room);
+    void *packed = rpc_pack(&pkg, &size);
+    CHECK(packed != NULL);
     CHECK_EQ(size, RPC_PKG_HEAD_SIZE + 4);
-    /* and into memory of its own when it does not */
-    void *own = rpc_pack(&pkg, NULL, 0, &size);
-    CHECK(own != NULL && own != room);
-    CHECK_EQ(size, RPC_PKG_HEAD_SIZE + 4);
-    CHECK(memcmp(own, room, size) == 0);
-    free(own);
+    memcpy(request, packed, size);
+    /* the same buffer every time */
+    CHECK(rpc_pack(&pkg, &size) == packed);
+    CHECK(memcmp(packed, request, size) == 0);
 
     int fd = connect_tcp(port);
     CHECK(served(fd, request, size));
