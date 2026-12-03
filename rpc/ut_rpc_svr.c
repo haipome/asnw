@@ -46,6 +46,9 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
 {
     if (type->on_recv_pkg == NULL)
         return NULL;
+    /* a heartbeat is a header */
+    if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
 
     rpc_svr *svr = malloc(sizeof(rpc_svr));
     assert(svr != NULL);
@@ -66,7 +69,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
     memset(&raw_cfg, 0, sizeof(raw_cfg));
     raw_cfg.bind_count = cfg->bind_count;
     raw_cfg.binds = cfg->binds;
-    raw_cfg.max_pkg_size = RPC_MAX_PKG_SIZE;
+    raw_cfg.max_pkg_size = cfg->max_pkg_size;
     raw_cfg.buf_limit = cfg->buf_limit;
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;

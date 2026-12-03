@@ -26,8 +26,6 @@
  * the content of ext and body is up to the application.
  */
 
-/* max size of a whole packet: header + ext + body */
-# define RPC_MAX_PKG_SIZE (1024*1024)
 /* first 4 bytes of every packet: "rpcm" on the wire, rpc message */
 # define RPC_PKG_MAGIC 0x6d637072
 
@@ -83,7 +81,8 @@ _Static_assert(RPC_PKG_HEAD_SIZE == 40, "the header of rpc_pkg is 40 bytes on th
  * converts the header to host byte order in place.
  * return the packet size, 0 if the packet is not complete yet, or
  *   -1: bad magic
- *   -2: bigger than RPC_MAX_PKG_SIZE
+ *   -2: bigger than the max_pkg_size of the connection, which is in the
+ *       cfg of its rpc_svr or rpc_clt
  *   -3: checksum mismatch
  */
 int rpc_decode(nw_ses *ses, void *data, size_t max);
@@ -92,8 +91,12 @@ int rpc_decode(nw_ses *ses, void *data, size_t max);
  * send a packet. set command, pkg_type, result, sequence, req_id, ext,
  * ext_size, body and body_size (memset the rpc_pkg to 0 first); magic,
  * crc32 and resv are filled in. pkg is not modified, ext and body are copied.
- * return 0 on success, -1 if the packet is bigger than RPC_MAX_PKG_SIZE or
- * nw_ses_send failed (see there). call it on the thread ses belongs to.
+ * return 0 on success, -1 if memory ran out or nw_ses_send failed (see
+ * there). call it on the thread ses belongs to.
+ *
+ * how big a packet may be is for the receiver to say, with the
+ * max_pkg_size of its cfg: one that is bigger is not checked for here,
+ * and makes the peer close the connection.
  */
 int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 
@@ -103,8 +106,10 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
  * modified. the packet is put together in a buffer that ut_rpc keeps for
  * the calling thread, and that is what is returned: the bytes are good
  * until this thread calls rpc_pack, rpc_send or rpc_svr_send again, and
- * are not to be freed. *size is set to their number. return NULL if the
- * packet is bigger than RPC_MAX_PKG_SIZE or memory ran out.
+ * are not to be freed. the buffer grows to the biggest packet the thread
+ * has sent and is freed when the thread ends. *size is set to the number
+ * of bytes. return NULL if memory ran out, or if the sizes of ext and
+ * body do not add up to a size of 32 bits.
  */
 void *rpc_pack(rpc_pkg *pkg, uint32_t *size);
 
@@ -116,8 +121,8 @@ void *rpc_pack(rpc_pkg *pkg, uint32_t *size);
  * filled in as for rpc_send and not modified, so head is not pkg itself;
  * ext and body are read for the checksum, which is of the whole packet.
  * what follows head on the wire is ext_size bytes of ext, then body_size
- * bytes of body, unchanged since this call. return 0, or -1 if the packet
- * is bigger than RPC_MAX_PKG_SIZE.
+ * bytes of body, unchanged since this call. return 0, or -1 if the sizes
+ * of ext and body do not add up to a size of 32 bits.
  */
 int rpc_pack_head(rpc_pkg *pkg, void *head);
 

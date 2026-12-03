@@ -48,6 +48,7 @@ int main(int argc, char *argv[])
 
     rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 1024 * 1024;
     cfg.bind_count = bind_count;
     cfg.binds = binds;
 

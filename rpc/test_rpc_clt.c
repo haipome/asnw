@@ -47,6 +47,7 @@ int main(int argc, char *argv[])
 
     rpc_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 1024 * 1024;
     cfg.name = strdup(argv[1]);
     cfg.addr_count = argc - 2;
     cfg.addrs = malloc(sizeof(nw_addr) * cfg.addr_count);

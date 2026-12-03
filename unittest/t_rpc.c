@@ -4,7 +4,11 @@
 # include "ut_rpc_svr.h"
 # include "ut_rpc_clt.h"
 
+/* the biggest packet either end takes */
+# define MAX_PKG 4096
+
 static int svr_recv;
+static int svr_big;
 static int clt_recv;
 static int connected;
 static rpc_clt *clt;
@@ -17,6 +21,11 @@ static bool with_checksum = true;
 
 static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
+    if (pkg->command == 300) {
+        svr_big++;
+        CHECK_EQ(pkg->body_size, MAX_PKG - RPC_PKG_HEAD_SIZE);
+        return;
+    }
     svr_recv++;
     svr_ses_id = ses->id;
     CHECK((pkg->crc32 != 0) == with_checksum);
@@ -86,6 +95,7 @@ int main(void)
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
     rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = MAX_PKG;
     cfg.bind_count = 1;
     cfg.binds = &bind;
 
@@ -93,6 +103,10 @@ int main(void)
     memset(&st, 0, sizeof(st));
     CHECK(rpc_svr_create(&cfg, &st) == NULL);
     st.on_recv_pkg = svr_on_recv_pkg;
+    /* a heartbeat has to fit */
+    cfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
+    CHECK(rpc_svr_create(&cfg, &st) == NULL);
+    cfg.max_pkg_size = MAX_PKG;
     rpc_svr *svr = rpc_svr_create(&cfg, &st);
     CHECK(svr != NULL);
     CHECK(svr->raw_svr != NULL && svr->hub == NULL);
@@ -103,6 +117,7 @@ int main(void)
     snprintf(addr_str, sizeof(addr_str), "tcp@127.0.0.1:%d", ut_svr_port(svr->raw_svr, 0));
     rpc_clt_cfg ccfg;
     memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.max_pkg_size = MAX_PKG;
     nw_addr addr;
     CHECK_EQ(nw_sock_addr_parse(addr_str, &addr, &ccfg.sock_type), 0);
     ccfg.name = "test";
@@ -113,6 +128,10 @@ int main(void)
     memset(&ct, 0, sizeof(ct));
     ct.on_recv_pkg = clt_on_recv_pkg;
     ct.on_connect = clt_on_connect;
+    /* a heartbeat has to fit */
+    ccfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
+    CHECK(rpc_clt_create(&ccfg, &ct) == NULL);
+    ccfg.max_pkg_size = MAX_PKG;
     clt = rpc_clt_create(&ccfg, &ct);
     CHECK(clt != NULL);
     CHECK_EQ(rpc_clt_start(clt), 0);
@@ -174,6 +193,30 @@ int main(void)
     ut_run_for(0.1);
     CHECK_EQ(svr_recv, 3);
     CHECK_EQ(clt_recv, 3);
+
+    /* how big a packet may be is in the cfg of the one that receives it.
+     * a packet of exactly that size goes through */
+    static char most[MAX_PKG];
+    rpc_pkg big;
+    memset(&big, 0, sizeof(big));
+    big.command = 300;
+    big.pkg_type = RPC_PKG_TYPE_REQUEST;
+    big.body = most;
+    big.body_size = MAX_PKG - RPC_PKG_HEAD_SIZE;
+    CHECK_EQ(rpc_clt_send(clt, &big), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(svr_big, 1);
+    CHECK_EQ(connected, 1);
+    /* one byte more: nothing stops the sender, the server closes the
+     * connection, and the client connects again and sends its request */
+    big.body_size += 1;
+    CHECK_EQ(rpc_clt_send(clt, &big), 0);
+    ut_run_for(0.3);
+    CHECK_EQ(svr_big, 1);
+    CHECK_EQ(connected, 2);
+    CHECK_EQ(svr_recv, 4);
+    CHECK_EQ(clt_recv, 4);
+    CHECK_EQ(svr->raw_svr->ses_count, 1);
 
     rpc_clt_release(clt);
     ut_run_for(0.05);

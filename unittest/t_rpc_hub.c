@@ -218,6 +218,7 @@ int main(void)
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
     rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 4096;
     cfg.bind_count = 1;
     cfg.binds = &bind;
     cfg.thread_count = THREADS;
@@ -234,6 +235,8 @@ int main(void)
     snprintf(addr_str, sizeof(addr_str), "tcp@127.0.0.1:%d", ut_svr_port(svr->hub->acceptor, 0));
     rpc_clt_cfg ccfg;
     memset(&ccfg, 0, sizeof(ccfg));
+    /* the answers are bigger than the requests */
+    ccfg.max_pkg_size = RPC_PKG_HEAD_SIZE + BIG;
     nw_addr addr;
     CHECK_EQ(nw_sock_addr_parse(addr_str, &addr, &ccfg.sock_type), 0);
     ccfg.name = "test";
@@ -268,7 +271,7 @@ int main(void)
     CHECK_EQ(rpc_svr_send(svr, clients[0].id + 1000000, &push), 0);
     /* too big to be a packet */
     rpc_pkg huge = push;
-    huge.body_size = RPC_MAX_PKG_SIZE;
+    huge.body_size = 0xFFFFFFF0u;
     CHECK_EQ(rpc_svr_send(svr, clients[0].id, &huge), -1);
     WAIT(SUM(pushes) == CLIENTS);
     for (int i = 0; i < CLIENTS; ++i)

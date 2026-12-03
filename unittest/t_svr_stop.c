@@ -128,6 +128,7 @@ static void test_rpc(uint32_t threads)
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
     rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 4096;
     cfg.bind_count = 1;
     cfg.binds = &bind;
     cfg.thread_count = threads;

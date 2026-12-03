@@ -55,6 +55,7 @@ static rpc_svr *server(char *cfg_str, size_t size)
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
     rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 4096;
     cfg.bind_count = 1;
     cfg.binds = &bind;
     rpc_svr_type st;
@@ -72,6 +73,7 @@ static rpc_clt *client(const char **servers, int count, double reconnect)
     nw_addr addrs[8];
     rpc_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
+    cfg.max_pkg_size = 4096;
     for (int i = 0; i < count; ++i)
         CHECK_EQ(nw_sock_addr_parse(servers[i], &addrs[i], &cfg.sock_type), 0);
     cfg.name = "failover";

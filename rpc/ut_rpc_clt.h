@@ -31,6 +31,12 @@ typedef struct rpc_clt_cfg {
     nw_addr *addrs;
     /* SOCK_STREAM, SOCK_DGRAM or SOCK_SEQPACKET */
     int sock_type;
+    /* must
+     *
+     * the biggest packet the server may send, header and ext included:
+     * one that announces more ends the connection. at least
+     * RPC_PKG_HEAD_SIZE. see nw_clt_cfg */
+    uint32_t max_pkg_size;
     /* see nw_clt_cfg */
     uint32_t read_mem;
     uint32_t write_mem;
@@ -72,8 +78,8 @@ typedef struct rpc_clt {
     void (*on_close)(nw_ses *ses);
 } rpc_clt;
 
-/* create a client. return NULL if name or on_recv_pkg is missing or
- * addr_count is 0 */
+/* create a client. return NULL if name or on_recv_pkg is missing,
+ * addr_count is 0 or max_pkg_size is less than RPC_PKG_HEAD_SIZE */
 rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type);
 /* begin to connect and start the heartbeat. return 0 or -1, see nw_clt_start */
 int rpc_clt_start(rpc_clt *clt);

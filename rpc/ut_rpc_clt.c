@@ -79,6 +79,9 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type)
         return NULL;
     if (type->on_recv_pkg == NULL)
         return NULL;
+    /* a heartbeat is a header */
+    if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
 
     nw_clt_cfg raw_cfg;
     memset(&raw_cfg, 0, sizeof(raw_cfg));
@@ -88,7 +91,7 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type)
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reconnect_timeout = cfg->reconnect_timeout;
-    raw_cfg.max_pkg_size = RPC_MAX_PKG_SIZE;
+    raw_cfg.max_pkg_size = cfg->max_pkg_size;
 
     nw_clt_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));

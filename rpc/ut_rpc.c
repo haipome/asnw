@@ -4,6 +4,7 @@
  */
 
 # include <stdlib.h>
+# include <limits.h>
 # include <string.h>
 # include <time.h>
 # include <assert.h>
@@ -32,13 +33,15 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     rpc_pkg *pkg = data;
     if (le32toh(pkg->magic) != RPC_PKG_MAGIC)
         return -1;
-    /* check body_size on its own first: the sum below is 32 bit and a
-     * body_size near 4G would wrap around to a small, valid looking size */
-    uint32_t body_size = le32toh(pkg->body_size);
-    if (body_size > RPC_MAX_PKG_SIZE)
+    /* in 64 bits: a body_size near 4G would wrap a sum of 32 bits around
+     * to a small, valid looking size */
+    uint64_t pkg_size = (uint64_t)RPC_PKG_HEAD_SIZE + le16toh(pkg->ext_size) + le32toh(pkg->body_size);
+    if (pkg_size > INT_MAX)
         return -2;
-    uint32_t pkg_size = RPC_PKG_HEAD_SIZE + le16toh(pkg->ext_size) + body_size;
-    if (pkg_size > RPC_MAX_PKG_SIZE)
+    /* a packet has to fit into one buf of its connection, which is the
+     * max_pkg_size of the cfg: a bigger one could never be completed.
+     * to say so now spares the wait for the buf to fill */
+    if (ses && pkg_size > ses->pool->size)
         return -2;
     if (max < pkg_size)
         return 0;
@@ -67,9 +70,7 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
 
 int rpc_pack_head(rpc_pkg *pkg, void *head)
 {
-    if (pkg->body_size > RPC_MAX_PKG_SIZE)
-        return -1;
-    if (RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size > RPC_MAX_PKG_SIZE)
+    if ((uint64_t)RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size > UINT32_MAX)
         return -1;
 
     rpc_pkg *out = head;
@@ -98,11 +99,14 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
     return 0;
 }
 
-/* the buffer a packet is put together in before it is sent, as big as a
- * packet can be. every thread that sends has one, so that threads can
- * send at the same time: it is allocated with the first packet of the
- * thread and freed when the thread ends */
+/* the buffer a packet is put together in before it is sent. every thread
+ * that sends has one, so that threads can send at the same time: it grows
+ * to the biggest packet the thread has sent, and is freed when the thread
+ * ends */
+# define SEND_BUF_MIN_SIZE 65536
+
 static __thread void *send_buf;
+static __thread size_t send_buf_size;
 static pthread_key_t send_buf_key;
 static pthread_once_t send_buf_once = PTHREAD_ONCE_INIT;
 
@@ -111,12 +115,17 @@ static void create_send_buf_key(void)
     pthread_key_create(&send_buf_key, free);
 }
 
-static void *get_send_buf(void)
+static void *get_send_buf(size_t size)
 {
-    if (send_buf)
+    if (size <= send_buf_size)
         return send_buf;
     pthread_once(&send_buf_once, create_send_buf_key);
-    void *buf = malloc(RPC_MAX_PKG_SIZE);
+    /* twice what is asked for, not to grow again for every packet that
+     * is a little bigger than the last */
+    size_t want = size * 2;
+    if (want < SEND_BUF_MIN_SIZE)
+        want = SEND_BUF_MIN_SIZE;
+    void *buf = malloc(want);
     if (buf == NULL)
         return NULL;
     /* the key is what frees it at the end of the thread */
@@ -124,13 +133,18 @@ static void *get_send_buf(void)
         free(buf);
         return NULL;
     }
+    free(send_buf);
     send_buf = buf;
+    send_buf_size = want;
     return buf;
 }
 
 void *rpc_pack(rpc_pkg *pkg, uint32_t *size)
 {
-    void *buf = get_send_buf();
+    uint64_t pkg_size = (uint64_t)RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
+    if (pkg_size > UINT32_MAX)
+        return NULL;
+    void *buf = get_send_buf(pkg_size);
     if (buf == NULL)
         return NULL;
     if (rpc_pack_head(pkg, buf) < 0)
@@ -140,7 +154,7 @@ void *rpc_pack(rpc_pkg *pkg, uint32_t *size)
     if (pkg->body_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
 
-    *size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
+    *size = pkg_size;
     return buf;
 }
 

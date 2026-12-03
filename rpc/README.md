@@ -57,7 +57,7 @@ All integers are little endian, and every field of the header sits at a multiple
 | 32 | 4 | `body_size` | Size of the body |
 | 36 | 4 | `resv` | Reserved: sent as 0, not looked at on receive |
 
-- A whole packet is at most 1M (`RPC_MAX_PKG_SIZE`), the ext block at most 65535 bytes.
+- How big a whole packet may be is for each end to say for what it receives: `max_pkg_size` in the cfg of the server and of the client. A packet that announces more makes its receiver close the connection. The ext block is at most 65535 bytes.
 - The content of ext and body is up to the application. ext is meant for what travels with a request but is not part of it, such as routing or tracing data.
 - The checksum is the standard CRC-32 (IEEE 802.3, the one of zlib and zip, not CRC-32C), computed over the whole packet with the `crc32` field set to 0. A peer written in another language can use its ordinary crc32 function.
 - A `crc32` of 0 means that the sender has computed none, and the receiver does not verify. `rpc_set_checksum(false)` makes `rpc_send` send such packets, for the whole process; it is on by default. It saves about half a millisecond for every megabyte on each side and next to nothing on a small packet. A peer built before this option existed refuses a packet without a checksum, so update the receivers first.
@@ -94,6 +94,7 @@ int main(void)
     memset(&cfg, 0, sizeof(cfg));
     cfg.bind_count = 1;
     cfg.binds = &bind;
+    cfg.max_pkg_size = 64 * 1024;
 
     rpc_svr_type type;
     memset(&type, 0, sizeof(type));
@@ -107,7 +108,7 @@ int main(void)
 }
 ```
 
-The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. The size of a packet (1M at most) and the idle timeout (3 seconds, see Heartbeats) are fixed and not in the cfg. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
+The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `max_pkg_size`, `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. `max_pkg_size` is required: it is the biggest packet a connection may send, and the size of the bufs of the server, of which a connection with unfinished input holds one. The idle timeout (3 seconds, see Heartbeats) is fixed and not in the cfg. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
 
 `svr->raw_svr` is the `nw_svr` underneath, for everything `rpc_svr` does not wrap: finding a connection by id, walking the connections, flow control. To push to a client, keep its `ses->id` and send when there is something to say:
 
@@ -151,6 +152,7 @@ int main(void)
     cfg.name = "demo";
     cfg.addr_count = 2;
     cfg.addrs = addr;
+    cfg.max_pkg_size = 64 * 1024;
     if (nw_sock_addr_parse("tcp@127.0.0.1:4000", &addr[0], &cfg.sock_type) < 0 ||
         nw_sock_addr_parse("tcp@127.0.0.1:4001", &addr[1], &cfg.sock_type) < 0)
         return 1;

@@ -2,7 +2,7 @@
  * Regression (rpc/ut_rpc.c, fixed): the rpc_decode() length check used
  * to overflow. pkg_size = RPC_PKG_HEAD_SIZE + ext_size + body_size is a
  * uint32_t sum; with body_size close to 4G it wrapped to a small number,
- * passed the RPC_MAX_PKG_SIZE check and - the sender controls the crc too -
+ * passed the check of the size and - the sender controls the crc too -
  * the packet was accepted, handing the handler body_size = 0xFFFFFFxx with
  * a body pointer into a 1MB buffer.
  */
@@ -115,9 +115,8 @@ static void test_pack_head(void)
     CHECK_EQ(rpc_pack_head(&bare, only), 0);
     CHECK_EQ(rpc_decode(NULL, only, sizeof(only)), (int)RPC_PKG_HEAD_SIZE);
 
-    /* too big: nothing is read from body, which is not there */
-    bare.body_size = RPC_MAX_PKG_SIZE - RPC_PKG_HEAD_SIZE + 1;
-    CHECK_EQ(rpc_pack_head(&bare, only), -1);
+    /* sizes that do not add up to 32 bits: nothing is read from body,
+     * which is not there */
     bare.body_size = 0xFFFFFFF0u;
     CHECK_EQ(rpc_pack_head(&bare, only), -1);
 }
@@ -125,7 +124,7 @@ static void test_pack_head(void)
 /* rpc_pack puts a packet together in a buffer that every thread has for
  * itself: the same one each time on a thread, another one on another
  * thread, freed when that thread ends (the leak checkers look at that),
- * and big enough for the biggest packet */
+ * and one that grows when a packet is bigger than it */
 static void *pack_on_thread(void *arg)
 {
     rpc_pkg pkg;
@@ -153,20 +152,25 @@ static void test_pack_buffer(void)
     CHECK_EQ(pthread_join(thread, &theirs), 0);
     CHECK(theirs != NULL && theirs != mine);
 
-    /* the biggest packet there is, and one byte more */
-    uint32_t most = RPC_MAX_PKG_SIZE - RPC_PKG_HEAD_SIZE;
-    char *body = malloc(most + 1);
+    /* a packet of some megabytes: the buffer grows for it, and is the
+     * one that is used from then on */
+    uint32_t much = 3 * 1024 * 1024 + 5;
+    char *body = malloc(much);
     CHECK(body != NULL);
-    for (uint32_t i = 0; i <= most; ++i)
+    for (uint32_t i = 0; i < much; ++i)
         body[i] = (char)(i * 31 + 7);
     pkg.body = body;
-    pkg.body_size = most;
+    pkg.body_size = much;
     char *big = rpc_pack(&pkg, &size);
-    CHECK(big == mine);
-    CHECK_EQ(size, RPC_MAX_PKG_SIZE);
-    CHECK(memcmp(big + RPC_PKG_HEAD_SIZE, body, most) == 0);
-    CHECK_EQ(rpc_decode(NULL, big, size), (int)RPC_MAX_PKG_SIZE);
-    pkg.body_size = most + 1;
+    CHECK(big != NULL);
+    CHECK_EQ(size, RPC_PKG_HEAD_SIZE + much);
+    CHECK(memcmp(big + RPC_PKG_HEAD_SIZE, body, much) == 0);
+    CHECK_EQ(rpc_decode(NULL, big, size), (int)size);
+    pkg.body_size = 0;
+    CHECK(rpc_pack(&pkg, &size) == big);
+    CHECK_EQ(size, RPC_PKG_HEAD_SIZE);
+    /* sizes that do not add up to 32 bits */
+    pkg.body_size = 0xFFFFFFF0u;
     CHECK(rpc_pack(&pkg, &size) == NULL);
     free(body);
 }
@@ -191,12 +195,25 @@ int main(void)
     fprintf(stderr, "rpc_decode(body_size=%u) = %d\n", pkg->body_size, ret);
     CHECK_EQ(ret, -2);
 
-    /* the limits themselves */
+    /* how big a packet may be is what a buf of its connection holds,
+     * the max_pkg_size of the cfg */
+    nw_buf_pool pool;
+    memset(&pool, 0, sizeof(pool));
+    pool.size = 1024;
+    nw_ses conn;
+    memset(&conn, 0, sizeof(conn));
+    conn.pool = &pool;
     memset(buf, 0, sizeof(buf));
     pkg->magic = RPC_PKG_MAGIC;
-    pkg->body_size = RPC_MAX_PKG_SIZE;                      /* head pushes it over */
-    CHECK_EQ(rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE), -2);
-    pkg->body_size = RPC_MAX_PKG_SIZE - RPC_PKG_HEAD_SIZE;  /* exactly the maximum: wait for more */
+    pkg->body_size = 1024 - RPC_PKG_HEAD_SIZE + 1;          /* one byte too many */
+    CHECK_EQ(rpc_decode(&conn, buf, RPC_PKG_HEAD_SIZE), -2);
+    pkg->ext_size = 1;
+    pkg->body_size = 1024 - RPC_PKG_HEAD_SIZE;              /* ext counts too */
+    CHECK_EQ(rpc_decode(&conn, buf, RPC_PKG_HEAD_SIZE), -2);
+    pkg->ext_size = 0;                                      /* exactly the maximum: wait for more */
+    CHECK_EQ(rpc_decode(&conn, buf, RPC_PKG_HEAD_SIZE), 0);
+    /* without a connection there is no such limit */
+    pkg->body_size = 64 * 1024 * 1024;
     CHECK_EQ(rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE), 0);
     pkg->magic = 0;
     CHECK_EQ(rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE), -1);

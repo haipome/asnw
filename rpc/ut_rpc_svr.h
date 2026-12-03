@@ -34,7 +34,15 @@ typedef struct rpc_svr_cfg {
     uint32_t bind_count;
     /* the addresses to listen on */
     nw_svr_bind *binds;
-    /* max number of bufs (of RPC_MAX_PKG_SIZE bytes) of data waiting to
+    /* must
+     *
+     * the biggest packet a connection may send, header and ext included:
+     * one that announces more closes its connection. it is also the size
+     * of the bufs of the server, of which a connection with unfinished
+     * input holds one, so don't make it bigger than a packet has reason
+     * to be. at least RPC_PKG_HEAD_SIZE. see nw_svr_cfg */
+    uint32_t max_pkg_size;
+    /* max number of bufs (of max_pkg_size bytes) of data waiting to
      * be sent on a connection, 0 for no limit. see nw_svr_cfg */
     uint32_t buf_limit;
     /* kernel receive and send buffer size of each connection (SO_RCVBUF,
@@ -78,9 +86,9 @@ typedef struct rpc_svr {
     void (*on_open)(nw_ses *ses);
 } rpc_svr;
 
-/* create a server. a packet may be RPC_MAX_PKG_SIZE bytes, and a
- * connection that is silent for RPC_HEARTBEAT_TIMEOUT seconds is closed:
- * the two are not in the cfg. return NULL if on_recv_pkg is missing or
+/* create a server. a connection that is silent for RPC_HEARTBEAT_TIMEOUT
+ * seconds is closed: that is not in the cfg. return NULL if on_recv_pkg
+ * is missing, max_pkg_size is less than RPC_PKG_HEAD_SIZE, or
  * nw_svr_create / nw_hub_create fails */
 rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type);
 /* bind and start accepting. return 0 or -1, see nw_svr_start */
