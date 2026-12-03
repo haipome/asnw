@@ -268,7 +268,7 @@ static void read_stream(nw_ses *ses)
             return;
         } else {
             ses->read_buf->wpos += ret;
-            ses->active_time = nw_loop_now();
+            ses->active_time = nw_loop_monotonic();
         }
         if (ses->closing) {
             /* shutting down: read on, so that the peer's close is
@@ -388,7 +388,7 @@ static void read_packet(nw_ses *ses)
             on_peer_done(ses);
             return;
         }
-        ses->active_time = nw_loop_now();
+        ses->active_time = nw_loop_monotonic();
 
         struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
         if (cmsg != NULL) {

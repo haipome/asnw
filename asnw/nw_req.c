@@ -85,7 +85,7 @@ static int wait_fd(struct nw_req *req, int fd, short events, double until)
     for (;;) {
         if (given_up(req))
             return 0;
-        double left = until - nw_loop_now();
+        double left = until - nw_loop_monotonic();
         if (left <= 0)
             return 0;
         struct pollfd pfd;
@@ -122,7 +122,7 @@ static int open_connection(struct nw_req *req)
     int fd = -1;
     int why = ETIMEDOUT;
     for (struct addrinfo *ai = list; ai; ai = ai->ai_next, left_to_try--) {
-        double now = nw_loop_now();
+        double now = nw_loop_monotonic();
         if (now >= req->deadline || given_up(req)) {
             why = ETIMEDOUT;
             break;
@@ -429,7 +429,7 @@ static void on_job(nw_job_entry *entry, void *privdata)
     struct nw_req *req = entry->request;
     if (given_up(req))
         return;
-    if (nw_loop_now() >= req->deadline) {
+    if (nw_loop_monotonic() >= req->deadline) {
         fail(req, NW_REQ_ERR_TIMEOUT, "timeout before the request was sent");
         return;
     }
@@ -612,7 +612,7 @@ static nw_req *request(const char *method, const char *url, const char *content_
         req_free(req);
         return NULL;
     }
-    req->deadline = nw_loop_now() + (timeout > 0 ? timeout : NW_REQ_DEFAULT_TIMEOUT);
+    req->deadline = nw_loop_monotonic() + (timeout > 0 ? timeout : NW_REQ_DEFAULT_TIMEOUT);
     req->callback = callback;
     req->privdata = privdata;
     req->stopping = &stopping;

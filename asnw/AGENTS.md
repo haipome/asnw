@@ -285,9 +285,9 @@ New names follow the ones that exist:
 - **Limits** are `max_<unit>_size` in a cfg and `NW_<MODULE>_MAX_<WHAT>` as
   constants; a default is `NW_<MODULE>_DEFAULT_<WHAT>`. Times are seconds
   in a `double`, called `<what>_timeout` or `<what>_interval`. Intervals
-  are measured with `nw_loop_now` (monotonic), never with `ev_now`, which
-  moves when the time of day is set; a time of day (a date) is
-  `nw_loop_time`. Both are read once per turn of the loop.
+  are measured with `nw_loop_monotonic`, never with `nw_loop_now` or
+  `ev_now`, which move when the time of day is set; a time of day (a
+  date) is `nw_loop_now`. Both are read once per turn of the loop.
 - **Parameters**: bytes are `data, size`, never `len`. The pointer of the
   user is `privdata`. An array is a plural with its count: `binds`,
   `bind_count`.

@@ -21,13 +21,11 @@ static __thread int breaking;
 static __thread ev_timer break_timer;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
-/* nw_loop_now and nw_loop_time: their values in this turn of the loop, and
- * whether they have been read since the loop last waited */
-static __thread ev_prepare now_prepare;
-static __thread bool now_fresh;
-static __thread double now_value;
-static __thread bool time_fresh;
-static __thread double time_value;
+/* nw_loop_monotonic: its value in this turn of the loop, and whether it
+ * has been read since the loop last waited */
+static __thread ev_prepare turn_prepare;
+static __thread bool mono_fresh;
+static __thread double mono_value;
 
 static void fatal_error(const char *msg)
 {
@@ -41,16 +39,10 @@ static void fatal_error(const char *msg)
     closelog();
 }
 
-static void stale(void)
-{
-    now_fresh = false;
-    time_fresh = false;
-}
-
 /* the loop is about to wait: what is asked after it belongs to the next turn */
-static void on_now_prepare(struct ev_loop *loop, ev_prepare *w, int events)
+static void on_turn_prepare(struct ev_loop *loop, ev_prepare *w, int events)
 {
-    stale();
+    mono_fresh = false;
 }
 
 static double read_clock(clockid_t id)
@@ -60,24 +52,24 @@ static double read_clock(clockid_t id)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* a value is kept only while the loop runs, which marks it stale before it
- * waits: before nw_loop_run and between two of them nothing would */
-double nw_loop_now(void)
+double nw_loop_monotonic(void)
 {
-    if (!now_fresh) {
-        now_value = read_clock(CLOCK_MONOTONIC);
-        now_fresh = running;
+    /* kept only while the loop runs, which marks it stale before it
+     * waits: before nw_loop_run and between two of them nothing would */
+    if (!mono_fresh) {
+        mono_value = read_clock(CLOCK_MONOTONIC);
+        mono_fresh = running;
     }
-    return now_value;
+    return mono_value;
 }
 
-double nw_loop_time(void)
+double nw_loop_now(void)
 {
-    if (!time_fresh) {
-        time_value = read_clock(CLOCK_REALTIME);
-        time_fresh = running;
-    }
-    return time_value;
+    /* in the loop libev has it already, of this turn; outside it would be
+     * the time the loop last woke up */
+    if (running)
+        return ev_now(nw_default_loop);
+    return read_clock(CLOCK_REALTIME);
 }
 
 /* process wide */
@@ -97,11 +89,11 @@ void nw_loop_init(void)
     flag |= EVFLAG_FORKCHECK;
     pthread_once(&once, init_once);
     nw_default_loop = ev_loop_new(flag);
-    ev_prepare_init(&now_prepare, on_now_prepare);
-    ev_prepare_start(nw_default_loop, &now_prepare);
+    ev_prepare_init(&turn_prepare, on_turn_prepare);
+    ev_prepare_start(nw_default_loop, &turn_prepare);
     /* it does not keep nw_loop_run from returning */
     ev_unref(nw_default_loop);
-    stale();
+    mono_fresh = false;
     initialized = 1;
 }
 
@@ -132,11 +124,11 @@ void nw_loop_release(void)
     if (ev_is_active(&break_timer))
         ev_timer_stop(nw_default_loop, &break_timer);
     ev_ref(nw_default_loop);
-    ev_prepare_stop(nw_default_loop, &now_prepare);
+    ev_prepare_stop(nw_default_loop, &turn_prepare);
     ev_loop_destroy(nw_default_loop);
     nw_default_loop = NULL;
     initialized = 0;
-    stale();
+    mono_fresh = false;
 }
 
 void nw_loop_run(void)
@@ -146,11 +138,11 @@ void nw_loop_run(void)
 
     running = 1;
     breaking = 0;
-    stale();
+    mono_fresh = false;
     ev_run(nw_default_loop, 0);
     running = 0;
     breaking = 0;
-    stale();
+    mono_fresh = false;
 }
 
 void nw_loop_break(void)

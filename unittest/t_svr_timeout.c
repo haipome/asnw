@@ -54,7 +54,7 @@ static void on_error_msg(nw_ses *ses, const char *msg)
 static void on_timeout(nw_ses *ses)
 {
     timeout_count++;
-    last_silence = nw_loop_now() - ses->active_time;
+    last_silence = nw_loop_monotonic() - ses->active_time;
     if (!keep_on_timeout) {
         nw_ses_send(ses, "timed out\n", 10);
         nw_svr_shutdown(svr, ses);

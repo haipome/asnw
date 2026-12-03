@@ -53,7 +53,7 @@ static void set_timer(nw_svr *svr, double interval)
 static void on_timer(nw_timer *timer, void *privdata)
 {
     nw_svr *svr = privdata;
-    double now = nw_loop_now();
+    double now = nw_loop_monotonic();
     double shortest = INFINITY;
 
     /* timeouts set by the callbacks below are taken into account at the
@@ -264,7 +264,7 @@ static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
     clt->on_drain    = svr->type.on_drain;
 
     svr->ses_count++;
-    clt->active_time = nw_loop_now();
+    clt->active_time = nw_loop_monotonic();
     clt->idle_timeout = svr->idle_timeout;
     if (clt->idle_timeout > 0)
         need_timer(svr, clt->idle_timeout);
@@ -563,7 +563,7 @@ void nw_svr_shutdown(nw_svr *svr, nw_ses *ses)
 {
     if (!is_clt(ses) || ses->closing)
         return;
-    ses->close_deadline = nw_loop_now() + NW_SVR_LINGER_TIME;
+    ses->close_deadline = nw_loop_monotonic() + NW_SVR_LINGER_TIME;
     nw_ses_shutdown(ses);
     need_timer(svr, NW_SVR_LINGER_TIME);
 }
@@ -573,7 +573,7 @@ void nw_svr_set_idle_timeout(nw_svr *svr, nw_ses *ses, double timeout)
     if (!is_clt(ses))
         return;
     ses->idle_timeout = timeout > 0 ? timeout : 0;
-    ses->idle_mark = nw_loop_now();
+    ses->idle_mark = nw_loop_monotonic();
     if (ses->idle_timeout > 0)
         need_timer(svr, ses->idle_timeout);
 }
@@ -586,7 +586,7 @@ void nw_svr_set_deadline(nw_svr *svr, nw_ses *ses, double timeout)
         ses->deadline = 0;
         return;
     }
-    ses->deadline = nw_loop_now() + timeout;
+    ses->deadline = nw_loop_monotonic() + timeout;
     ses->deadline_span = timeout;
     need_timer(svr, timeout);
 }

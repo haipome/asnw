@@ -1,7 +1,7 @@
 /*
  * The time of day is set forward an hour, then back two (by the preload
  * library unittest/preload/clock_jump.c, in this process only). The
- * timeouts of a server measure on nw_loop_now and don't see it: an idle
+ * timeouts of a server measure on nw_loop_monotonic and don't see it: an idle
  * connection and one with a deadline stay until their time is up, and an
  * rpc client and server keep their connection, heartbeats and all.
  * With ev_now, the first jump closed every idle connection at once and the
@@ -85,9 +85,9 @@ int main(int argc, char *argv[])
         perror("execv");
         return 1;
     }
-    double begin = nw_loop_now();
+    double begin = nw_loop_monotonic();
     double begin_day = ev_time();
-    double begin_time = nw_loop_time();
+    double begin_time = nw_loop_now();
 
     /* a server whose connections time out after 3 silent seconds */
     nw_svr_bind bind;
@@ -149,22 +149,22 @@ int main(int argc, char *argv[])
     CHECK_EQ(rpc_clt_start(clt), 0);
 
     /* through both jumps, and before the 3 seconds are up */
-    ut_run_for(2.6 - (nw_loop_now() - begin));
+    ut_run_for(2.6 - (nw_loop_monotonic() - begin));
     double day = ev_time() - begin_day;
-    double lived = nw_loop_now() - begin;
+    double lived = nw_loop_monotonic() - begin;
     fprintf(stderr, "after %.1fs: the time of day moved %.0fs, 2 connections %s\n",
             lived, day, open_peer(idle) && open_peer(timed) ? "open" : "closed");
-    /* the clock did jump, or this test would show nothing; nw_loop_time,
+    /* the clock did jump, or this test would show nothing; nw_loop_now,
      * the time of day, went with it */
     CHECK(day < -3000);
-    CHECK(nw_loop_time() - begin_time < -3000);
+    CHECK(nw_loop_now() - begin_time < -3000);
     CHECK(open_peer(idle));
     CHECK(open_peer(timed));
     CHECK_EQ(svr->ses_count, 2);
 
     /* their time is up now, and not in an hour */
-    ut_run_for(4.6 - (nw_loop_now() - begin));
-    fprintf(stderr, "after %.1fs: %u connections left\n", nw_loop_now() - begin, svr->ses_count);
+    ut_run_for(4.6 - (nw_loop_monotonic() - begin));
+    fprintf(stderr, "after %.1fs: %u connections left\n", nw_loop_monotonic() - begin, svr->ses_count);
     CHECK_EQ(svr->ses_count, 0);
     CHECK(!open_peer(idle));
     CHECK(!open_peer(timed));
