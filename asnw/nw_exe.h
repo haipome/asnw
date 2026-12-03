@@ -35,6 +35,21 @@
  * to spread work over several threads create several, and choose the one
  * to add to yourself: an exe knows nothing of the others.
  *
+ * when to use it: the work is to be done on several cpus, but not any
+ * request by any thread, because requests that touch the same thing have
+ * to be done one after the other. then divide the things by a key (the
+ * market of an order, the account, the name of a counter), give every
+ * part to one exe, and send each request to the exe of its key. requests
+ * for different parts run at the same time, those for one part in the
+ * order they came, and no part needs a lock. one exe alone is the same
+ * with a single part: all of the state on one thread, and the network on
+ * others.
+ *
+ * when not: work that blocks (a database query) is for a nw_job, whose
+ * workers take any job; and a request that touches the parts of two exes
+ * can't be done by either, so choose the key so that what is changed
+ * together lies in one part.
+ *
  * the thread of an exe is a loop thread like any other (see nw_loop.h):
  * in its callbacks everything of the library may be used, timers, clients
  * and a nw_job of its own included, and what is created there belongs to
