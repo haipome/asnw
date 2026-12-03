@@ -6,7 +6,7 @@ You describe a server or a client with a config struct and a handful of callback
 
 It is designed for servers that run as long-lived processes: daemons that are started once and stay up, not programs that start, do one thing and exit.
 
-No dependency other than libev. One event loop per thread and no locks in the callbacks; `nw_hub` runs a server on several threads.
+No dependency other than libev. One event loop per thread and no locks in the callbacks. For when one thread is not enough there are a thread pool for work that blocks, a server on several threads, and threads that each own a part of the state: see [More than one thread](#more-than-one-thread).
 
 There is no TLS anywhere in the library, by design. Put something that does it in front: a proxy or a load balancer (nginx ...) in front of a server, a local forwarder (stunnel, haproxy ...) between a client and a server that wants TLS.
 
@@ -14,32 +14,44 @@ The headers in `asnw/` are the reference: every struct field, callback and funct
 
 ## Modules
 
-The core:
+None of these was added to make the library complete. Each is there because servers kept needing it, and was taken out of them once it had been written more than once. So the table says for each not only what it is, but the need that it answers.
 
-| Module | What it is |
-|--------|------------|
-| `nw_svr` | Server. One instance can listen on several addresses of different types at once. Finds connections by id, walks them, times them out and closes them in an orderly way. |
-| `nw_clt` | Client. Keeps a connection to one of its servers, each given by address or by name, goes on to the next one when a server fails, and reconnects automatically. |
-| `nw_hub` | A `nw_svr` on several threads: one thread accepts, each connection lives on one of N worker threads. Same callbacks, no locks, and sending by id across threads. |
-| `nw_exe` | A thread with a loop of its own and a queue: any thread gives it tasks, it does them one by one. For work on several cpus where requests for the same thing must stay in order: the state is divided by a key and each part owned by one exe, such as the order books of the markets behind a `nw_hub`. |
-| `nw_timer` | Call a function after an interval, once or repeatedly. |
-| `nw_state` | Table of pending states that expire, for request tracking with timeouts. |
-| `nw_job` | Thread pool. Work runs on worker threads, results come back on the loop thread. |
-| `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. Used by `nw_clt`. |
-| `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. For the occasional request inside a trusted network, such as fetching a configuration or posting an alert. No https. |
-| `nw_dict` | Hash table from integer keys to pointers. Used by `nw_svr` and `nw_state`, usable on its own. |
-| `nw_buf` | Buffer pool, buffer list and a fixed size object cache. |
-| `nw_sock` | Address parsing and socket option helpers. |
-| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`). |
-| `nw_ses` | A session: one socket and its buffers. Used by `nw_svr` and `nw_clt`; you receive it in callbacks. |
+To talk to others:
 
-Protocols built on the core, which knows nothing about them:
+| Module | What it is | It is for |
+|--------|------------|-----------|
+| `nw_svr` | Server. One instance can listen on several addresses of different types at once. Finds connections by id, walks them, times them out and closes them in an orderly way. | A server with a protocol of your own: a gateway for devices, a service that other services call. |
+| `nw_clt` | Client. Keeps a connection to one of its servers, each given by address or by name, goes on to the next one when a server fails, and reconnects automatically. | A service that keeps a long connection to another one, and has to live through that one being restarted or moved. |
+| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. | An interface for the outside: an API, a status page. |
+| `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. | Pushing to browsers and apps. |
+| `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. No https. | The occasional request inside a trusted network, such as fetching a configuration or posting an alert, for which a full HTTP client is too much. |
+| `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. | A server that is given by name. `nw_clt` uses it; call it yourself to resolve a name. |
 
-| Module | What it is |
-|--------|------------|
-| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. |
-| `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. |
-| `nw_cli` | A command line for the people who run the program: connect with telnet or nc, type a command, get its answer. |
+When one thread is not enough, which happens for different reasons that call for different answers (see [More than one thread](#more-than-one-thread)):
+
+| Module | What it is | It is for |
+|--------|------------|-----------|
+| `nw_job` | Thread pool. Work runs on worker threads, results come back on the loop thread. | Something that blocks: a database query, a disk read. |
+| `nw_hub` | A `nw_svr` on several threads: one thread accepts, each connection lives on one of N worker threads. Same callbacks, no locks, and sending by id across threads. | More connections than one thread can read and write: a gateway with many clients, a push server. |
+| `nw_exe` | A thread with a loop of its own and a queue: any thread gives it tasks, it does them one by one, in the order they came. | Requests for the same thing that must be done in order, while all of it needs several cpus: the orders of one user in a matching engine. The keys are divided among several exes. |
+
+Around a server:
+
+| Module | What it is | It is for |
+|--------|------------|-----------|
+| `nw_timer` | Call a function after an interval, once or repeatedly. | Anything periodic or delayed. |
+| `nw_state` | Table of pending states that expire. | A request you passed on and wait for the answer to: it has to be found again by id, and given up on after a while. |
+| `nw_cli` | A command line: connect with telnet or nc, type a command, get its answer. | The people who run the program, who need to look inside it or change something while it runs. |
+
+What the others are made of:
+
+| Module | What it is | It is for |
+|--------|------------|-----------|
+| `nw_ses` | A session: one socket and its buffers. | You receive it in callbacks; sending and flow control live here. |
+| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`). | Every program runs it. |
+| `nw_sock` | Address parsing and socket option helpers. | Turning `tcp@127.0.0.1:80` into an address. |
+| `nw_buf` | Buffer pool, buffer list and a fixed size object cache. | Internal; a program rarely needs it. |
+| `nw_dict` | Hash table from integer keys to pointers. | Internal, usable on its own. |
 
 ## Build
 
@@ -329,9 +341,34 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 
 **Fetching a url.** `nw_req_get("http://config.internal:8500/v1/app", 3.0, on_response, privdata)` makes the request on a thread of its own and calls `on_response(error, rsp, privdata)` on the loop thread, with the status, the headers and the body. A status other than 200 is not an error: `error` is for requests that got no response (name not found, connection refused, timeout, a broken response), and `rsp->error_msg` says which. The timeout is for the whole request. `nw_req_post(url, content_type, body, size, timeout, on_response, privdata)` sends a body the same way, as `application/json` when `content_type` is NULL; a request that failed may still have been received, and is never sent twice. The callback may be NULL when the outcome does not matter. What is put into a url (the value of a parameter) is encoded first with `nw_req_url_encode`. It is plain HTTP for a trusted network: no https, no redirects, no request headers of your own, a new connection for each request, and at most `NW_REQ_THREADS` (2) requests at a time per loop thread, which is what fetching a configuration or posting an alert now and then needs. See `nw_req.h`.
 
-### Several workers
+## More than one thread
 
-One thread with one loop serves a lot. When it is not enough, or when one failure must not take every client down, a server can have several workers, in one of three ways:
+One thread with one loop serves a lot, and a program with one thread has nothing to lock. Everything in this section is for when that is not enough, which happens for different reasons that call for different answers:
+
+| One thread is not enough because | The answer | What stays as it was |
+|---|---|---|
+| something blocks: a database query, a disk read | `nw_job`: the work runs on worker threads, the result comes back to the loop thread | Your callbacks still run on one thread, and lock nothing. |
+| there are more connections than one thread can read and write | `nw_hub`: N threads, each connection on one of them for all of its life | The code for a connection is the same; another thread's connection is reached by id. |
+| a failure must not take every client down, or the workers have to be restarted one at a time | processes: `reuse_port`, or a listener that passes connections on | Every process is a program with one thread again. |
+| requests for the same thing must be done in order, and all of it needs several cpus | `nw_exe`: the keys are divided among threads, one key always on the same one | The order within a key, without a lock or a queue for each key. |
+
+They are made to be combined, and the last part of this section shows how.
+
+### The rule underneath
+
+Every thread has an event loop of its own: what a thread creates (servers, clients, timers ...) runs on that thread, inside its `nw_loop_run`. A program with one thread need not think about any of this. Several threads can each run their own loop side by side, as nothing is shared between them, but there is no locking: an object and its connections may only be used by the thread that created them. To pass work to a thread of its own there is `nw_exe` (below); to pass something to a loop thread that is there already, use a queue of your own and an `ev_async` watcher on the receiver's `nw_default_loop`. A thread other than the main one calls `nw_loop_release` before it exits.
+
+### Work that blocks: nw_job
+
+A callback must not block, as nothing else on its thread happens meanwhile. With a `nw_job` such work runs on worker threads, and its `on_finish` callback runs back on the loop thread that created the pool: the result is used where everything else is, so the rest of the program still locks nothing. `nw_job_add` may be called from any thread, so several loop threads can share one pool: its results arrive on the thread that created it, which answers by id. What has to be set up on a worker thread itself (the per thread init of a database library) goes into `on_thread_start` and `on_thread_stop` of the pool, and `nw_job_pending` tells how many jobs wait for a worker. Name lookups and `nw_req` use pools of their own: the first lookup or request of a loop thread starts two threads for it, which `nw_loop_release` stops.
+
+### More connections than one thread can serve: nw_hub
+
+`nw_hub` takes the same config and callbacks as `nw_svr` (in `cfg.svr` and `type.svr`) plus a thread count. A connection is given to one worker thread and stays there; its callbacks run on that thread, where `ses->svr` is an ordinary `nw_svr` holding the connections of that thread, so everything under "Servers" applies unchanged. Connections on different threads reach each other by id: `nw_hub_send`, `nw_hub_close`, `nw_hub_shutdown` and `nw_hub_broadcast` may be called from any thread and queue the request for the thread that owns the connection (`queue_limit` bounds what may wait for a thread that is stuck); The hub thread has none of the connections; to learn something about them it calls `nw_hub_run`, which runs a function of yours (`on_job`) once on every worker and then two more once back on the hub thread: `on_finish`, to use the results, and `on_cleanup`, to free them. All get the pointer you gave, as it is: typically a block with a place for every worker. As with `nw_job`, `on_cleanup` is always called, and alone if the hub is released before the answers are in. What the library cannot do for you: data of your own that several connections share is now used by several threads, so lock it or keep one copy per thread, set up in `on_thread_start`. Stream and seqpacket binds only.
+
+### Threads or processes
+
+A server can have several workers in one of three ways:
 
 | | The workers are | A new connection goes to | To reach a connection of another worker | When a worker crashes | Example |
 |---|---|---|---|---|---|
@@ -339,15 +376,23 @@ One thread with one loop serves a lot. When it is not enough, or when one failur
 | `reuse_port` | processes, each listening on the port | the one the kernel picks, about evenly | something of your own between the processes | its own connections are lost, the others stay | `reuse_port_server` |
 | listener and workers | processes, one of which accepts and passes each connection on | the one your listener picks | something of your own between the processes | its own connections are lost, the others stay | `listener_worker` |
 
-Threads are for connections that talk to each other across workers (a chat, a push by id): a message to another thread costs next to nothing. Processes are for workers that have nothing to say to each other, and they fail one at a time. Of the two ways to have processes, `reuse_port` is the simple one, and the listener is the one that lets you decide who gets a connection (the worker with the fewest, the one that knows the user): the kernel only spreads new connections evenly, so a worker that was just restarted starts empty and stays behind the others for as long as their connections last. The next three paragraphs have the details.
+Threads are for connections that talk to each other across workers (a chat, a push by id): a message to another thread costs next to nothing. Processes are for workers that have nothing to say to each other, and they fail one at a time. Of the two ways to have processes, `reuse_port` is the simple one, and the listener is the one that lets you decide who gets a connection (the worker with the fewest, the one that knows the user): the kernel only spreads new connections evenly, so a worker that was just restarted starts empty and stays behind the others for as long as their connections last.
 
-**Several threads.** `nw_hub` takes the same config and callbacks as `nw_svr` (in `cfg.svr` and `type.svr`) plus a thread count. A connection is given to one worker thread and stays there; its callbacks run on that thread, where `ses->svr` is an ordinary `nw_svr` holding the connections of that thread, so everything under "Servers" applies unchanged. Connections on different threads reach each other by id: `nw_hub_send`, `nw_hub_close`, `nw_hub_shutdown` and `nw_hub_broadcast` may be called from any thread and queue the request for the thread that owns the connection (`queue_limit` bounds what may wait for a thread that is stuck); The hub thread has none of the connections; to learn something about them it calls `nw_hub_run`, which runs a function of yours (`on_job`) once on every worker and then two more once back on the hub thread: `on_finish`, to use the results, and `on_cleanup`, to free them. All get the pointer you gave, as it is: typically a block with a place for every worker. As with `nw_job`, `on_cleanup` is always called, and alone if the hub is released before the answers are in. What the library cannot do for you: data of your own that several connections share is now used by several threads, so lock it or keep one copy per thread, set up in `on_thread_start`. Stream and seqpacket binds only.
+With `reuse_port` set in the config (off by default), any number of servers may listen on the same tcp or udp address and port, each one a process with a `nw_svr` (or `nw_hub`, `nw_http`, `nw_ws`) of its own, started and restarted on its own; the kernel spreads the connections over them and wakes only the one that gets a connection. Every one of them has to set it: a server without it can't bind a port that is taken, which is what stops a second copy started by mistake. The processes can be started one by one, or forked by a parent that watches them and replaces one that dies, as `example/reuse_port_server` does. Fork before anything of asnw is used and let every process create its own server: a child does not take the threads of its parent along. For the other way, where one process accepts and hands each connection to a worker over a unix socket (`nw_ses_send_fd`, `on_recv_fd`, `nw_svr_add_accepted_fd`), see `example/listener_worker`. Children that simply inherit one listening socket from their parent work too, but are the worst of the three: the kernel wakes all of them for every connection and gives most connections to a few.
 
-**Threads.** Every thread has an event loop of its own: what a thread creates (servers, clients, timers ...) runs on that thread, inside its `nw_loop_run`. A program with one thread need not think about any of this. Several threads can each run their own loop side by side, as nothing is shared between them, but there is no locking: an object and its connections may only be used by the thread that created them. To pass work to a thread of its own there is `nw_exe` (next paragraph); to pass something to a loop thread that is there already, use a queue of your own and an `ev_async` watcher on the receiver's `nw_default_loop`. A thread other than the main one calls `nw_loop_release` before it exits. For blocking work there is `nw_job`: the work runs on worker threads and its `on_finish` callback runs back on the loop thread that created the pool. `nw_job_add` may be called from any thread, so several loop threads can share one pool: its results arrive on the thread that created it, which answers by id. What has to be set up on a worker thread itself (the per thread init of a database library) goes into `on_thread_start` and `on_thread_stop` of the pool, and `nw_job_pending` tells how many jobs wait for a worker. Name lookups and `nw_req` use pools of their own: the first lookup or request of a loop thread starts two threads for it, which `nw_loop_release` stops.
+### Requests that must stay in order: nw_exe
 
-**A thread that owns the state.** `nw_exe` is for work that has to run on several cpus but can't be given to just any thread, because requests that touch the same thing must be done one after the other: orders of one market, operations on one account. Divide the state by a key, give every part to one `nw_exe`, and send each request to the exe of its key: requests for different parts run at the same time, those for one part in the order they came, and nothing needs a lock. (Sharing the state between the workers of a hub would mean a lock around all of it.) An exe is one thread with a loop of its own and a queue. A worker calls `nw_exe_add(exe, data, size)`, which copies the bytes into the queue of the exe, and `on_task` is called with them on the thread of the exe, for one task after the other, in order. There the work is done and the answer sent by id (`nw_hub_send`); nothing comes back to the worker, unlike with a `nw_job`, and nothing is allocated or freed for a task. A single exe is the simplest case, all of the state on one thread; choose the key so that what is changed together lies in one part, as a request that touches the parts of two exes can be done by neither. The hand-over takes no lock, and no system call while the exe is at work; with `spin_timeout` it looks at its queue for a while before it goes to sleep, which saves the wake-up when tasks come at short intervals, at the price of a busy cpu. The queue is memory of a fixed size (`queue_size`): `nw_exe_add` returns -1 when it is full, and the worker answers that the server is busy or stops reading (`nw_ses_pause_read`); `nw_exe_pending` tells how many tasks wait. At the end the hub and the exe need each other, so neither can be released first: `nw_exe_stop` (it does what it has taken, and says no from then on), then release the hub, then the exe. `example/exe_server` is a small server built this way.
+`nw_exe` is for work that has to run on several cpus but can't be given to just any thread, because requests for the same thing must be done one after the other. A matching engine is what it was made for: the orders of one user have to be handled in the order they came, those of different users need not be. So the users are divided among several exes by their id and every request goes to the exe of its user. One user is then always in the hands of the same thread, which keeps his requests in order without a lock or a queue for each user, and different users are served at the same time.
 
-**Several processes.** With `reuse_port` set in the config (off by default), any number of servers may listen on the same tcp or udp address and port, each one a process with a `nw_svr` (or `nw_hub`, `nw_http`, `nw_ws`) of its own, started and restarted on its own; the kernel spreads the connections over them and wakes only the one that gets a connection. Every one of them has to set it: a server without it can't bind a port that is taken, which is what stops a second copy started by mistake. The processes can be started one by one, or forked by a parent that watches them and replaces one that dies, as `example/reuse_port_server` does. Fork before anything of asnw is used and let every process create its own server: a child does not take the threads of its parent along. For the other way, where one process accepts and hands each connection to a worker over a unix socket (`nw_ses_send_fd`, `on_recv_fd`, `nw_svr_add_accepted_fd`), see `example/listener_worker`. Children that simply inherit one listening socket from their parent work too, but are the worst of the three: the kernel wakes all of them for every connection and gives most connections to a few.
+What the exes share is still shared, and yours to lock: in that engine the order book of a market is where the orders of all users meet, and it has a lock. An exe keeps the order within a key; it does not make shared state private. Where all of the state can be divided along the key, as the counters of `example/exe_server` are, nothing is shared and there is no lock at all; a single exe is the simplest case of that, with the state on one thread and the network on others. Work that blocks is not for an exe but for a `nw_job`, whose workers take any job.
+
+An exe is one thread with a loop of its own and a queue. A worker of a hub calls `nw_exe_add(exe, data, size)`, which copies the bytes into the queue of the exe, and `on_task` is called with them on the thread of the exe, for one task after the other, in order. There the work is done and the answer sent by the id of the connection (`nw_hub_send`); nothing comes back to the worker, unlike with a `nw_job`, and nothing is allocated or freed for a task. The hand-over takes no lock, and no system call while the exe is at work; with `spin_timeout` it looks at its queue for a while before it goes to sleep, which saves the wake-up when tasks come at short intervals, at the price of a busy cpu. That, and not the missing lock, is where the speed comes from: a thread that sleeps between two requests is woken for each of them. The queue is memory of a fixed size (`queue_size`): `nw_exe_add` returns -1 when it is full, and the worker answers that the server is busy or stops reading (`nw_ses_pause_read`); `nw_exe_pending` tells how many tasks wait.
+
+### Together
+
+The usual shape of a busy service uses all of it. A `nw_hub` (or a `nw_http`, a `nw_ws`, or the `rpc_svr` of `wrapper/`, each with a `thread_count`) reads, parses and writes on its worker threads. Requests that must stay in order go from there to `nw_exe`s, chosen by key, and are answered from the thread of the exe by the id of the connection. What blocks goes to a `nw_job`. And the process as a whole is one of several behind `reuse_port` if a failure must not take every client down.
+
+At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. `example/exe_server` is a small server built this way, and `wrapper/README.md` shows the same with RPC.
 
 ## Examples
 

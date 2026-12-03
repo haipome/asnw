@@ -27,7 +27,7 @@
  * that many threads have for it, e.g. behind a nw_hub:
  *
  *   hub worker, on_recv_pkg   req.id = ses->id; ...
- *                             if (nw_exe_add(exes[key % count], &req, sizeof(req)) < 0)
+ *                             if (nw_exe_add(exes[req.user_id % count], &req, sizeof(req)) < 0)
  *                                 answer that the server is busy
  *   exe thread, on_task       handle it with the state of this thread,
  *                             nw_hub_send(hub, req->id, ...)
@@ -36,19 +36,24 @@
  * to add to yourself: an exe knows nothing of the others.
  *
  * when to use it: the work is to be done on several cpus, but not any
- * request by any thread, because requests that touch the same thing have
- * to be done one after the other. then divide the things by a key (the
- * market of an order, the account, the name of a counter), give every
- * part to one exe, and send each request to the exe of its key. requests
- * for different parts run at the same time, those for one part in the
- * order they came, and no part needs a lock. one exe alone is the same
- * with a single part: all of the state on one thread, and the network on
- * others.
+ * request by any thread, because requests for the same thing have to be
+ * done one after the other. then choose a key that says what the same
+ * thing is (the user of an order, the name of a counter), divide the keys
+ * among several exes, and send each request to the exe of its key.
+ * requests of one key are done by one thread, in the order they came,
+ * without a lock or a queue for each key; those of different keys are
+ * done at the same time.
+ *
+ * what belongs to one key is in the hands of one thread and needs no
+ * lock. what the keys share is still shared, and yours to lock: in a
+ * matching engine that divides its users among exes, the order book of a
+ * market is where the orders of all users meet, and it has a lock. an exe
+ * keeps the order within a key, it does not make shared state private.
+ * one exe alone is the case where nothing is shared: all of the state on
+ * one thread, and the network on others.
  *
  * when not: work that blocks (a database query) is for a nw_job, whose
- * workers take any job; and a request that touches the parts of two exes
- * can't be done by either, so choose the key so that what is changed
- * together lies in one part.
+ * workers take any job.
  *
  * the thread of an exe is a loop thread like any other (see nw_loop.h):
  * in its callbacks everything of the library may be used, timers, clients

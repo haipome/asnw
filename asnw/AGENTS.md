@@ -25,7 +25,7 @@ it; do not guess a signature.
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
-| `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the state by a key, one exe for each part (order books by market, behind a hub) |
+| `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the keys among several exes (the orders of one user in a matching engine, behind a hub) |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
 | `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
@@ -183,15 +183,16 @@ the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
 given to it on the worker of the connection, in place of being sent as it
 is.
 
-`nw_exe` is for work that needs several cpus but where requests that
-touch the same thing have to be done in order (the orders of one market,
-the operations on one account). Such state is not shared between the
-workers: it is divided by a key, every part belongs to one `nw_exe`, a
-thread with a loop of its own, and a request goes to the exe of its key.
-Different parts run at the same time, one part in order, without a lock.
-One exe is the case of a single part. A request that touches the parts of
-two exes can be done by neither: choose the key so that what changes
-together is in one part. Work that blocks is for `nw_job`, not for an exe.
+`nw_exe` is for work that needs several cpus but where requests for the
+same thing have to be done in order (the orders of one user in a matching
+engine). A key says what the same thing is; the keys are divided among
+several `nw_exe`, each a thread with a loop of its own, and a request goes
+to the exe of its key. One key is then always done by the same thread, in
+order, without a lock or a queue for each key, and different keys at the
+same time. What belongs to one key needs no lock; what the keys share (the
+order book of a market, where the orders of all users meet) is still
+shared and the program's to lock. One exe alone is the case where nothing
+is shared. Work that blocks is for `nw_job`, not for an exe.
 
 A worker hands the request over with `nw_exe_add(exe, data, size)`, which
 copies the bytes into the queue of the exe; `on_task` runs on the thread
