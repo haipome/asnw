@@ -417,7 +417,7 @@ Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
 
 Also in the repository:
 
-- `rpc/` is `ut_rpc`, an example of a higher level wrapper built on `nw_svr` and `nw_clt`. See [rpc/README.md](rpc/README.md).
+- `rpc/` is `ut_rpc`, a small binary RPC protocol built on `nw_svr` and `nw_clt`: packets with a checksum, heartbeats, a client that fails over between servers, a server on one thread or several. Use it inside a trusted network, or take it as the starting point of a protocol of your own. See [rpc/README.md](rpc/README.md).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing

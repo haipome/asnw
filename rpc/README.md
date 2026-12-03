@@ -181,6 +181,8 @@ int main(void)
 }
 ```
 
+**The cfg.** `max_pkg_size` is required, as for the server: the biggest packet the client takes from its server. `buf_limit`, `read_mem`, `write_mem` and `reconnect_timeout` are passed on to the `nw_clt`; `heartbeat_timeout` is how long the client waits for the answer to a heartbeat before it goes on to the next server, see Heartbeats. `name` is required and copied.
+
 **Your pointer and your log.** The last argument of `rpc_clt_create` is a pointer of yours: in a callback `ses->privdata` is the `rpc_clt`, and its `privdata` that pointer. `on_error_msg` in the type is optional and tells what went wrong, a server that can't be reached among it; `clt->name` is there to tell your clients apart in the log.
 
 **Sending.** Set the `rpc_pkg` to 0, fill in `command`, `pkg_type`, `sequence` and whatever else you use, point `ext` and `body` at your data, and call `rpc_clt_send` (or `rpc_send` with a session). The data is copied, and the magic and the checksum are filled in. Sending returns -1 while there is no connection, so check `rpc_clt_connected` first, or send from `on_connect`.
@@ -259,7 +261,7 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 - **Command 0 is reserved** for the heartbeat. Use other numbers for your own packets.
 - **Received packets live in the read buffer.** `pkg`, `pkg->ext` and `pkg->body` are valid during `on_recv_pkg` only; copy what you keep. The header is already in host byte order.
-- **One thread, unless you ask for more.** Like the rest of asnw, a server or a client belongs to the thread whose loop runs it, and `rpc_send` must be called on the thread of the connection. To do slow work for a request, hand it to `nw_job` and reply from its finish callback, finding the connection again by id. A server with a thread count is the exception, see "Several threads".
+- **One thread, unless you ask for more.** Like the rest of asnw, a server or a client belongs to the thread whose loop runs it, and `rpc_send` must be called on the thread of the connection. To do slow work for a request, hand it to `nw_job` and reply from its finish callback with `rpc_svr_send`, by the id of the connection. A server with a thread count is the exception, see "Several threads".
 - **Errors are yours to log.** `ut_rpc` writes no log. A packet that fails to decode closes the connection and `on_error_msg` of the server or the client says why; without that callback nothing tells. A `max_pkg_size` that is too small for what the peer sends shows up there as `decode msg error: -2`.
 - **The sender is not held back.** `rpc_send` sends a packet of any size; whether it is too big is for the receiver to say, with its `max_pkg_size`, and its answer is to close the connection.
 - **Linux only**, like the library (`<endian.h>`).
@@ -267,4 +269,4 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that stops answering, a server by name) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.
