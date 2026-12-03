@@ -102,7 +102,7 @@ static int resolver_init(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    resolver = nw_job_create(&type, NW_DNS_THREADS);
+    resolver = nw_job_create(NW_DNS_THREADS, &type, NULL);
     if (resolver == NULL)
         return -1;
     /* the threads go when the loop of this thread goes */

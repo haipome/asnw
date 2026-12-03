@@ -139,6 +139,27 @@ int main(void)
     CHECK_EQ(nw_dict_count(svr->ses_dict), svr->ses_count);
 
     CHECK(svr->ses_count > 50);
+
+    /* by id, the counterparts of nw_hub_close and nw_hub_shutdown */
+    CHECK_EQ(nw_svr_close_id(svr, b_id + N + 1000), -1);
+    CHECK_EQ(nw_svr_shutdown_id(svr, b_id + N + 1000), -1);
+    nw_svr_iter_init(&iter, svr);
+    nw_ses *first = nw_svr_next(&iter);
+    nw_ses *second = nw_svr_next(&iter);
+    CHECK(first != NULL && second != NULL);
+    uint64_t close_id = first->id;
+    uint64_t shut_id = second->id;
+    uint32_t before = svr->ses_count;
+    CHECK_EQ(nw_svr_close_id(svr, close_id), 0);
+    CHECK(nw_svr_get(svr, close_id) == NULL);
+    CHECK_EQ(svr->ses_count, before - 1);
+    CHECK_EQ(nw_svr_close_id(svr, close_id), -1);
+    /* shut down: the client reads the end */
+    CHECK_EQ(nw_svr_shutdown_id(svr, shut_id), 0);
+    ut_run_for(0.05);
+    char c;
+    CHECK_EQ(recv(fds[shut_id - b_id - 1], &c, 1, MSG_DONTWAIT), 0);
+
     nw_svr_release(svr);            /* with the rest still connected */
     for (int i = 1; i < N; i += 2)
         close(fds[i]);

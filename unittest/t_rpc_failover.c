@@ -297,7 +297,7 @@ static void test_chatty_server(void)
 int main(void)
 {
     /* the checksum is the standard CRC-32 (check value of "123456789") */
-    CHECK_EQ(generate_crc32("123456789", 9), 0xCBF43926u);
+    CHECK_EQ(ut_crc32("123456789", 9), 0xCBF43926u);
 
     char dead[64], alive[64];
     rpc_svr *svr = server(alive, sizeof(alive));

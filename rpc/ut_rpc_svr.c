@@ -163,9 +163,11 @@ void rpc_svr_release(rpc_svr *svr)
     free(svr);
 }
 
-void rpc_svr_close(rpc_svr *svr, nw_ses *ses)
+int rpc_svr_close(rpc_svr *svr, uint64_t id)
 {
-    nw_svr_close(ses->svr, ses);
+    if (svr->hub)
+        return nw_hub_close(svr->hub, id);
+    return nw_svr_close_id(svr->raw_svr, id);
 }
 
 int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg)
@@ -205,11 +207,11 @@ int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
     if (pkg->body_size)
         memcpy(data + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
 
-    int ret;
+    int ret = 0;
     if (svr->hub) {
         ret = nw_hub_broadcast(svr->hub, data, size);
     } else {
-        ret = nw_svr_broadcast(svr->raw_svr, data, size);
+        nw_svr_broadcast(svr->raw_svr, data, size);
     }
     if (data != small)
         free(data);

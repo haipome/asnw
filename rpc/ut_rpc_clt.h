@@ -19,8 +19,8 @@
  * answer them within heartbeat_timeout is left for the next one: other
  * packets from it don't count.
  *
- * in the callbacks ses->privdata is the rpc_clt, and what you gave to
- * rpc_clt_create is its privdata: ((rpc_clt *)ses->privdata)->privdata.
+ * in the callbacks rpc_clt_of(ses) is the rpc_clt, and what you gave to
+ * rpc_clt_create is its privdata: rpc_clt_of(ses)->privdata.
  */
 
 typedef struct rpc_clt_cfg {
@@ -124,5 +124,7 @@ int rpc_clt_send(rpc_clt *clt, rpc_pkg *pkg);
 void rpc_clt_release(rpc_clt *clt);
 /* is the connection established? */
 bool rpc_clt_connected(rpc_clt *clt);
+/* the rpc_clt of a connection, in any of its callbacks */
+rpc_clt *rpc_clt_of(nw_ses *ses);
 
 # endif

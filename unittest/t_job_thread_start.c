@@ -31,7 +31,7 @@ static int inited, fail_at = -1, init_fail_at = -1;
 /* written on the workers */
 static int wrong, started, stopped, entered, finished, hold, plain;
 
-static void *on_init(void)
+static void *on_init(nw_job *job)
 {
     CHECK(pthread_equal(pthread_self(), main_thread));
     if (inited == init_fail_at)
@@ -127,7 +127,7 @@ int main(void)
     type.on_release = on_release;
 
     /* every worker has started when nw_job_create returns */
-    nw_job *job = nw_job_create(&type, WORKERS);
+    nw_job *job = nw_job_create(WORKERS, &type, NULL);
     CHECK(job != NULL);
     CHECK_EQ(GET(started), WORKERS);
     CHECK_EQ(nw_job_pending(job), 0);
@@ -148,7 +148,7 @@ int main(void)
 
     /* one worker, kept busy: what waits behind its job is counted */
     reset();
-    job = nw_job_create(&type, 1);
+    job = nw_job_create(1, &type, NULL);
     CHECK(job != NULL);
     SET(hold, 1);
     for (int i = 0; i < 5; ++i) {
@@ -170,7 +170,7 @@ int main(void)
     /* the second worker can't start: no pool, and nothing left behind */
     reset();
     fail_at = 1;
-    CHECK(nw_job_create(&type, WORKERS) == NULL);
+    CHECK(nw_job_create(WORKERS, &type, NULL) == NULL);
     CHECK_EQ(inited, WORKERS);
     CHECK_EQ(GET(started), WORKERS);
     CHECK_EQ(GET(stopped), WORKERS - 1);
@@ -182,7 +182,7 @@ int main(void)
      * then are waited for, stopped and released */
     reset();
     init_fail_at = 2;
-    CHECK(nw_job_create(&type, WORKERS) == NULL);
+    CHECK(nw_job_create(WORKERS, &type, NULL) == NULL);
     CHECK_EQ(inited, 2);
     CHECK_EQ(GET(started), 2);
     CHECK_EQ(GET(stopped), 2);
@@ -197,7 +197,7 @@ int main(void)
     plain_type.on_thread_start = on_plain_start;
     plain_type.on_job = on_plain_job;
     plain_type.on_thread_stop = on_plain_stop;
-    job = nw_job_create(&plain_type, 2);
+    job = nw_job_create(2, &plain_type, NULL);
     CHECK(job != NULL);
     CHECK_EQ(GET(plain), 2);
     nw_job_release(job);

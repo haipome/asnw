@@ -9,13 +9,13 @@
 # include <stddef.h>
 # include <stdint.h>
 
-/* checksum of length bytes: the standard CRC-32 (IEEE 802.3, the one of
+/* checksum of size bytes: the standard CRC-32 (IEEE 802.3, the one of
  * zlib and zip), so a peer written in another language can use its
  * ordinary crc32 function. not CRC-32C (Castagnoli) */
-uint32_t generate_crc32(const char *buffer, size_t length);
+uint32_t ut_crc32(const void *data, size_t size);
 
 /* the same for bytes that come in pieces: crc is the checksum of the pieces
- * before, 0 for the first one. generate_crc32(p, n) is update_crc32(0, p, n) */
-uint32_t update_crc32(uint32_t crc, const char *buffer, size_t length);
+ * before, 0 for the first one. ut_crc32(p, n) is ut_crc32_update(0, p, n) */
+uint32_t ut_crc32_update(uint32_t crc, const void *data, size_t size);
 
 # endif

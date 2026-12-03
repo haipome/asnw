@@ -91,7 +91,7 @@ int main(void)
     /* a file descriptor passed over a seqpacket connection */
     int pair[2];
     CHECK_EQ(pipe(pair), 0);
-    CHECK(nw_ses_send_fd(&clts[2]->ses, pair[0]) > 0);
+    CHECK_EQ(nw_ses_send_fd(&clts[2]->ses, pair[0]), 0);
     ut_run_for(0.05);
     check_fd(received_fd, false);
 

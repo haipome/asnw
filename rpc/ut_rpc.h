@@ -150,9 +150,6 @@ int rpc_pack_head(rpc_pkg *pkg, void *head);
  */
 void rpc_set_checksum(bool on);
 
-/* monotonic clock for measuring intervals (heartbeat): not affected by the
- * system time being changed */
-double rpc_monotonic_time(void);
 
 /*
  * heartbeat, on stream and seqpacket connections: the client sends a

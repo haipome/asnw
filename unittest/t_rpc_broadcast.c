@@ -176,13 +176,7 @@ static void run(uint32_t threads)
         pkg.sequence = n;
         pkg.body = news;
         pkg.body_size = NEWS_SIZE;
-        int ret = rpc_svr_broadcast(svr, &pkg);
-        if (threads) {
-            CHECK_EQ(ret, 0);
-        } else {
-            /* the clients, and the deaf one until it is closed */
-            CHECK(ret >= CLIENTS && ret <= CLIENTS + 1);
-        }
+        CHECK_EQ(rpc_svr_broadcast(svr, &pkg), 0);
         /* let the clients read */
         ut_run_for(0.1);
     }

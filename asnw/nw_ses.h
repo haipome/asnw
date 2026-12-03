@@ -130,8 +130,8 @@ int nw_ses_send(nw_ses *ses, const void *data, size_t size);
 
 /* pass an open file descriptor to the peer process, only on a seqpacket
  * connection. the peer gets it in on_recv_fd; the caller keeps its own fd
- * and still has to close it. not queued: return > 0 on success, -1 on
- * error (including EAGAIN when the socket buffer is full) */
+ * and still has to close it. not queued: return 0, or -1 on error
+ * (including EAGAIN when the socket buffer is full) */
 int nw_ses_send_fd(nw_ses *ses, int fd);
 
 /*

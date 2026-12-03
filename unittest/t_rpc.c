@@ -70,7 +70,7 @@ static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         return;
     }
     clt_recv++;
-    CHECK(ses->privdata == clt);
+    CHECK(rpc_clt_of(ses) == clt);
     CHECK(clt->privdata == &marker);
     CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
@@ -332,6 +332,13 @@ int main(void)
     close(chatty);
     CHECK_EQ(connected, 2);
     CHECK(rpc_clt_connected(clt));
+    CHECK_EQ(svr->raw_svr->ses_count, 1);
+
+    /* closed by id; then it is gone. the client connects again */
+    CHECK_EQ(rpc_svr_close(svr, svr_ses_id), 0);
+    CHECK_EQ(rpc_svr_close(svr, svr_ses_id), -1);
+    ut_run_for(0.3);
+    CHECK_EQ(connected, 3);
     CHECK_EQ(svr->raw_svr->ses_count, 1);
 
     rpc_clt_release(clt);

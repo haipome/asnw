@@ -31,7 +31,7 @@ static void clt_on_connect(nw_ses *ses, bool result)
     CHECK(fd >= 0);
     CHECK_EQ(write(fd, "hello fd", 8), 8);
     CHECK_EQ(lseek(fd, 0, SEEK_SET), 0);
-    CHECK(nw_ses_send_fd(ses, fd) > 0);
+    CHECK_EQ(nw_ses_send_fd(ses, fd), 0);
     close(fd);
 }
 

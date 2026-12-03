@@ -355,6 +355,12 @@ nw_ses *nw_svr_get(nw_svr *svr, uint64_t id);
  * if the connection is gone or nw_ses_send failed (see there) */
 int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size);
 
+/* nw_svr_close and nw_svr_shutdown for a connection known by its id: the
+ * counterparts of nw_hub_close and nw_hub_shutdown on one thread. return
+ * 0, or -1 if the connection is gone */
+int nw_svr_close_id(nw_svr *svr, uint64_t id);
+int nw_svr_shutdown_id(nw_svr *svr, uint64_t id);
+
 /* send to every connection of the server, on its thread. a connection
  * that can't take it is closed on the spot, on_error_msg and on_close
  * being called before this returns, and the others still get it. so data

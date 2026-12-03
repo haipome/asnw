@@ -825,7 +825,9 @@ int nw_ses_send_fd(nw_ses *ses, int fd)
     cmsg->cmsg_len = CMSG_LEN(sizeof(int));
     *((int *)CMSG_DATA(cmsg)) = fd;
 
-    return sendmsg(ses->sockfd, &msg, MSG_EOR | MSG_NOSIGNAL);
+    if (sendmsg(ses->sockfd, &msg, MSG_EOR | MSG_NOSIGNAL) < 0)
+        return -1;
+    return 0;
 }
 
 int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t buf_limit, int ses_type)

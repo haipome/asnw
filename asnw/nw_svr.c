@@ -503,6 +503,24 @@ int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size)
     return nw_ses_send(ses, data, size);
 }
 
+int nw_svr_close_id(nw_svr *svr, uint64_t id)
+{
+    nw_ses *ses = nw_svr_get(svr, id);
+    if (ses == NULL)
+        return -1;
+    nw_svr_close(svr, ses);
+    return 0;
+}
+
+int nw_svr_shutdown_id(nw_svr *svr, uint64_t id)
+{
+    nw_ses *ses = nw_svr_get(svr, id);
+    if (ses == NULL)
+        return -1;
+    nw_svr_shutdown(svr, ses);
+    return 0;
+}
+
 int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size)
 {
     int count = 0;

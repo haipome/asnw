@@ -7,7 +7,6 @@
 # include <stdbool.h>
 # include <limits.h>
 # include <string.h>
-# include <time.h>
 # include <endian.h>
 # include <pthread.h>
 
@@ -49,7 +48,7 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     uint32_t crc32 = le32toh(pkg->crc32);
     if (crc32 != 0) {
         pkg->crc32 = 0;
-        if (crc32 != generate_crc32(data, pkg_size))
+        if (crc32 != ut_crc32(data, pkg_size))
             return -3;
         pkg->crc32 = crc32;
     }
@@ -88,11 +87,11 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
      * body are read where they are */
     out->crc32 = 0;
     if (checksum) {
-        uint32_t crc = update_crc32(0, head, RPC_PKG_HEAD_SIZE);
+        uint32_t crc = ut_crc32_update(0, head, RPC_PKG_HEAD_SIZE);
         if (pkg->ext_size)
-            crc = update_crc32(crc, pkg->ext, pkg->ext_size);
+            crc = ut_crc32_update(crc, pkg->ext, pkg->ext_size);
         if (pkg->body_size)
-            crc = update_crc32(crc, pkg->body, pkg->body_size);
+            crc = ut_crc32_update(crc, pkg->body, pkg->body_size);
         out->crc32 = htole32(crc);
     }
     return 0;
@@ -168,11 +167,4 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg)
     if (data == NULL)
         return -1;
     return nw_ses_send(ses, data, size);
-}
-
-double rpc_monotonic_time(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
 }

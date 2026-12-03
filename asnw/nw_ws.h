@@ -285,12 +285,11 @@ int nw_ws_send_binary(nw_ses *ses, const void *data, size_t size);
 int nw_ws_send_text_id(nw_ws_svr *svr, uint64_t id, const char *message);
 int nw_ws_send_binary_id(nw_ws_svr *svr, uint64_t id, const void *data, size_t size);
 
-/* send a message to every connection that finished the handshake. a
- * connection that can't take it is closed, the others still get it.
- * return the number of connections it was sent to.
- * with threads it goes to the connections of all threads, the frame being
- * built once; the return value is then 0, or -1 if some thread could not
- * be reached (the others still get it) */
+/* send a message to every connection that finished the handshake, the
+ * frame being built once. a connection that can't take it is closed, the
+ * others still get it. with threads it goes to the connections of all
+ * threads, and may be called from any thread. return 0, or -1 if memory
+ * ran out or some thread could not be reached (the others still get it) */
 int nw_ws_broadcast_text(nw_ws_svr *svr, const char *message);
 int nw_ws_broadcast_binary(nw_ws_svr *svr, const void *data, size_t size);
 

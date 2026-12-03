@@ -457,14 +457,14 @@ int main(void)
     ws_send_text(members[0], "broadcast:news");
     for (int i = 0; i < 5; ++i)
         expect_text(members[i], "news");
-    CHECK_EQ(last_broadcast, 5);
+    CHECK_EQ(last_broadcast, 0);
     ws_send_text(members[1], "bigcast");
     for (int i = 0; i < 5; ++i) {
         CHECK(ws_read(members[i], &f, 5.0));
         CHECK_EQ(f.size, BIG_SIZE);
         CHECK(memcmp(f.data, big, BIG_SIZE) == 0);
     }
-    CHECK_EQ(last_broadcast, 5);
+    CHECK_EQ(last_broadcast, 0);
     client_pump(stranger, 0.05);
     CHECK_EQ(stranger->len, 0);
     client_free(stranger);

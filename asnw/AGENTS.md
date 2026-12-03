@@ -110,8 +110,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 3. **Keep `ses->id`, not the `nw_ses` pointer.** A `nw_ses` is valid until
    its connection closes, then the memory is reused for another client.
    Across anything asynchronous keep the id (unique, never 0, never
-   reused) and use `nw_svr_send(svr, id, ...)`, `nw_svr_get`,
-   `nw_http_reply_id`, `nw_ws_send_text_id`.
+   reused) and use `nw_svr_send(svr, id, ...)`, `nw_svr_close_id`,
+   `nw_svr_get`, `nw_http_reply_id`, `nw_ws_send_text_id`.
 
 4. **What a callback is given is only valid inside the callback.** The
    `data` of `on_recv_pkg`, a `nw_http_request` and everything it points to

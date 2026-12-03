@@ -127,7 +127,9 @@ To push to a client, keep its `ses->id` and send when there is something to say.
 rpc_svr_send(svr, id, &push);
 ```
 
-To push to all of them, `rpc_svr_broadcast(svr, &push)`: the packet is put together once and the same bytes go to every connection. A client that can't take it is closed and the others still get it; its `on_close` may broadcast in turn, to tell the others that it left. Without threads it returns the number of connections it was sent to.
+To close one, `rpc_svr_close(svr, id)`, from a callback of the connection as well.
+
+To push to all of them, `rpc_svr_broadcast(svr, &push)`: the packet is put together once and the same bytes go to every connection. A client that can't take it is closed and the others still get it; its `on_close` may broadcast in turn, to tell the others that it left.
 
 `svr->raw_svr` is the `nw_svr` underneath, for everything `rpc_svr` does not wrap: walking the connections, flow control.
 

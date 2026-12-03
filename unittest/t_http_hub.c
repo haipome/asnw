@@ -150,7 +150,7 @@ static int on_thread_start(nw_http_svr *svr, uint32_t index)
     jt.on_job = on_job;
     jt.on_finish = on_job_finish;
     jt.on_cleanup = on_job_cleanup;
-    job = nw_job_create(&jt, 2);
+    job = nw_job_create(2, &jt, NULL);
     return job ? 0 : -1;
 }
 
@@ -235,7 +235,7 @@ int main(void)
     shared_type.on_job = on_job;
     shared_type.on_finish = on_shared_finish;
     shared_type.on_cleanup = on_job_cleanup;
-    shared_job = nw_job_create(&shared_type, 3);
+    shared_job = nw_job_create(3, &shared_type, NULL);
     CHECK(shared_job != NULL);
 
     front = create(THREADS);

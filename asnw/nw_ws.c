@@ -357,19 +357,17 @@ int nw_ws_send_binary_id(nw_ws_svr *svr, uint64_t id, const void *data, size_t s
 }
 
 /* send a finished frame to every connection of one nw_svr that can take it */
-static int broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_size)
+static void broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_size)
 {
-    int count = 0;
     nw_svr_iterator iter;
     nw_ses *ses;
     nw_svr_iter_init(&iter, raw_svr);
     /* a send that fails closes that connection, which the iterator allows,
      * and the others still get their copy */
     while ((ses = nw_svr_next(&iter)) != NULL) {
-        if (can_send(ses) && nw_ses_send(ses, frame, frame_size) == 0)
-            count++;
+        if (can_send(ses))
+            nw_ses_send(ses, frame, frame_size);
     }
-    return count;
 }
 
 static int broadcast(nw_ws_svr *svr, uint8_t opcode, const void *data, size_t size)
@@ -380,13 +378,13 @@ static int broadcast(nw_ws_svr *svr, uint8_t opcode, const void *data, size_t si
     size_t frame_size;
     uint8_t *frame = make_frame(small, opcode, data, size, &frame_size);
     if (frame == NULL)
-        return svr->hub ? -1 : 0;
+        return -1;
 
-    int ret;
+    int ret = 0;
     if (svr->hub) {
         ret = nw_hub_broadcast(svr->hub, frame, frame_size);
     } else {
-        ret = broadcast_frame(svr->raw_svr, frame, frame_size);
+        broadcast_frame(svr->raw_svr, frame, frame_size);
     }
     if (frame != small)
         free(frame);

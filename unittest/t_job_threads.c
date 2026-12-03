@@ -67,7 +67,7 @@ int main(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    job = nw_job_create(&type, 3);
+    job = nw_job_create(3, &type, NULL);
     CHECK(job != NULL);
 
     pthread_t threads[ADDERS];

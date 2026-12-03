@@ -38,7 +38,7 @@ int main(void)
     type.on_cleanup = on_cleanup;
 
     /* release after everything was delivered */
-    nw_job *job = nw_job_create(&type, 2);
+    nw_job *job = nw_job_create(2, &type, NULL);
     CHECK(job != NULL);
     for (int i = 0; i < 10; ++i)
         CHECK_EQ(nw_job_add(job, i, malloc(8)), 0);
@@ -50,7 +50,7 @@ int main(void)
 
     /* release with most of the work still queued or in flight */
     finish_count = cleanup_count = 0;
-    job = nw_job_create(&type, 2);
+    job = nw_job_create(2, &type, NULL);
     CHECK(job != NULL);
     for (int i = 0; i < JOBS; ++i)
         CHECK_EQ(nw_job_add(job, i, malloc(8)), 0);

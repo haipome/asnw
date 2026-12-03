@@ -553,17 +553,17 @@ static inline uint32_t load_le32(const unsigned char *p)
     return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
-uint32_t generate_crc32(const char *buffer, size_t length)
+uint32_t ut_crc32(const void *data, size_t size)
 {
-    return update_crc32(0, buffer, length);
+    return ut_crc32_update(0, data, size);
 }
 
-uint32_t update_crc32(uint32_t crc, const char *buffer, size_t length)
+uint32_t ut_crc32_update(uint32_t crc, const void *data, size_t size)
 {
-    const unsigned char *p = (const unsigned char *)buffer;
+    const unsigned char *p = data;
     crc = ~crc;
 
-    while (length >= 8) {
+    while (size >= 8) {
         uint32_t one = load_le32(p) ^ crc;
         uint32_t two = load_le32(p + 4);
         crc = crc_table[7][one & 0xFF] ^ crc_table[6][(one >> 8) & 0xFF] ^
@@ -571,9 +571,9 @@ uint32_t update_crc32(uint32_t crc, const char *buffer, size_t length)
               crc_table[3][two & 0xFF] ^ crc_table[2][(two >> 8) & 0xFF] ^
               crc_table[1][(two >> 16) & 0xFF] ^ crc_table[0][two >> 24];
         p += 8;
-        length -= 8;
+        size -= 8;
     }
-    while (length--) {
+    while (size--) {
         crc = (crc >> 8) ^ crc_table[0][(crc ^ *p++) & 0xFF];
     }
 

@@ -139,8 +139,12 @@ int rpc_svr_start(rpc_svr *svr);
 int rpc_svr_stop(rpc_svr *svr);
 /* close every connection and free the server */
 void rpc_svr_release(rpc_svr *svr);
-/* close one connection, see nw_svr_close. on the thread of the connection */
-void rpc_svr_close(rpc_svr *svr, nw_ses *ses);
+/* close a connection by id. without threads it is for the thread of the
+ * server; with threads it may be called from any thread, and for a
+ * connection of another thread it is queued. in a callback of the
+ * connection it is closed at once. return 0, or -1 if the connection is
+ * gone (without threads) or the close could not be queued (with) */
+int rpc_svr_close(rpc_svr *svr, uint64_t id);
 /* send a packet to a connection by its id (ses->id), see rpc_send for pkg.
  * with threads it may be called from any thread: the packet is put
  * together here and handed to the thread of the connection, and 0 means
@@ -159,12 +163,11 @@ int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size);
  * it is put together once, and the same bytes go to every connection. a
  * connection that can't take it is closed (on_error_msg and on_close are
  * called, and may send or broadcast in turn), the others still get it.
- * datagram binds have no connections and get nothing.
- * without threads it is for the thread of the server: return the number
- * of connections it was sent to, or -1 if memory ran out.
- * with threads it may be called from any thread and goes to the
- * connections of all of them: return 0, or -1 if memory ran out or some
- * thread could not be reached (queue_limit), the others still get it */
+ * datagram binds have no connections and get nothing. without threads it
+ * is for the thread of the server; with threads it may be called from any
+ * thread and goes to the connections of all of them. return 0, or -1 if
+ * memory ran out or some thread could not be reached (queue_limit): the
+ * others still get it */
 int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg);
 
 # endif

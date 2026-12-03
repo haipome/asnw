@@ -508,7 +508,7 @@ static int pool_init(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    pool = nw_job_create(&type, NW_REQ_THREADS);
+    pool = nw_job_create(NW_REQ_THREADS, &type, NULL);
     if (pool == NULL)
         return -1;
     /* the threads go when the loop of this thread goes */
