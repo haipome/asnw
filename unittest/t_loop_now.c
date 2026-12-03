@@ -2,7 +2,9 @@
  * nw_loop_now: a monotonic clock, read once per turn of the loop. inside
  * a callback it gives the same value however long the callback takes; the
  * next turn gives a later one, close to what ev_now tells while the time
- * of day is not set. on a thread without a loop every call reads the clock.
+ * of day is not set. outside nw_loop_run, and on a thread without a loop,
+ * every call reads the clock. Regression: a loop that was created but did
+ * not run yet kept the first value for good.
  */
 # include <pthread.h>
 # include "common.h"
@@ -49,12 +51,22 @@ int main(void)
     CHECK_EQ(pthread_create(&thread, NULL, no_loop, NULL), 0);
     CHECK_EQ(pthread_join(thread, NULL), 0);
 
+    /* a loop that is there but does not run yet: read each time */
     nw_timer timer;
     nw_timer_set(&timer, 0.1, true, on_tick, NULL);
+    double a = nw_loop_now();
+    usleep(20000);
+    CHECK(nw_loop_now() - a > 0.015);
+
     nw_timer_start(&timer);
     nw_loop_run();
     CHECK_EQ(ticks, 5);
     nw_timer_stop(&timer);
+
+    /* between two runs: read each time again */
+    a = nw_loop_now();
+    usleep(20000);
+    CHECK(nw_loop_now() - a > 0.015);
 
     /* only the timers keep the loop running, not what nw_loop_now needs:
      * with nothing left it returns at once */

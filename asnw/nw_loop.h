@@ -57,11 +57,13 @@ int nw_loop_at_release(void (*fn)(void));
 /* the time of the calling thread's loop, in seconds of a monotonic clock:
  * what to measure intervals and timeouts with. unlike ev_now it does not
  * move when the time of day is set (by ntp, by hand), and it means nothing
- * as a date; for that there is ev_now. like ev_now it is the time of this
- * turn of the loop: the clock is read when it is first asked for after the
- * loop has waited, and that value is given for the rest of the turn, so
- * that a busy loop reads it once per turn at most and an idle one not at
- * all. on a thread without a loop the clock is read at every call */
+ * as a date; for that there is ev_now. inside nw_loop_run it is, like
+ * ev_now, the time of this turn of the loop: the clock is read when it is
+ * first asked for after the loop has waited, and that value is given for
+ * the rest of the turn, so that a busy loop reads it once per turn at most
+ * and an idle one not at all. outside nw_loop_run (before the loop runs,
+ * between two runs) and on a thread without a loop, the clock is read at
+ * every call */
 double nw_loop_now(void);
 
 /* make nw_loop_run return after waittime seconds, e.g. to let pending data

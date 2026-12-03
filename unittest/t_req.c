@@ -398,6 +398,17 @@ int main(void)
     /* and nobody listens on that one */
     close(listen_on_loopback(&dead_port));
 
+    /* start-up work before the loop runs: a request made after it has
+     * its whole timeout. Regression: the time read before the work was
+     * kept, the deadline was in the past and the request timed out at
+     * once, without being sent */
+    double before = nw_loop_now();
+    usleep(1200000);
+    fetch(&r, 1.0, "http://127.0.0.1:%d/after-start", http_port);
+    CHECK_EQ(r.error, 0);
+    CHECK_EQ(r.status, 200);
+    CHECK(nw_loop_now() - before > 1.1);
+
     big = malloc(BIG_SIZE);
     for (int i = 0; i < BIG_SIZE; ++i)
         big[i] = (char)(i * 31 + i / 251);

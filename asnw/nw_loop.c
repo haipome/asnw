@@ -52,8 +52,9 @@ double nw_loop_now(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     now_value = ts.tv_sec + ts.tv_nsec / 1e9;
-    /* kept only where a loop will mark it stale again */
-    now_fresh = initialized;
+    /* kept only while the loop runs, which marks it stale before it
+     * waits: before nw_loop_run and between two of them nothing would */
+    now_fresh = running;
     return now_value;
 }
 
@@ -123,9 +124,11 @@ void nw_loop_run(void)
 
     running = 1;
     breaking = 0;
+    now_fresh = false;
     ev_run(nw_default_loop, 0);
     running = 0;
     breaking = 0;
+    now_fresh = false;
 }
 
 void nw_loop_break(void)
