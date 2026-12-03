@@ -87,6 +87,7 @@ int main(int argc, char *argv[])
     }
     double begin = nw_loop_now();
     double begin_day = ev_time();
+    double begin_time = nw_loop_time();
 
     /* a server whose connections time out after 3 silent seconds */
     nw_svr_bind bind;
@@ -153,8 +154,10 @@ int main(int argc, char *argv[])
     double lived = nw_loop_now() - begin;
     fprintf(stderr, "after %.1fs: the time of day moved %.0fs, 2 connections %s\n",
             lived, day, open_peer(idle) && open_peer(timed) ? "open" : "closed");
-    /* the clock did jump, or this test would show nothing */
+    /* the clock did jump, or this test would show nothing; nw_loop_time,
+     * the time of day, went with it */
     CHECK(day < -3000);
+    CHECK(nw_loop_time() - begin_time < -3000);
     CHECK(open_peer(idle));
     CHECK(open_peer(timed));
     CHECK_EQ(svr->ses_count, 2);

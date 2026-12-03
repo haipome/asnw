@@ -555,7 +555,7 @@ nw_http_svr *nw_http_svr_of(nw_ses *ses)
 
 static const char *http_date(nw_http_svr *svr)
 {
-    time_t t = (time_t)ev_now(nw_default_loop);
+    time_t t = (time_t)nw_loop_time();
     if (t != svr->date_time) {
         struct tm tm;
         gmtime_r(&t, &tm);

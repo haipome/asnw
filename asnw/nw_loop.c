@@ -21,11 +21,13 @@ static __thread int breaking;
 static __thread ev_timer break_timer;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
-/* nw_loop_now: the value of this turn of the loop, and whether it has been
- * read since the loop last waited */
+/* nw_loop_now and nw_loop_time: their values in this turn of the loop, and
+ * whether they have been read since the loop last waited */
 static __thread ev_prepare now_prepare;
 static __thread bool now_fresh;
 static __thread double now_value;
+static __thread bool time_fresh;
+static __thread double time_value;
 
 static void fatal_error(const char *msg)
 {
@@ -39,23 +41,43 @@ static void fatal_error(const char *msg)
     closelog();
 }
 
+static void stale(void)
+{
+    now_fresh = false;
+    time_fresh = false;
+}
+
 /* the loop is about to wait: what is asked after it belongs to the next turn */
 static void on_now_prepare(struct ev_loop *loop, ev_prepare *w, int events)
 {
-    now_fresh = false;
+    stale();
 }
 
+static double read_clock(clockid_t id)
+{
+    struct timespec ts;
+    clock_gettime(id, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* a value is kept only while the loop runs, which marks it stale before it
+ * waits: before nw_loop_run and between two of them nothing would */
 double nw_loop_now(void)
 {
-    if (now_fresh)
-        return now_value;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    now_value = ts.tv_sec + ts.tv_nsec / 1e9;
-    /* kept only while the loop runs, which marks it stale before it
-     * waits: before nw_loop_run and between two of them nothing would */
-    now_fresh = running;
+    if (!now_fresh) {
+        now_value = read_clock(CLOCK_MONOTONIC);
+        now_fresh = running;
+    }
     return now_value;
+}
+
+double nw_loop_time(void)
+{
+    if (!time_fresh) {
+        time_value = read_clock(CLOCK_REALTIME);
+        time_fresh = running;
+    }
+    return time_value;
 }
 
 /* process wide */
@@ -79,7 +101,7 @@ void nw_loop_init(void)
     ev_prepare_start(nw_default_loop, &now_prepare);
     /* it does not keep nw_loop_run from returning */
     ev_unref(nw_default_loop);
-    now_fresh = false;
+    stale();
     initialized = 1;
 }
 
@@ -114,7 +136,7 @@ void nw_loop_release(void)
     ev_loop_destroy(nw_default_loop);
     nw_default_loop = NULL;
     initialized = 0;
-    now_fresh = false;
+    stale();
 }
 
 void nw_loop_run(void)
@@ -124,11 +146,11 @@ void nw_loop_run(void)
 
     running = 1;
     breaking = 0;
-    now_fresh = false;
+    stale();
     ev_run(nw_default_loop, 0);
     running = 0;
     breaking = 0;
-    now_fresh = false;
+    stale();
 }
 
 void nw_loop_break(void)
