@@ -16,9 +16,10 @@
  * RPC_HEARTBEAT_TIMEOUT seconds (see ut_rpc.h), using the idle timeout of
  * nw_svr: anything a client sends counts, not only heartbeats.
  *
- * in the callbacks, reach the rpc_svr with ((nw_svr *)ses->svr)->privdata,
- * and reply with rpc_send(ses, &pkg). ses->privdata is not used by rpc_svr
- * and starts as NULL. the session lifetime rules of nw_svr.h apply.
+ * in the callbacks, reach the rpc_svr with rpc_svr_of(ses), and what you
+ * gave to rpc_svr_create with rpc_svr_of(ses)->privdata. reply with
+ * rpc_send(ses, &pkg). ses->privdata is not used by rpc_svr and starts as
+ * NULL. the session lifetime rules of nw_svr.h apply.
  *
  * with thread_count in the cfg the server runs on a nw_hub (see nw_hub.h): the
  * thread that created it accepts, every connection lives on one of
@@ -28,6 +29,8 @@
  * the connection; from any other thread, answer by id with rpc_svr_send.
  * stream and seqpacket binds only.
  */
+
+typedef struct rpc_svr rpc_svr;
 
 typedef struct rpc_svr_cfg {
     /* number of entries in binds, at least 1 */
@@ -73,24 +76,52 @@ typedef struct rpc_svr_type {
     void (*on_open)(nw_ses *ses);
     /* optional, see nw_svr_type.on_close */
     void (*on_close)(nw_ses *ses);
+    /* optional, see nw_svr_type.on_error_msg
+     *
+     * called with what went wrong, on a connection or with the server
+     * itself: the place to write your log, as nothing is reported
+     * without it. a packet that is refused comes as "decode msg error: "
+     * and what rpc_decode returned (-1 bad magic, -2 bigger than
+     * max_pkg_size, -3 wrong checksum), and its connection is closed */
+    void (*on_error_msg)(nw_ses *ses, const char *msg);
+    /* optional, with threads only
+     *
+     * called on every worker thread before it gets any connection, to set
+     * up what that thread needs (a rpc_clt, a nw_job, timers ...). index
+     * is 0 .. thread_count - 1. it runs inside rpc_svr_create: svr->hub is
+     * not set yet, and nothing can be sent. return < 0 if that fails:
+     * rpc_svr_create then fails */
+    int (*on_thread_start)(rpc_svr *svr, uint32_t index);
+    /* optional, with threads only
+     *
+     * called on every worker thread before it ends, after its connections
+     * were closed */
+    void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
 } rpc_svr_type;
 
 /* the fields are for reading only */
-typedef struct rpc_svr {
+struct rpc_svr {
     /* without threads: the server. NULL with threads, where the nw_svr of
      * a connection is ses->svr */
     nw_svr *raw_svr;
     /* with threads: the hub. NULL otherwise */
     nw_hub *hub;
+    /* the privdata given to rpc_svr_create */
+    void *privdata;
     void (*on_recv_pkg)(nw_ses *ses, rpc_pkg *pkg);
     void (*on_open)(nw_ses *ses);
-} rpc_svr;
+    int (*on_thread_start)(rpc_svr *svr, uint32_t index);
+    void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
+};
 
-/* create a server. a connection that is silent for RPC_HEARTBEAT_TIMEOUT
- * seconds is closed: that is not in the cfg. return NULL if on_recv_pkg
- * is missing, max_pkg_size is less than RPC_PKG_HEAD_SIZE, or
+/* create a server. privdata is yours and is kept in svr->privdata. a
+ * connection that is silent for RPC_HEARTBEAT_TIMEOUT seconds is closed:
+ * that is not in the cfg. return NULL if on_recv_pkg is missing,
+ * max_pkg_size is less than RPC_PKG_HEAD_SIZE, memory ran out, or
  * nw_svr_create / nw_hub_create fails */
-rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type);
+rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata);
+/* the rpc_svr of a connection, in any of its callbacks */
+rpc_svr *rpc_svr_of(nw_ses *ses);
 /* bind and start accepting. return 0 or -1, see nw_svr_start */
 int rpc_svr_start(rpc_svr *svr);
 /* stop accepting new connections, see nw_svr_stop */

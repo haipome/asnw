@@ -26,6 +26,13 @@ void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
 }
 
+/* what went wrong: a server that can't be reached, a connection that was lost */
+void on_error_msg(nw_ses *ses, const char *msg)
+{
+    rpc_clt *clt = ses->privdata;
+    printf("%s: error: %s, peer: %s\n", clt->name, msg, nw_sock_human_addr(&ses->peer_addr));
+}
+
 void on_timer(nw_timer *timer, void *privdata)
 {
     char *str = "ping";
@@ -35,7 +42,8 @@ void on_timer(nw_timer *timer, void *privdata)
     pkg.body_size = strlen(str);
     pkg.body = str;
     rpc_clt *clt = privdata;
-    rpc_clt_send(clt, &pkg);
+    if (rpc_clt_connected(clt))
+        rpc_clt_send(clt, &pkg);
 }
 
 int main(int argc, char *argv[])
@@ -60,11 +68,13 @@ int main(int argc, char *argv[])
     memset(&type, 0, sizeof(type));
     type.on_connect = on_connect;
     type.on_recv_pkg = on_recv_pkg;
+    type.on_error_msg = on_error_msg;
 
-    rpc_clt *clt = rpc_clt_create(&cfg, &type);
+    rpc_clt *clt = rpc_clt_create(&cfg, &type, NULL);
     if (clt == NULL)
         error(1, errno, "rpc_clt_create fail");
-    rpc_clt_start(clt);
+    if (rpc_clt_start(clt) < 0)
+        error(1, errno, "rpc_clt_start fail");
 
     nw_timer timer;
     nw_timer_set(&timer, 1.0, true, on_timer, clt);

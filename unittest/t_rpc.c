@@ -9,6 +9,11 @@
 
 static int svr_recv;
 static int svr_big;
+static int svr_opens;
+static int svr_errors;
+static char svr_error[128];
+/* what is given to the two as their privdata */
+static int marker;
 static int clt_recv;
 static int connected;
 static rpc_clt *clt;
@@ -28,6 +33,8 @@ static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     }
     svr_recv++;
     svr_ses_id = ses->id;
+    CHECK(rpc_svr_of(ses) == the_svr);
+    CHECK(rpc_svr_of(ses)->privdata == &marker);
     CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REQUEST);
@@ -58,6 +65,8 @@ static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         return;
     }
     clt_recv++;
+    CHECK(ses->privdata == clt);
+    CHECK(clt->privdata == &marker);
     CHECK((pkg->crc32 != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REPLY);
@@ -65,6 +74,17 @@ static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     CHECK_EQ(pkg->sequence, 7);
     CHECK_EQ(pkg->body_size, 6);
     CHECK(memcmp(pkg->body, "world!", 6) == 0);
+}
+
+static void svr_on_open(nw_ses *ses)
+{
+    svr_opens++;
+}
+
+static void svr_on_error_msg(nw_ses *ses, const char *msg)
+{
+    svr_errors++;
+    snprintf(svr_error, sizeof(svr_error), "%s", msg);
 }
 
 static void send_request(void)
@@ -101,13 +121,15 @@ int main(void)
 
     rpc_svr_type st;
     memset(&st, 0, sizeof(st));
-    CHECK(rpc_svr_create(&cfg, &st) == NULL);
+    CHECK(rpc_svr_create(&cfg, &st, NULL) == NULL);
     st.on_recv_pkg = svr_on_recv_pkg;
     /* a heartbeat has to fit */
     cfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
-    CHECK(rpc_svr_create(&cfg, &st) == NULL);
+    CHECK(rpc_svr_create(&cfg, &st, NULL) == NULL);
     cfg.max_pkg_size = MAX_PKG;
-    rpc_svr *svr = rpc_svr_create(&cfg, &st);
+    st.on_open = svr_on_open;
+    st.on_error_msg = svr_on_error_msg;
+    rpc_svr *svr = rpc_svr_create(&cfg, &st, &marker);
     CHECK(svr != NULL);
     CHECK(svr->raw_svr != NULL && svr->hub == NULL);
     the_svr = svr;
@@ -130,11 +152,11 @@ int main(void)
     ct.on_connect = clt_on_connect;
     /* a heartbeat has to fit */
     ccfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
-    CHECK(rpc_clt_create(&ccfg, &ct) == NULL);
+    CHECK(rpc_clt_create(&ccfg, &ct, NULL) == NULL);
     ccfg.max_pkg_size = MAX_PKG;
     /* passed on to the nw_clt, as the limit of what may wait to be sent */
     ccfg.buf_limit = 16;
-    clt = rpc_clt_create(&ccfg, &ct);
+    clt = rpc_clt_create(&ccfg, &ct, &marker);
     CHECK(clt != NULL);
     CHECK_EQ(clt->raw_clt->ses.write_buf->limit, 16);
     CHECK_EQ(rpc_clt_start(clt), 0);
@@ -156,6 +178,8 @@ int main(void)
     CHECK_EQ(recv(mute, &c, 1, MSG_DONTWAIT), 0);
     close(mute);
     CHECK_EQ(svr->raw_svr->ses_count, 1);
+    /* on_open for each of the two */
+    CHECK_EQ(svr_opens, 2);
 
     /* by id, without threads: from the thread of the server */
     rpc_pkg push;
@@ -197,6 +221,41 @@ int main(void)
     CHECK_EQ(svr_recv, 3);
     CHECK_EQ(clt_recv, 3);
 
+    /* what a heartbeat is answered with: a reply with its sequence, and
+     * without what the client put into ext and body */
+    int raw = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(raw >= 0);
+    CHECK_EQ(connect(raw, NW_SOCKADDR(&addr), sizeof(addr.in)), 0);
+    rpc_pkg beat;
+    memset(&beat, 0, sizeof(beat));
+    beat.command = RPC_CMD_HEARTBEAT;
+    beat.pkg_type = RPC_PKG_TYPE_REQUEST;
+    beat.sequence = 99;
+    beat.ext = "ex";
+    beat.ext_size = 2;
+    beat.body = "body";
+    beat.body_size = 4;
+    uint32_t beat_size = 0;
+    void *beat_data = rpc_pack(&beat, &beat_size);
+    CHECK(beat_data != NULL);
+    CHECK_EQ(send(raw, beat_data, beat_size, 0), (ssize_t)beat_size);
+    ut_run_for(0.1);
+    char answer[128];
+    ssize_t got = recv(raw, answer, sizeof(answer), MSG_DONTWAIT);
+    CHECK_EQ(got, (ssize_t)RPC_PKG_HEAD_SIZE);
+    CHECK_EQ(rpc_decode(NULL, answer, RPC_PKG_HEAD_SIZE), (int)RPC_PKG_HEAD_SIZE);
+    rpc_pkg back;
+    memcpy(&back, answer, RPC_PKG_HEAD_SIZE);
+    CHECK_EQ(back.command, RPC_CMD_HEARTBEAT);
+    CHECK_EQ(back.pkg_type, RPC_PKG_TYPE_REPLY);
+    CHECK_EQ(back.sequence, 99);
+    CHECK_EQ(back.ext_size, 0);
+    CHECK_EQ(back.body_size, 0);
+    CHECK(back.crc32 != 0);
+    close(raw);
+    ut_run_for(0.05);
+    CHECK_EQ(svr->raw_svr->ses_count, 1);
+
     /* how big a packet may be is in the cfg of the one that receives it.
      * a packet of exactly that size goes through */
     static char most[MAX_PKG];
@@ -213,8 +272,14 @@ int main(void)
     /* one byte more: nothing stops the sender, the server closes the
      * connection, and the client connects again and sends its request */
     big.body_size += 1;
+    int errors_before = svr_errors;
     CHECK_EQ(rpc_clt_send(clt, &big), 0);
     ut_run_for(0.3);
+    /* and the server is told why, which is all there is to tell that
+     * max_pkg_size is too small */
+    CHECK_EQ(svr_errors, errors_before + 1);
+    CHECK(strstr(svr_error, "decode msg error: -2") != NULL);
+    CHECK_EQ(svr_opens, 4);
     CHECK_EQ(svr_big, 1);
     CHECK_EQ(connected, 2);
     CHECK_EQ(svr_recv, 4);

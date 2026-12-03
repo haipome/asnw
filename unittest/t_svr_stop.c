@@ -135,7 +135,7 @@ static void test_rpc(uint32_t threads)
     rpc_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
-    rpc_svr *svr = rpc_svr_create(&cfg, &type);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type, NULL);
     CHECK(svr != NULL);
     CHECK_EQ(rpc_svr_start(svr), 0);
     int port = ut_svr_port(threads ? svr->hub->acceptor : svr->raw_svr, 0);

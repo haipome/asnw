@@ -88,6 +88,26 @@ static void svr_on_close(nw_ses *ses)
     ADD(svr_closes);
 }
 
+/* on every worker, before it has a connection and after its last one */
+static int thread_starts;
+static int thread_stops;
+static bool fail_start;
+
+static int svr_on_thread_start(rpc_svr *s, uint32_t index)
+{
+    if (index >= THREADS || s->privdata != &thread_starts)
+        ADD(wrong);
+    ADD(thread_starts);
+    return fail_start && index == THREADS - 1 ? -1 : 0;
+}
+
+static void svr_on_thread_stop(rpc_svr *s, uint32_t index)
+{
+    if (index >= THREADS)
+        ADD(wrong);
+    ADD(thread_stops);
+}
+
 /* on the thread of the exe, which has none of the connections */
 static void on_task(nw_exe *e, void *data, size_t size)
 {
@@ -226,8 +246,17 @@ int main(void)
     memset(&st, 0, sizeof(st));
     st.on_recv_pkg = svr_on_recv_pkg;
     st.on_close = svr_on_close;
-    svr = rpc_svr_create(&cfg, &st);
+    st.on_thread_start = svr_on_thread_start;
+    st.on_thread_stop = svr_on_thread_stop;
+    /* a worker that can't start: no server */
+    fail_start = true;
+    CHECK(rpc_svr_create(&cfg, &st, &thread_starts) == NULL);
+    fail_start = false;
+    __atomic_store_n(&thread_starts, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&thread_stops, 0, __ATOMIC_SEQ_CST);
+    svr = rpc_svr_create(&cfg, &st, &thread_starts);
     CHECK(svr != NULL);
+    CHECK_EQ(GET(thread_starts), THREADS);
     CHECK(svr->hub != NULL && svr->raw_svr == NULL);
     CHECK_EQ(rpc_svr_start(svr), 0);
 
@@ -248,7 +277,7 @@ int main(void)
     ct.on_connect = clt_on_connect;
     ct.on_close = clt_on_close;
     for (int i = 0; i < CLIENTS; ++i) {
-        clients[i].clt = rpc_clt_create(&ccfg, &ct);
+        clients[i].clt = rpc_clt_create(&ccfg, &ct, NULL);
         CHECK(clients[i].clt != NULL);
         CHECK_EQ(rpc_clt_start(clients[i].clt), 0);
     }
@@ -307,6 +336,7 @@ int main(void)
     for (int i = 0; i < CLIENTS; ++i)
         rpc_clt_release(clients[i].clt);
     rpc_svr_release(svr);
+    CHECK_EQ(GET(thread_stops), THREADS);
     nw_exe_release(exe);
     CHECK_EQ(GET(wrong), 0);
     nw_loop_release();

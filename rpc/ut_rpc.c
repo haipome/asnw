@@ -4,12 +4,11 @@
  */
 
 # include <stdlib.h>
+# include <stdbool.h>
 # include <limits.h>
 # include <string.h>
 # include <time.h>
-# include <assert.h>
 # include <endian.h>
-# include <unistd.h>
 # include <pthread.h>
 
 # include "ut_rpc.h"
@@ -73,8 +72,8 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
     if ((uint64_t)RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size > UINT32_MAX)
         return -1;
 
+    /* every field of the header is written */
     rpc_pkg *out = head;
-    memcpy(out, pkg, RPC_PKG_HEAD_SIZE);
     out->magic     = htole32(RPC_PKG_MAGIC);
     out->command   = htole32(pkg->command);
     out->pkg_type  = htole16(pkg->pkg_type);
@@ -100,31 +99,43 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
 }
 
 /* the buffer a packet is put together in before it is sent. every thread
- * that sends has one, so that threads can send at the same time: it grows
- * to the biggest packet the thread has sent, and is freed when the thread
- * ends */
-# define SEND_BUF_MIN_SIZE 65536
+ * that sends has one, so that threads can send at the same time. it grows
+ * with the packets up to SEND_BUF_KEEP_SIZE; a bigger one is made for the
+ * packet that needs it and given back when a small packet follows, so a
+ * single big packet does not hold its memory for good. freed when the
+ * thread ends */
+# define SEND_BUF_MIN_SIZE  (64 * 1024)
+# define SEND_BUF_KEEP_SIZE (1024 * 1024)
 
 static __thread void *send_buf;
 static __thread size_t send_buf_size;
 static pthread_key_t send_buf_key;
+static bool send_buf_key_ok;
 static pthread_once_t send_buf_once = PTHREAD_ONCE_INIT;
 
 static void create_send_buf_key(void)
 {
-    pthread_key_create(&send_buf_key, free);
+    send_buf_key_ok = pthread_key_create(&send_buf_key, free) == 0;
 }
 
 static void *get_send_buf(size_t size)
 {
-    if (size <= send_buf_size)
+    if (size <= send_buf_size && (send_buf_size <= SEND_BUF_KEEP_SIZE || size > SEND_BUF_KEEP_SIZE))
         return send_buf;
+
+    size_t want = size;
+    if (size <= SEND_BUF_KEEP_SIZE) {
+        /* twice what is asked for, not to grow again for every packet
+         * that is a little bigger than the last */
+        want = size * 2;
+        if (want < SEND_BUF_MIN_SIZE)
+            want = SEND_BUF_MIN_SIZE;
+        if (want > SEND_BUF_KEEP_SIZE)
+            want = SEND_BUF_KEEP_SIZE;
+    }
     pthread_once(&send_buf_once, create_send_buf_key);
-    /* twice what is asked for, not to grow again for every packet that
-     * is a little bigger than the last */
-    size_t want = size * 2;
-    if (want < SEND_BUF_MIN_SIZE)
-        want = SEND_BUF_MIN_SIZE;
+    if (!send_buf_key_ok)
+        return NULL;
     void *buf = malloc(want);
     if (buf == NULL)
         return NULL;
@@ -147,8 +158,8 @@ void *rpc_pack(rpc_pkg *pkg, uint32_t *size)
     void *buf = get_send_buf(pkg_size);
     if (buf == NULL)
         return NULL;
-    if (rpc_pack_head(pkg, buf) < 0)
-        return NULL;
+    /* the sizes were looked at above: it can't fail */
+    rpc_pack_head(pkg, buf);
     if (pkg->ext_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
     if (pkg->body_size)

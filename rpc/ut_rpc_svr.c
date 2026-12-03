@@ -5,11 +5,8 @@
 
 # include <stdlib.h>
 # include <string.h>
-# include <assert.h>
 
 # include "ut_rpc_svr.h"
-# include "ut_crc32.h"
-# include "nw_sock.h"
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
@@ -19,30 +16,48 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
     pkg.body = pkg.ext + pkg.ext_size;
 
     if (pkg.command == RPC_CMD_HEARTBEAT) {
-        /* send it back. that it arrived is what keeps the connection alive:
-         * the idle timeout of the nw_svr underneath counts silence */
+        /* answer it: a reply with the same sequence and nothing else, so
+         * what the client put into ext and body is not sent back. that it
+         * arrived is what keeps the connection alive: the idle timeout of
+         * the nw_svr underneath counts silence */
         if (ses->ses_type != NW_SES_TYPE_COMMON)
             return;
+        pkg.pkg_type = RPC_PKG_TYPE_REPLY;
+        pkg.ext_size = 0;
+        pkg.body_size = 0;
         rpc_send(ses, &pkg);
         return;
     }
 
-    rpc_svr *svr = ((nw_svr *)ses->svr)->privdata;
-    svr->on_recv_pkg(ses, &pkg);
+    rpc_svr_of(ses)->on_recv_pkg(ses, &pkg);
 }
 
 static void on_open(nw_ses *ses)
 {
-    rpc_svr *svr = ((nw_svr *)ses->svr)->privdata;
+    rpc_svr *svr = rpc_svr_of(ses);
     if (svr->on_open)
         svr->on_open(ses);
 }
 
-static void on_error_msg(nw_ses *ses, const char *msg)
+static int on_thread_start(nw_hub *hub, uint32_t index)
 {
+    rpc_svr *svr = hub->privdata;
+    return svr->on_thread_start(svr, index);
 }
 
-rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
+static void on_thread_stop(nw_hub *hub, uint32_t index)
+{
+    rpc_svr *svr = hub->privdata;
+    svr->on_thread_stop(svr, index);
+}
+
+rpc_svr *rpc_svr_of(nw_ses *ses)
+{
+    /* the nw_svr of every thread has the rpc_svr as its privdata */
+    return ((nw_svr *)ses->svr)->privdata;
+}
+
+rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
 {
     if (type->on_recv_pkg == NULL)
         return NULL;
@@ -51,18 +66,22 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
         return NULL;
 
     rpc_svr *svr = malloc(sizeof(rpc_svr));
-    assert(svr != NULL);
+    if (svr == NULL)
+        return NULL;
     memset(svr, 0, sizeof(rpc_svr));
     /* before any thread is started that reads them */
+    svr->privdata = privdata;
     svr->on_recv_pkg = type->on_recv_pkg;
     svr->on_open = type->on_open;
+    svr->on_thread_start = type->on_thread_start;
+    svr->on_thread_stop = type->on_thread_stop;
 
     nw_svr_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
     raw_type.decode_pkg = rpc_decode;
     raw_type.on_close = type->on_close;
     raw_type.on_open = on_open;
-    raw_type.on_error_msg = on_error_msg;
+    raw_type.on_error_msg = type->on_error_msg;
     raw_type.on_recv_pkg = on_recv_pkg;
 
     nw_svr_cfg raw_cfg;
@@ -91,6 +110,10 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
         nw_hub_type hub_type;
         memset(&hub_type, 0, sizeof(hub_type));
         hub_type.svr = raw_type;
+        if (type->on_thread_start)
+            hub_type.on_thread_start = on_thread_start;
+        if (type->on_thread_stop)
+            hub_type.on_thread_stop = on_thread_stop;
         svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);
     }
     if (svr->raw_svr == NULL && svr->hub == NULL) {

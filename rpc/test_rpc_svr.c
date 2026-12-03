@@ -27,6 +27,12 @@ void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     rpc_send(ses, pkg);
 }
 
+/* what went wrong, and why a connection was closed */
+void on_error_msg(nw_ses *ses, const char *msg)
+{
+    printf("error: %s, peer: %s\n", msg, nw_sock_human_addr(&ses->peer_addr));
+}
+
 int main(int argc, char *argv[])
 {
     if (argc < 2) {
@@ -41,7 +47,7 @@ int main(int argc, char *argv[])
     for (int i = 0; i < bind_count; ++i) {
         int ret = nw_sock_addr_parse(argv[i + 1], &binds[i].addr, &binds[i].sock_type);
         if (ret < 0) {
-            printf("parse bind: %s fail: %d\n", argv[1], ret);
+            printf("parse bind: %s fail: %d\n", argv[i + 1], ret);
             exit(0);
         }
     }
@@ -57,11 +63,13 @@ int main(int argc, char *argv[])
     type.on_recv_pkg = on_recv_pkg;
     type.on_open = on_open;
     type.on_close = on_close;
+    type.on_error_msg = on_error_msg;
 
-    rpc_svr *svr = rpc_svr_create(&cfg, &type);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type, NULL);
     if (svr == NULL)
         error(1, errno, "rpc_svr_create fail");
-    rpc_svr_start(svr);
+    if (rpc_svr_start(svr) < 0)
+        error(1, errno, "rpc_svr_start fail");
 
     nw_loop_run();
 

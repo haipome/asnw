@@ -11,12 +11,16 @@
 # include "nw_ses.h"
 
 /*
- * ut_rpc is an example of wrapping nw_svr and nw_clt into something higher
- * level. it is here to be read, not to be used in production: take it as
- * the starting point of a protocol of your own. it adds:
+ * ut_rpc is a small rpc protocol on top of nw_svr and nw_clt, and an
+ * example of wrapping the two into something higher level: use it as it
+ * is inside a trusted network, or take it as the starting point of a
+ * protocol of your own. it adds:
  *   - a packet format: fixed header, optional ext data, body, checksum
  *   - heartbeats, so that both ends notice a dead connection
  *   - a client that fails over between several server addresses
+ * what it does not have: versions of the protocol, anything that tells
+ * who the peer is (no TLS, as in the library), and the matching of
+ * replies to requests, for which there is nw_state.
  * see ut_rpc_svr.h, ut_rpc_clt.h, test_rpc_svr.c and test_rpc_clt.c.
  *
  * a packet on the wire, all integers little endian:
@@ -96,7 +100,9 @@ int rpc_decode(nw_ses *ses, void *data, size_t max);
  *
  * how big a packet may be is for the receiver to say, with the
  * max_pkg_size of its cfg: one that is bigger is not checked for here,
- * and makes the peer close the connection.
+ * and makes the peer close the connection. on a seqpacket connection the
+ * max_pkg_size of the sender counts as well: a bigger packet fails when
+ * it has to wait to be sent, see nw_ses_send.
  */
 int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 
@@ -107,9 +113,11 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
  * the calling thread, and that is what is returned: the bytes are good
  * until this thread calls rpc_pack, rpc_send or rpc_svr_send again, and
  * are not to be freed. the buffer grows to the biggest packet the thread
- * has sent and is freed when the thread ends. *size is set to the number
- * of bytes. return NULL if memory ran out, or if the sizes of ext and
- * body do not add up to a size of 32 bits.
+ * has sent, is given back after a packet of more than a megabyte, and
+ * is freed when the thread ends. so ext and body must not point into
+ * what an earlier rpc_pack returned. *size is set to the number of bytes.
+ * return NULL if memory ran out, or if the sizes of ext and body do not
+ * add up to a size of 32 bits.
  */
 void *rpc_pack(rpc_pkg *pkg, uint32_t *size);
 
@@ -149,10 +157,13 @@ double rpc_monotonic_time(void);
 /*
  * heartbeat, on stream and seqpacket connections: the client sends a
  * RPC_CMD_HEARTBEAT request every RPC_HEARTBEAT_INTERVAL seconds and the
- * server sends it back. a side that sees no heartbeat for
- * RPC_HEARTBEAT_TIMEOUT seconds closes the connection (the client then
- * reconnects). heartbeats are handled inside ut_rpc and never reach the
- * application callbacks.
+ * server answers with a reply of the same command and sequence, without
+ * ext and body. the client gives up a connection on which no such reply
+ * came for RPC_HEARTBEAT_TIMEOUT seconds and goes on to its next server;
+ * the server closes a connection that sent nothing for as long. both
+ * look about once a second, so it takes them 3 to 4 seconds to notice.
+ * heartbeats are handled inside ut_rpc and never reach the application
+ * callbacks.
  */
 # define RPC_HEARTBEAT_INTERVAL 1.0
 # define RPC_HEARTBEAT_TIMEOUT  3.0

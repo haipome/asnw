@@ -124,7 +124,8 @@ static void test_pack_head(void)
 /* rpc_pack puts a packet together in a buffer that every thread has for
  * itself: the same one each time on a thread, another one on another
  * thread, freed when that thread ends (the leak checkers look at that),
- * and one that grows when a packet is bigger than it */
+ * one that grows when a packet is bigger than it, and that is given back
+ * after a packet of megabytes */
 static void *pack_on_thread(void *arg)
 {
     rpc_pkg pkg;
@@ -152,8 +153,23 @@ static void test_pack_buffer(void)
     CHECK_EQ(pthread_join(thread, &theirs), 0);
     CHECK(theirs != NULL && theirs != mine);
 
-    /* a packet of some megabytes: the buffer grows for it, and is the
-     * one that is used from then on */
+    /* packets that grow: the buffer grows with them, and what was put
+     * into it is right every time */
+    static char filler[300000];
+    for (size_t i = 0; i < sizeof(filler); ++i)
+        filler[i] = (char)(i * 13 + 1);
+    pkg.body = filler;
+    for (uint32_t n = 1000; n <= sizeof(filler); n *= 3) {
+        pkg.body_size = n;
+        char *data = rpc_pack(&pkg, &size);
+        CHECK(data != NULL);
+        CHECK_EQ(size, RPC_PKG_HEAD_SIZE + n);
+        CHECK(memcmp(data + RPC_PKG_HEAD_SIZE, filler, n) == 0);
+        CHECK_EQ(rpc_decode(NULL, data, size), (int)size);
+    }
+
+    /* a packet of some megabytes gets a buffer of its own size, which is
+     * not kept: the small one after it is put together as before */
     uint32_t much = 3 * 1024 * 1024 + 5;
     char *body = malloc(much);
     CHECK(body != NULL);
@@ -166,9 +182,13 @@ static void test_pack_buffer(void)
     CHECK_EQ(size, RPC_PKG_HEAD_SIZE + much);
     CHECK(memcmp(big + RPC_PKG_HEAD_SIZE, body, much) == 0);
     CHECK_EQ(rpc_decode(NULL, big, size), (int)size);
-    pkg.body_size = 0;
-    CHECK(rpc_pack(&pkg, &size) == big);
-    CHECK_EQ(size, RPC_PKG_HEAD_SIZE);
+    pkg.body = filler;
+    pkg.body_size = 100;
+    char *small = rpc_pack(&pkg, &size);
+    CHECK(small != NULL);
+    CHECK_EQ(size, RPC_PKG_HEAD_SIZE + 100);
+    CHECK(memcmp(small + RPC_PKG_HEAD_SIZE, filler, 100) == 0);
+    CHECK(rpc_pack(&pkg, &size) == small);
     /* sizes that do not add up to 32 bits */
     pkg.body_size = 0xFFFFFFF0u;
     CHECK(rpc_pack(&pkg, &size) == NULL);

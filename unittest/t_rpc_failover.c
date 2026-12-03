@@ -22,6 +22,9 @@
 static int connect_ok;
 static int connect_fail;
 static int closes;
+static int clt_errors;
+/* answer on_close by stopping this client */
+static rpc_clt *stop_in_close;
 static char connected_to[NW_SOCK_HUMAN_ADDR_SIZE];
 
 static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
@@ -41,6 +44,16 @@ static void clt_on_connect(nw_ses *ses, bool result)
 static void clt_on_close(nw_ses *ses)
 {
     closes++;
+    if (stop_in_close)
+        CHECK_EQ(rpc_clt_stop(stop_in_close), 0);
+}
+
+static void clt_on_error_msg(nw_ses *ses, const char *msg)
+{
+    rpc_clt *clt = ses->privdata;
+    CHECK(strcmp(clt->name, "failover") == 0);
+    CHECK(msg != NULL && msg[0] != 0);
+    clt_errors++;
 }
 
 # define WAIT(cond) do { \
@@ -61,7 +74,7 @@ static rpc_svr *server(char *cfg_str, size_t size)
     rpc_svr_type st;
     memset(&st, 0, sizeof(st));
     st.on_recv_pkg = on_recv_pkg;
-    rpc_svr *svr = rpc_svr_create(&cfg, &st);
+    rpc_svr *svr = rpc_svr_create(&cfg, &st, NULL);
     CHECK(svr != NULL);
     CHECK_EQ(rpc_svr_start(svr), 0);
     snprintf(cfg_str, size, "tcp@127.0.0.1:%d", ut_svr_port(svr->raw_svr, 0));
@@ -85,7 +98,8 @@ static rpc_clt *client(const char **servers, int count, double reconnect)
     type.on_recv_pkg = on_recv_pkg;
     type.on_connect = clt_on_connect;
     type.on_close = clt_on_close;
-    rpc_clt *clt = rpc_clt_create(&cfg, &type);
+    type.on_error_msg = clt_on_error_msg;
+    rpc_clt *clt = rpc_clt_create(&cfg, &type, NULL);
     CHECK(clt != NULL);
     CHECK_EQ(rpc_clt_start(clt), 0);
     return clt;
@@ -93,7 +107,7 @@ static rpc_clt *client(const char **servers, int count, double reconnect)
 
 static void reset(void)
 {
-    connect_ok = connect_fail = closes = 0;
+    connect_ok = connect_fail = closes = clt_errors = 0;
     connected_to[0] = '\0';
 }
 
@@ -110,6 +124,8 @@ static void test_all_dead(void)
     rpc_clt *clt = client(list, 3, 0.4);
     ut_run_for(0.2);
     CHECK_EQ(connect_fail, 1);
+    /* on_error_msg has said so for each of the three */
+    CHECK_EQ(clt_errors, 3);
     ut_run_for(0.4);
     CHECK_EQ(connect_fail, 2);
     /* nothing was ever connected */
@@ -159,6 +175,44 @@ static void test_heartbeat(void)
     rpc_clt_release(clt);
     ut_run_for(0.05);
     rpc_svr_release(svr);
+    close(mute);
+}
+
+/* the application may answer on_close with rpc_clt_stop, to stay closed.
+ * Regression: after a heartbeat timeout the client connected again all
+ * the same, and without its heartbeat. */
+static void test_stop_in_close(void)
+{
+    int mute = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(mute >= 0);
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(in);
+    CHECK_EQ(bind(mute, (struct sockaddr *)&in, len), 0);
+    CHECK_EQ(listen(mute, 16), 0);
+    CHECK_EQ(getsockname(mute, (struct sockaddr *)&in, &len), 0);
+    char mute_cfg[64];
+    snprintf(mute_cfg, sizeof(mute_cfg), "tcp@127.0.0.1:%d", ntohs(in.sin_port));
+
+    reset();
+    const char *list[] = { mute_cfg };
+    rpc_clt *clt = client(list, 1, 30.0);
+    stop_in_close = clt;
+    WAIT(connect_ok == 1);
+    WAIT(closes == 1);
+    ut_run_for(1.5);
+    CHECK_EQ(connect_ok, 1);
+    CHECK_EQ(closes, 1);
+    CHECK(!rpc_clt_connected(clt));
+    CHECK(!nw_timer_active(&clt->timer));
+    /* started again it is a client as before */
+    stop_in_close = NULL;
+    CHECK_EQ(rpc_clt_start(clt), 0);
+    WAIT(connect_ok == 2);
+    CHECK(nw_timer_active(&clt->timer));
+    rpc_clt_release(clt);
     close(mute);
 }
 
@@ -213,6 +267,7 @@ int main(void)
 
     test_all_dead();
     test_heartbeat();
+    test_stop_in_close();
     nw_loop_release();
     return 0;
 }

@@ -224,6 +224,7 @@ static void *run(void *arg)
 
     rpc_svr_cfg rscfg;
     memset(&rscfg, 0, sizeof(rscfg));
+    rscfg.max_pkg_size = 64 * 1024;
     nw_svr_bind rbind;
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &rbind.addr, &rbind.sock_type), 0);
     rscfg.bind_count = 1;
@@ -231,13 +232,14 @@ static void *run(void *arg)
     rpc_svr_type rst;
     memset(&rst, 0, sizeof(rst));
     rst.on_recv_pkg = rpc_svr_on_recv_pkg;
-    w->rsvr = rpc_svr_create(&rscfg, &rst);
+    w->rsvr = rpc_svr_create(&rscfg, &rst, NULL);
     CHECK(w->rsvr != NULL);
     CHECK_EQ(rpc_svr_start(w->rsvr), 0);
     CHECK_EQ(nw_sock_local_addr(w->rsvr->raw_svr->binds[0].sockfd, &addr), 0);
 
     rpc_clt_cfg rccfg;
     memset(&rccfg, 0, sizeof(rccfg));
+    rccfg.max_pkg_size = 64 * 1024;
     char rname[32];
     snprintf(rname, sizeof(rname), "rpc%d", w->index);
     rccfg.name = rname;
@@ -248,7 +250,7 @@ static void *run(void *arg)
     memset(&rct, 0, sizeof(rct));
     rct.on_connect = rpc_clt_on_connect;
     rct.on_recv_pkg = rpc_clt_on_recv_pkg;
-    w->rclt = rpc_clt_create(&rccfg, &rct);
+    w->rclt = rpc_clt_create(&rccfg, &rct, NULL);
     CHECK(w->rclt != NULL);
     CHECK_EQ(rpc_clt_start(w->rclt), 0);
 
