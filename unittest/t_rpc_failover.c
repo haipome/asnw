@@ -1,5 +1,5 @@
 /*
- * wrapper/ut_rpc_clt with several servers. The list is handed to the
+ * rpc/ut_rpc_clt with several servers. The list is handed to the
  * nw_clt underneath, which does the rest (see t_clt_list): a dead server
  * is passed over without a wait, on_connect(false) comes when all of them
  * have failed, and a server may be given by name.

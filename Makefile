@@ -1,7 +1,7 @@
 # Development build for asnw. The per-directory makefiles still work on
 # their own; this one adds out-of-tree builds, sanitizer variants and tests.
 #
-#   make                  library + wrapper + examples + unit tests (debug)
+#   make                  library + rpc + examples + unit tests (debug)
 #   make check            run unit tests (debug build)
 #   make check-asan       same under AddressSanitizer + UBSan, plus the
 #                         reproducers for open bugs (unittest/kb_*.c), if any
@@ -22,7 +22,7 @@ VARIANT ?= debug
 CC      ?= gcc
 B       := build/$(VARIANT)
 
-CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Iwrapper
+CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Irpc
 CFLAGS_debug   := -O0
 CFLAGS_release := -O2
 CFLAGS_asan    := -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -44,11 +44,11 @@ LIB_SRC := $(wildcard asnw/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))
 LIB     := $(B)/libasnw.a
 
-RPC_SRC := wrapper/ut_rpc.c wrapper/ut_crc32.c wrapper/ut_rpc_clt.c wrapper/ut_rpc_svr.c
+RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/libutrpc.a
 
-EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c) wrapper/test_rpc_svr.c wrapper/test_rpc_clt.c
+EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c) rpc/test_rpc_svr.c rpc/test_rpc_clt.c
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
 
 UT_SRC := $(wildcard unittest/*.c)
@@ -99,7 +99,7 @@ coverage:
 
 lint:
 	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -fsyntax-only $(LIB_SRC)
-	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw wrapper
+	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw rpc
 
 clean:
 	rm -rf build

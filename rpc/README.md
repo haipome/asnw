@@ -22,16 +22,16 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 
 ## Build
 
-From the top of the repository, `make` builds `build/debug/libutrpc.a` and the two examples in `build/debug/wrapper/`. Link with `-lutrpc -lasnw -lev -lpthread` and add `asnw/` and `wrapper/` to the include path.
+From the top of the repository, `make` builds `build/debug/libutrpc.a` and the two examples in `build/debug/rpc/`. Link with `-lutrpc -lasnw -lev -lpthread` and add `asnw/` and `rpc/` to the include path.
 
 The `makefile` in this directory also still builds the two examples on its own, once `asnw/libasnw.a` exists (`make -C ../asnw`).
 
 Try it:
 
 ```
-build/debug/wrapper/test_rpc_svr 'tcp@127.0.0.1:4000' &
-build/debug/wrapper/test_rpc_svr 'tcp@127.0.0.1:4001' &
-build/debug/wrapper/test_rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'
+build/debug/rpc/test_rpc_svr 'tcp@127.0.0.1:4000' &
+build/debug/rpc/test_rpc_svr 'tcp@127.0.0.1:4001' &
+build/debug/rpc/test_rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'
 ```
 
 Kill the first server and the client moves to the second.

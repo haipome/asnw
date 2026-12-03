@@ -1,5 +1,5 @@
 /*
- * wrapper/ut_rpc on threads: a rpc_svr with thread_count in its cfg.
+ * rpc/ut_rpc on threads: a rpc_svr with thread_count in its cfg.
  *
  * - the callbacks run on the worker threads, with the rpc_svr at hand as
  *   before, and rpc_send answers from there

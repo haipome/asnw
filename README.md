@@ -59,7 +59,7 @@ It needs Linux, gcc or clang (the code is GNU C11) and libev.
 
 ```
 sudo apt-get install build-essential libev-dev
-make            # library, wrapper, examples and tests into build/debug
+make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
@@ -390,13 +390,13 @@ An exe is one thread with a loop of its own and a queue. A worker of a hub calls
 
 ### Together
 
-The usual shape of a busy service uses all of it. A `nw_hub` (or a `nw_http`, a `nw_ws`, or the `rpc_svr` of `wrapper/`, each with a `thread_count`) reads, parses and writes on its worker threads. Requests that must stay in order go from there to `nw_exe`s, chosen by key, and are answered from the thread of the exe by the id of the connection. What blocks goes to a `nw_job`. A service without global state needs none of this: it is run as several processes behind `reuse_port`, each of them a program with one thread.
+The usual shape of a busy service uses all of it. A `nw_hub` (or a `nw_http`, a `nw_ws`, or the `rpc_svr` of `rpc/`, each with a `thread_count`) reads, parses and writes on its worker threads. Requests that must stay in order go from there to `nw_exe`s, chosen by key, and are answered from the thread of the exe by the id of the connection. What blocks goes to a `nw_job`. A service without global state needs none of this: it is run as several processes behind `reuse_port`, each of them a program with one thread.
 
-At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. `example/exe_server` is a small server built this way, and `wrapper/README.md` shows the same with RPC.
+At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. `example/exe_server` is a small server built this way, and `rpc/README.md` shows the same with RPC.
 
 ## Examples
 
-Built into `build/debug/example/`, `build/debug/wrapper/` and `build/debug/c1000k/`.
+Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
 
 | Program | What it shows |
 |---------|---------------|
@@ -417,7 +417,7 @@ Built into `build/debug/example/`, `build/debug/wrapper/` and `build/debug/c1000
 
 Also in the repository:
 
-- `wrapper/` is `ut_rpc`, an example of a higher level wrapper built on `nw_svr` and `nw_clt`. See [wrapper/README.md](wrapper/README.md).
+- `rpc/` is `ut_rpc`, an example of a higher level wrapper built on `nw_svr` and `nw_clt`. See [rpc/README.md](rpc/README.md).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing

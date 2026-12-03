@@ -1,4 +1,4 @@
-/* wrapper/ut_rpc: request/reply round trip plus heartbeat keep-alive, with
+/* rpc/ut_rpc: request/reply round trip plus heartbeat keep-alive, with
  * a checksum and without */
 # include "common.h"
 # include "ut_rpc_svr.h"

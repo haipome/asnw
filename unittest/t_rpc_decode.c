@@ -1,5 +1,5 @@
 /*
- * Regression (wrapper/ut_rpc.c, fixed): the rpc_decode() length check used
+ * Regression (rpc/ut_rpc.c, fixed): the rpc_decode() length check used
  * to overflow. pkg_size = RPC_PKG_HEAD_SIZE + ext_size + body_size is a
  * uint32_t sum; with body_size close to 4G it wrapped to a small number,
  * passed the RPC_MAX_PKG_SIZE check and - the sender controls the crc too -
