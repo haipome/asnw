@@ -127,6 +127,8 @@ To push to a client, keep its `ses->id` and send when there is something to say.
 rpc_svr_send(svr, id, &push);
 ```
 
+To push to all of them, `rpc_svr_broadcast(svr, &push)`: the packet is put together once and the same bytes go to every connection. A client that can't take it is closed and the others still get it; its `on_close` may broadcast in turn, to tell the others that it left. Without threads it returns the number of connections it was sent to.
+
 `svr->raw_svr` is the `nw_svr` underneath, for everything `rpc_svr` does not wrap: walking the connections, flow control.
 
 ## A client
@@ -209,6 +211,8 @@ if (entry) {
 
 `cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http` and `nw_ws`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
 
+`rpc_svr_broadcast` may be called from any thread too and goes to the connections of all of them, copied once.
+
 To answer from another thread, keep `ses->id` and call `rpc_svr_send(svr, id, &pkg)`: it puts the packet together where it is called and hands the bytes to the thread of the connection. That is how a request is given to a thread that owns the state all requests act on, a `nw_exe`, and answered from there:
 
 ```c
@@ -269,4 +273,4 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.

@@ -183,3 +183,42 @@ int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)
         return nw_hub_send(svr->hub, id, data, size);
     return nw_svr_send(svr->raw_svr, id, data, size);
 }
+
+int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
+{
+    uint64_t size = (uint64_t)RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
+    if (size > UINT32_MAX)
+        return -1;
+    /* in memory of its own, not in the buffer of rpc_pack: a send that
+     * fails closes its connection on the spot, and on_close may send or
+     * broadcast before the others had their copy */
+    char small[4096];
+    char *data = small;
+    if (size > sizeof(small)) {
+        data = malloc(size);
+        if (data == NULL)
+            return -1;
+    }
+    rpc_pack_head(pkg, data);
+    if (pkg->ext_size)
+        memcpy(data + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
+    if (pkg->body_size)
+        memcpy(data + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
+
+    int ret = 0;
+    if (svr->hub) {
+        ret = nw_hub_broadcast(svr->hub, data, size);
+    } else {
+        /* a connection closed on the way is skipped by the iterator */
+        nw_svr_iterator iter;
+        nw_ses *ses;
+        nw_svr_iter_init(&iter, svr->raw_svr);
+        while ((ses = nw_svr_next(&iter)) != NULL) {
+            if (nw_ses_send(ses, data, size) == 0)
+                ret++;
+        }
+    }
+    if (data != small)
+        free(data);
+    return ret;
+}
