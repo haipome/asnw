@@ -109,6 +109,19 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size);
 
 /*
+ * the header alone as it goes over the wire: RPC_PKG_HEAD_SIZE bytes are
+ * written to head, at any address. it is for who sends header, ext and
+ * body as pieces of their own (or has them in one place already, with
+ * room for the header in front) and wants no copy of ext and body. pkg is
+ * filled in as for rpc_send and not modified, so head is not pkg itself;
+ * ext and body are read for the checksum, which is of the whole packet.
+ * what follows head on the wire is ext_size bytes of ext, then body_size
+ * bytes of body, unchanged since this call. return 0, or -1 if the packet
+ * is bigger than RPC_MAX_PKG_SIZE.
+ */
+int rpc_pack_head(rpc_pkg *pkg, void *head);
+
+/*
  * whether rpc_send computes the checksum of what it sends, for the whole
  * process. on by default. without it the crc32 of a packet is 0, which
  * tells the receiver not to verify it: there is nothing to set on the

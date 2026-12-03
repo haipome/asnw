@@ -64,14 +64,46 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
     return pkg_size;
 }
 
-void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size)
+int rpc_pack_head(rpc_pkg *pkg, void *head)
 {
     if (pkg->body_size > RPC_MAX_PKG_SIZE)
-        return NULL;
-    uint32_t pkg_size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
-    if (pkg_size > RPC_MAX_PKG_SIZE)
+        return -1;
+    if (RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size > RPC_MAX_PKG_SIZE)
+        return -1;
+
+    rpc_pkg *out = head;
+    memcpy(out, pkg, RPC_PKG_HEAD_SIZE);
+    out->magic     = htole32(RPC_PKG_MAGIC);
+    out->command   = htole32(pkg->command);
+    out->pkg_type  = htole16(pkg->pkg_type);
+    out->ext_size  = htole16(pkg->ext_size);
+    out->result    = htole32(pkg->result);
+    out->sequence  = htole32(pkg->sequence);
+    out->req_id    = htole64(pkg->req_id);
+    out->body_size = htole32(pkg->body_size);
+    out->resv      = 0;
+
+    /* the checksum is of the whole packet with this field at 0: ext and
+     * body are read where they are */
+    out->crc32 = 0;
+    if (checksum) {
+        uint32_t crc = update_crc32(0, head, RPC_PKG_HEAD_SIZE);
+        if (pkg->ext_size)
+            crc = update_crc32(crc, pkg->ext, pkg->ext_size);
+        if (pkg->body_size)
+            crc = update_crc32(crc, pkg->body, pkg->body_size);
+        out->crc32 = htole32(crc);
+    }
+    return 0;
+}
+
+void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size)
+{
+    char head[RPC_PKG_HEAD_SIZE];
+    if (rpc_pack_head(pkg, head) < 0)
         return NULL;
 
+    uint32_t pkg_size = RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
     void *buf = small;
     if (pkg_size > small_size) {
         buf = malloc(pkg_size);
@@ -79,26 +111,11 @@ void *rpc_pack(rpc_pkg *pkg, void *small, size_t small_size, uint32_t *size)
             return NULL;
     }
 
-    memcpy(buf, pkg, RPC_PKG_HEAD_SIZE);
+    memcpy(buf, head, RPC_PKG_HEAD_SIZE);
     if (pkg->ext_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE, pkg->ext, pkg->ext_size);
     if (pkg->body_size)
         memcpy(buf + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
-
-    pkg = buf;
-    pkg->magic     = htole32(RPC_PKG_MAGIC);
-    pkg->command   = htole32(pkg->command);
-    pkg->pkg_type  = htole16(pkg->pkg_type);
-    pkg->ext_size  = htole16(pkg->ext_size);
-    pkg->result    = htole32(pkg->result);
-    pkg->sequence  = htole32(pkg->sequence);
-    pkg->req_id    = htole64(pkg->req_id);
-    pkg->body_size = htole32(pkg->body_size);
-    pkg->resv      = 0;
-
-    pkg->crc32 = 0;
-    if (checksum)
-        pkg->crc32 = htole32(generate_crc32(buf, pkg_size));
 
     *size = pkg_size;
     return buf;

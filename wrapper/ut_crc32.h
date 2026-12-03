@@ -14,4 +14,8 @@
  * ordinary crc32 function. not CRC-32C (Castagnoli) */
 uint32_t generate_crc32(const char *buffer, size_t length);
 
+/* the same for bytes that come in pieces: crc is the checksum of the pieces
+ * before, 0 for the first one. generate_crc32(p, n) is update_crc32(0, p, n) */
+uint32_t update_crc32(uint32_t crc, const char *buffer, size_t length);
+
 # endif

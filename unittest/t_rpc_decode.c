@@ -44,9 +44,88 @@ static void test_unaligned(void)
     }
 }
 
+/* rpc_pack_head writes the header that rpc_pack puts in front, and the
+ * three pieces one after the other are a packet rpc_decode accepts. the
+ * checksum is compared with one computed over the whole, by the function
+ * that takes all the bytes at once */
+static void test_pack_head(void)
+{
+    char ext[3] = "xyz";
+    char body[13] = "hello, pieces";
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = 9;
+    pkg.pkg_type = RPC_PKG_TYPE_PUSH;
+    pkg.result = 4;
+    pkg.sequence = 0x0a0b0c0d;
+    pkg.req_id = 0x1122334455667788ull;
+    pkg.ext = ext;
+    pkg.ext_size = sizeof(ext);
+    pkg.body = body;
+    pkg.body_size = sizeof(body);
+    pkg.resv = 77;                      /* not sent */
+    rpc_pkg before = pkg;
+    uint32_t total = RPC_PKG_HEAD_SIZE + sizeof(ext) + sizeof(body);
+
+    for (int with = 1; with >= 0; --with) {
+        rpc_set_checksum(with);
+        char store[128];
+        memset(store, 0x5a, sizeof(store));
+        char *wire = store + 3;         /* not at a multiple of anything */
+        CHECK_EQ(rpc_pack_head(&pkg, wire), 0);
+        CHECK(memcmp(&pkg, &before, sizeof(pkg)) == 0);
+        memcpy(wire + RPC_PKG_HEAD_SIZE, ext, sizeof(ext));
+        memcpy(wire + RPC_PKG_HEAD_SIZE + sizeof(ext), body, sizeof(body));
+
+        uint32_t size = 0;
+        char room[128];
+        void *whole = rpc_pack(&pkg, room, sizeof(room), &size);
+        CHECK(whole == room);
+        CHECK_EQ(size, total);
+        CHECK(memcmp(whole, wire, total) == 0);
+
+        rpc_pkg head;
+        memcpy(&head, wire, RPC_PKG_HEAD_SIZE);
+        uint32_t sent = le32toh(head.crc32);
+        head.crc32 = 0;
+        char flat[128];
+        memcpy(flat, wire, total);
+        memcpy(flat, &head, RPC_PKG_HEAD_SIZE);
+        CHECK_EQ(sent, with ? generate_crc32(flat, total) : 0);
+        CHECK_EQ(le32toh(head.resv), 0);
+
+        CHECK_EQ(rpc_decode(NULL, wire, total), (int)total);
+        rpc_pkg got;
+        memcpy(&got, wire, RPC_PKG_HEAD_SIZE);
+        CHECK_EQ(got.command, 9);
+        CHECK_EQ(got.pkg_type, RPC_PKG_TYPE_PUSH);
+        CHECK_EQ(got.result, 4);
+        CHECK_EQ(got.sequence, 0x0a0b0c0d);
+        CHECK(got.req_id == 0x1122334455667788ull);
+        CHECK_EQ(got.ext_size, sizeof(ext));
+        CHECK_EQ(got.body_size, sizeof(body));
+    }
+    rpc_set_checksum(true);
+
+    /* a header and nothing else */
+    rpc_pkg bare;
+    memset(&bare, 0, sizeof(bare));
+    bare.command = 1;
+    char only[RPC_PKG_HEAD_SIZE];
+    CHECK_EQ(rpc_pack_head(&bare, only), 0);
+    CHECK_EQ(rpc_decode(NULL, only, sizeof(only)), (int)RPC_PKG_HEAD_SIZE);
+
+    /* too big: nothing is read from body, which is not there */
+    bare.body_size = RPC_MAX_PKG_SIZE - RPC_PKG_HEAD_SIZE + 1;
+    CHECK_EQ(rpc_pack_head(&bare, only), -1);
+    bare.body_size = 0xFFFFFFF0u;
+    CHECK_EQ(rpc_pack_head(&bare, only), -1);
+}
+
 int main(void)
 {
     test_unaligned();
+    test_pack_head();
 
     char buf[256];
     memset(buf, 0, sizeof(buf));
