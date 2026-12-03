@@ -141,10 +141,3 @@ double rpc_monotonic_time(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
 }
-
-double current_timestamp(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
-}
