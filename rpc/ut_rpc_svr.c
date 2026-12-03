@@ -16,12 +16,14 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
     pkg.body = pkg.ext + pkg.ext_size;
 
     if (pkg.command == RPC_CMD_HEARTBEAT) {
-        /* answer it: a reply with the same sequence and nothing else, so
-         * what the client put into ext and body is not sent back. that it
-         * arrived is what keeps the connection alive: the idle timeout of
-         * the nw_svr underneath counts silence */
+        /* a datagram has no connection to keep */
         if (ses->ses_type != NW_SES_TYPE_COMMON)
             return;
+        /* the connection lives on for another heartbeat_timeout: only a
+         * heartbeat pushes the deadline back, other packets don't */
+        nw_svr_set_deadline(ses->svr, ses, rpc_svr_of(ses)->heartbeat_timeout);
+        /* answer it: a reply with the same sequence and nothing else, so
+         * what the client put into ext and body is not sent back */
         pkg.pkg_type = RPC_PKG_TYPE_REPLY;
         pkg.ext_size = 0;
         pkg.body_size = 0;
@@ -35,8 +37,19 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 static void on_open(nw_ses *ses)
 {
     rpc_svr *svr = rpc_svr_of(ses);
+    /* the first heartbeat has to come within heartbeat_timeout */
+    nw_svr_set_deadline(ses->svr, ses, svr->heartbeat_timeout);
     if (svr->on_open)
         svr->on_open(ses);
+}
+
+/* no heartbeat for heartbeat_timeout: the deadline set above passed */
+static void on_timeout(nw_ses *ses)
+{
+    rpc_svr *svr = rpc_svr_of(ses);
+    if (svr->on_error_msg)
+        svr->on_error_msg(ses, "heartbeat timeout");
+    nw_svr_close(ses->svr, ses);
 }
 
 static int on_thread_start(nw_hub *hub, uint32_t index)
@@ -64,6 +77,8 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     /* a heartbeat is a header */
     if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
         return NULL;
+    if (cfg->heartbeat_timeout != 0 && !(cfg->heartbeat_timeout >= RPC_HEARTBEAT_MIN_TIMEOUT))
+        return NULL;
 
     rpc_svr *svr = malloc(sizeof(rpc_svr));
     if (svr == NULL)
@@ -71,6 +86,8 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     memset(svr, 0, sizeof(rpc_svr));
     /* before any thread is started that reads them */
     svr->privdata = privdata;
+    svr->heartbeat_timeout = cfg->heartbeat_timeout ? cfg->heartbeat_timeout : RPC_HEARTBEAT_TIMEOUT;
+    svr->on_error_msg = type->on_error_msg;
     svr->on_recv_pkg = type->on_recv_pkg;
     svr->on_open = type->on_open;
     svr->on_thread_start = type->on_thread_start;
@@ -82,6 +99,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     raw_type.on_close = type->on_close;
     raw_type.on_open = on_open;
     raw_type.on_error_msg = type->on_error_msg;
+    raw_type.on_timeout = on_timeout;
     raw_type.on_recv_pkg = on_recv_pkg;
 
     nw_svr_cfg raw_cfg;
@@ -93,9 +111,6 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reuse_port = cfg->reuse_port;
-    /* a client sends a heartbeat every RPC_HEARTBEAT_INTERVAL: one that is
-     * silent for RPC_HEARTBEAT_TIMEOUT is gone */
-    raw_cfg.idle_timeout = RPC_HEARTBEAT_TIMEOUT;
 
     if (cfg->thread_count == 0) {
         svr->raw_svr = nw_svr_create(&raw_cfg, &raw_type, svr);

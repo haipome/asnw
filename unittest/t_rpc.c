@@ -10,6 +10,7 @@
 static int svr_recv;
 static int svr_big;
 static int svr_opens;
+static int svr_chatter;
 static int svr_errors;
 static char svr_error[128];
 /* what is given to the two as their privdata */
@@ -26,6 +27,10 @@ static bool with_checksum = true;
 
 static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
+    if (pkg->command == 400) {
+        svr_chatter++;
+        return;
+    }
     if (pkg->command == 300) {
         svr_big++;
         CHECK_EQ(pkg->body_size, MAX_PKG - RPC_PKG_HEAD_SIZE);
@@ -127,6 +132,10 @@ int main(void)
     cfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
     CHECK(rpc_svr_create(&cfg, &st, NULL) == NULL);
     cfg.max_pkg_size = MAX_PKG;
+    /* a heartbeat goes every second: the timeout has to leave room */
+    cfg.heartbeat_timeout = 1.9;
+    CHECK(rpc_svr_create(&cfg, &st, NULL) == NULL);
+    cfg.heartbeat_timeout = RPC_HEARTBEAT_MIN_TIMEOUT;
     st.on_open = svr_on_open;
     st.on_error_msg = svr_on_error_msg;
     rpc_svr *svr = rpc_svr_create(&cfg, &st, &marker);
@@ -154,6 +163,9 @@ int main(void)
     ccfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
     CHECK(rpc_clt_create(&ccfg, &ct, NULL) == NULL);
     ccfg.max_pkg_size = MAX_PKG;
+    ccfg.heartbeat_timeout = 1.0;
+    CHECK(rpc_clt_create(&ccfg, &ct, NULL) == NULL);
+    ccfg.heartbeat_timeout = 0;
     /* passed on to the nw_clt, as the limit of what may wait to be sent */
     ccfg.buf_limit = 16;
     clt = rpc_clt_create(&ccfg, &ct, &marker);
@@ -284,6 +296,42 @@ int main(void)
     CHECK_EQ(connected, 2);
     CHECK_EQ(svr_recv, 4);
     CHECK_EQ(clt_recv, 4);
+    CHECK_EQ(svr->raw_svr->ses_count, 1);
+
+    /* only heartbeats keep a connection: one that sends packets all the
+     * time, but no heartbeat, is closed after the heartbeat_timeout of
+     * the server, while the client that sends heartbeats stays */
+    int chatty = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(chatty >= 0);
+    CHECK_EQ(connect(chatty, NW_SOCKADDR(&addr), sizeof(addr.in)), 0);
+    rpc_pkg talk;
+    memset(&talk, 0, sizeof(talk));
+    talk.command = 400;
+    talk.pkg_type = RPC_PKG_TYPE_REQUEST;
+    talk.body = "chatter";
+    talk.body_size = 7;
+    uint32_t talk_size = 0;
+    void *talk_data = rpc_pack(&talk, &talk_size);
+    CHECK(talk_data != NULL);
+    char talk_copy[64];
+    memcpy(talk_copy, talk_data, talk_size);
+    double begin = ev_time();
+    bool closed = false;
+    while (!closed && ev_time() - begin < RPC_HEARTBEAT_MIN_TIMEOUT + 2.5) {
+        send(chatty, talk_copy, talk_size, MSG_NOSIGNAL);
+        ut_run_for(0.3);
+        char c2;
+        closed = recv(chatty, &c2, 1, MSG_DONTWAIT) == 0;
+    }
+    double lived = ev_time() - begin;
+    fprintf(stderr, "a connection without heartbeat lived %.1fs, %d packets\n", lived, svr_chatter);
+    CHECK(closed);
+    CHECK(lived >= RPC_HEARTBEAT_MIN_TIMEOUT - 0.3);
+    CHECK(svr_chatter >= 5);
+    CHECK(strcmp(svr_error, "heartbeat timeout") == 0);
+    close(chatty);
+    CHECK_EQ(connected, 2);
+    CHECK(rpc_clt_connected(clt));
     CHECK_EQ(svr->raw_svr->ses_count, 1);
 
     rpc_clt_release(clt);

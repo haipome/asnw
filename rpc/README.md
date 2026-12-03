@@ -5,7 +5,7 @@ A small binary RPC protocol on top of asnw: a server (`rpc_svr`, a `nw_svr`) and
 It is not a part of the library but built on it, and an example of wrapping `nw_svr` and `nw_clt` into something higher level: use it as it is inside a trusted network, or take it as the starting point of a protocol of your own. What it does not have: versions of the protocol, anything that tells who the peer is (no TLS, as in the library), and the matching of replies to requests, for which there is `nw_state` (see below). What it adds to the core:
 
 - **A packet format** with a magic number, size limits and a CRC-32, so a broken or foreign stream is detected instead of misread.
-- **Heartbeats**, so both ends notice a dead connection within 3 to 4 seconds.
+- **Heartbeats**, so both ends notice a dead or too slow connection, each within a timeout of its own (3 seconds by default).
 - **Failover**: the client takes a list of equivalent servers and moves to the next one when a connection fails or is lost.
 
 The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, `ut_rpc_clt.h`.
@@ -14,7 +14,7 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 
 | File | What it is |
 |------|------------|
-| `ut_rpc.h`, `ut_rpc.c` | The packet, `rpc_decode` and `rpc_send`, the heartbeat constants |
+| `ut_rpc.h`, `ut_rpc.c` | The packet, `rpc_decode` and `rpc_send`, what a heartbeat is |
 | `ut_rpc_svr.h`, `ut_rpc_svr.c` | The server |
 | `ut_rpc_clt.h`, `ut_rpc_clt.c` | The client, with heartbeats and several servers |
 | `ut_crc32.h`, `ut_crc32.c` | The checksum: standard CRC-32, 8 bytes at a time |
@@ -108,7 +108,7 @@ int main(void)
 }
 ```
 
-The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `max_pkg_size`, `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. `max_pkg_size` is required: it is the biggest packet a connection may send, and the size of the bufs of the server, of which a connection with unfinished input holds one. The idle timeout (3 seconds, see Heartbeats) is fixed and not in the cfg. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
+The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `max_pkg_size`, `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. `max_pkg_size` is required: it is the biggest packet a connection may send, and the size of the bufs of the server, of which a connection with unfinished input holds one. `heartbeat_timeout` is how long a connection may go without a heartbeat, see Heartbeats. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
 
 The last argument of `rpc_svr_create` is a pointer of yours. In a callback `rpc_svr_of(ses)` is the server of the connection and `rpc_svr_of(ses)->privdata` that pointer.
 
@@ -243,12 +243,15 @@ With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr`
 
 On stream and seqpacket connections the client sends a heartbeat every second, a request with command 0, and the server answers with a reply of the same command and sequence, without ext and body. Heartbeats are handled inside `ut_rpc` and never reach `on_recv_pkg`.
 
-- The client gives up a connection on which no heartbeat was answered for 3 seconds and goes on to its next server. `on_close` is called, and `rpc_clt_stop` from there keeps the client closed.
-- The server closes a connection that was silent for 3 seconds. Anything the client sends counts, not only heartbeats. It is the idle timeout of `nw_svr`.
+- The client gives up a connection on which no heartbeat was answered for its `heartbeat_timeout` and goes on to its next server. `on_close` is called, and `rpc_clt_stop` from there keeps the client closed.
+- The server closes a connection that sent no heartbeat for its `heartbeat_timeout`.
+- Both report it to `on_error_msg` as `heartbeat timeout`.
 
-Both look about once a second, so it takes them 3 to 4 seconds to notice.
+Only heartbeats count, on both ends: a connection that carries other packets all the time but no heartbeat is given up all the same. So the timeout measures how long a heartbeat takes to go round, waiting behind whatever was sent before it, and a connection so far behind that a heartbeat waits longer than that is given up like one whose peer is gone. Give a longer timeout to connections that carry a lot at once.
 
-The two numbers are `RPC_HEARTBEAT_INTERVAL` and `RPC_HEARTBEAT_TIMEOUT` in `ut_rpc.h`. They are compile time constants and both ends must agree on them.
+`heartbeat_timeout` is in the cfg of the server and in that of the client, 3 seconds (`RPC_HEARTBEAT_TIMEOUT`) when 0, and at least 2 seconds (`RPC_HEARTBEAT_MIN_TIMEOUT`), as a heartbeat goes every second. Each end sets its own, and nothing tells the other: they need not be the same. Both ends look about once a second, so it takes them up to a second more than the timeout to notice.
+
+The server keeps the time with the deadline of `nw_svr` (`nw_svr_set_deadline`), so don't set a deadline, an idle timeout or `on_timeout` of your own on its connections. A client of another making has to send a heartbeat well within the timeout of the server, whatever else it sends.
 
 Datagram clients have no connection, so no heartbeat is sent and nothing tells whether the server is there.
 

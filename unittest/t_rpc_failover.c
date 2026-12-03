@@ -23,12 +23,17 @@ static int connect_ok;
 static int connect_fail;
 static int closes;
 static int clt_errors;
+static char clt_error[128];
+static int recvs;
+/* the heartbeat_timeout that client() sets, 0 for the default */
+static double clt_heartbeat_timeout;
 /* answer on_close by stopping this client */
 static rpc_clt *stop_in_close;
 static char connected_to[NW_SOCK_HUMAN_ADDR_SIZE];
 
 static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
+    recvs++;
 }
 
 static void clt_on_connect(nw_ses *ses, bool result)
@@ -53,6 +58,7 @@ static void clt_on_error_msg(nw_ses *ses, const char *msg)
     rpc_clt *clt = ses->privdata;
     CHECK(strcmp(clt->name, "failover") == 0);
     CHECK(msg != NULL && msg[0] != 0);
+    snprintf(clt_error, sizeof(clt_error), "%s", msg);
     clt_errors++;
 }
 
@@ -93,6 +99,7 @@ static rpc_clt *client(const char **servers, int count, double reconnect)
     cfg.addr_count = count;
     cfg.addrs = addrs;
     cfg.reconnect_timeout = reconnect;
+    cfg.heartbeat_timeout = clt_heartbeat_timeout;
     rpc_clt_type type;
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
@@ -107,7 +114,8 @@ static rpc_clt *client(const char **servers, int count, double reconnect)
 
 static void reset(void)
 {
-    connect_ok = connect_fail = closes = clt_errors = 0;
+    connect_ok = connect_fail = closes = clt_errors = recvs = 0;
+    clt_error[0] = '\0';
     connected_to[0] = '\0';
 }
 
@@ -216,6 +224,76 @@ static void test_stop_in_close(void)
     close(mute);
 }
 
+/* a server that sends all the time but does not answer heartbeats: what
+ * it sends does not count, and the client goes on to the next server after
+ * its own heartbeat_timeout */
+static int chatty_fd = -1;
+
+static void on_chatter(nw_timer *timer, void *privdata)
+{
+    rpc_pkg push;
+    memset(&push, 0, sizeof(push));
+    push.command = 500;
+    push.pkg_type = RPC_PKG_TYPE_PUSH;
+    push.body = "news";
+    push.body_size = 4;
+    uint32_t size = 0;
+    void *data = rpc_pack(&push, &size);
+    if (data && chatty_fd >= 0)
+        send(chatty_fd, data, size, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+static void test_chatty_server(void)
+{
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(lfd >= 0);
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(in);
+    CHECK_EQ(bind(lfd, (struct sockaddr *)&in, len), 0);
+    CHECK_EQ(listen(lfd, 16), 0);
+    CHECK_EQ(getsockname(lfd, (struct sockaddr *)&in, &len), 0);
+    char chatty[64], alive[64];
+    snprintf(chatty, sizeof(chatty), "tcp@127.0.0.1:%d", ntohs(in.sin_port));
+    rpc_svr *svr = server(alive, sizeof(alive));
+
+    reset();
+    /* a timeout of its own, shorter than the one of the server, which
+     * knows nothing of it */
+    const char *list[] = { chatty, alive };
+    clt_heartbeat_timeout = RPC_HEARTBEAT_MIN_TIMEOUT;
+    rpc_clt *clt = client(list, 2, 30.0);
+    clt_heartbeat_timeout = 0;
+    WAIT(connect_ok == 1);
+    CHECK(strcmp(connected_to, chatty + 4) == 0);
+    chatty_fd = accept(lfd, NULL, NULL);
+    CHECK(chatty_fd >= 0);
+    nw_timer timer;
+    nw_timer_set(&timer, 0.3, true, on_chatter, NULL);
+    nw_timer_start(&timer);
+
+    double begin = ev_time();
+    WAIT(connect_ok == 2);
+    double lived = ev_time() - begin;
+    fprintf(stderr, "left the server that does not answer heartbeats after %.1fs, %d packets from it\n", lived, recvs);
+    CHECK(lived >= RPC_HEARTBEAT_MIN_TIMEOUT - 0.3);
+    CHECK(lived < RPC_HEARTBEAT_TIMEOUT + 1.0);
+    CHECK(recvs >= 5);
+    CHECK(strcmp(connected_to, alive + 4) == 0);
+    CHECK_EQ(closes, 1);
+    CHECK(strcmp(clt_error, "heartbeat timeout") == 0);
+
+    nw_timer_stop(&timer);
+    close(chatty_fd);
+    chatty_fd = -1;
+    rpc_clt_release(clt);
+    ut_run_for(0.05);
+    rpc_svr_release(svr);
+    close(lfd);
+}
+
 int main(void)
 {
     /* the checksum is the standard CRC-32 (check value of "123456789") */
@@ -268,6 +346,7 @@ int main(void)
     test_all_dead();
     test_heartbeat();
     test_stop_in_close();
+    test_chatty_server();
     nw_loop_release();
     return 0;
 }

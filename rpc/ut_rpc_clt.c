@@ -51,9 +51,11 @@ static void on_timer(nw_timer *timer, void *privdata)
         return;
 
     double now = rpc_monotonic_time();
-    if (now - clt->last_heartbeat > RPC_HEARTBEAT_TIMEOUT) {
+    if (now - clt->last_heartbeat > clt->heartbeat_timeout) {
         /* this server answers no more: on to the next one, unless
          * on_close, which is called from within, stopped the client */
+        if (clt->on_error_msg)
+            clt->on_error_msg(&clt->raw_clt->ses, "heartbeat timeout");
         nw_clt_stop(clt->raw_clt);
         if (clt->started)
             nw_clt_start(clt->raw_clt);
@@ -76,6 +78,8 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
         return NULL;
     /* a heartbeat is a header */
     if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
+    if (cfg->heartbeat_timeout != 0 && !(cfg->heartbeat_timeout >= RPC_HEARTBEAT_MIN_TIMEOUT))
         return NULL;
 
     nw_clt_cfg raw_cfg;
@@ -119,6 +123,8 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
     clt->on_recv_pkg = type->on_recv_pkg;
     clt->on_connect = type->on_connect;
     clt->on_close = type->on_close;
+    clt->on_error_msg = type->on_error_msg;
+    clt->heartbeat_timeout = cfg->heartbeat_timeout ? cfg->heartbeat_timeout : RPC_HEARTBEAT_TIMEOUT;
 
     return clt;
 }

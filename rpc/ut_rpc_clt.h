@@ -15,8 +15,9 @@
  * way a nw_clt does (see nw_clt.h): they have their turn one after the
  * other, each may be an address or the name of a host, and the client
  * waits reconnect_timeout only when all of them have failed. heartbeats
- * are sent automatically (see ut_rpc.h), and a server that stops
- * answering them is left for the next one.
+ * are sent automatically (see ut_rpc.h), and a server that does not
+ * answer them within heartbeat_timeout is left for the next one: other
+ * packets from it don't count.
  *
  * in the callbacks ses->privdata is the rpc_clt, and what you gave to
  * rpc_clt_create is its privdata: ((rpc_clt *)ses->privdata)->privdata.
@@ -47,6 +48,14 @@ typedef struct rpc_clt_cfg {
     uint32_t read_mem;
     uint32_t write_mem;
     double reconnect_timeout;
+    /* optional
+     *
+     * seconds without an answer to a heartbeat after which the client
+     * gives up a connection and goes on to its next server: 0 for
+     * RPC_HEARTBEAT_TIMEOUT, else at least RPC_HEARTBEAT_MIN_TIMEOUT.
+     * only answers to heartbeats count, see ut_rpc.h. set on its own, it
+     * need not be the one of the server */
+    double heartbeat_timeout;
 } rpc_clt_cfg;
 
 typedef struct rpc_clt_type {
@@ -75,7 +84,8 @@ typedef struct rpc_clt_type {
      *
      * called with what went wrong: a server that can't be reached or
      * whose name is not found, an error of the socket, a packet that is
-     * refused ("decode msg error: " and what rpc_decode returned). the
+     * refused ("decode msg error: " and what rpc_decode returned), a
+     * server that does not answer heartbeats ("heartbeat timeout"). the
      * place to write your log, with clt->name to tell the clients apart:
      * nothing is reported without it */
     void (*on_error_msg)(nw_ses *ses, const char *msg);
@@ -88,17 +98,20 @@ typedef struct rpc_clt {
     /* the privdata given to rpc_clt_create */
     void *privdata;
     nw_timer timer;
+    double heartbeat_timeout;
     double last_heartbeat;
     /* between rpc_clt_start and rpc_clt_stop */
     bool started;
     void (*on_recv_pkg)(nw_ses *ses, rpc_pkg *pkg);
     void (*on_connect)(nw_ses *ses, bool result);
     void (*on_close)(nw_ses *ses);
+    void (*on_error_msg)(nw_ses *ses, const char *msg);
 } rpc_clt;
 
 /* create a client. privdata is yours and is kept in clt->privdata. return
  * NULL if name or on_recv_pkg is missing, addr_count is 0, max_pkg_size
- * is less than RPC_PKG_HEAD_SIZE or memory ran out */
+ * is less than RPC_PKG_HEAD_SIZE, heartbeat_timeout is not 0 and less
+ * than RPC_HEARTBEAT_MIN_TIMEOUT, or memory ran out */
 rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata);
 /* begin to connect and start the heartbeat. return 0 or -1, see nw_clt_start */
 int rpc_clt_start(rpc_clt *clt);
