@@ -9,6 +9,15 @@ all:
 	gcc tcp_proxy.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o tcp_proxy
 	gcc reuse_port_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o reuse_port_server
 	gcc cli_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o cli_server
+	gcc exe_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o exe_server
+	gcc state.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o state
+	gcc timer.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o timer
+	gcc tcp_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o tcp_clt
+	gcc udp_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o udp_clt
+	gcc unix_dgram_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o unix_dgram_clt
+	gcc unix_fd_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o unix_fd_clt
+	gcc unix_seqpacket_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o unix_seqpacket_clt
+	gcc unix_stream_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -std=gnu11 -g -o unix_stream_clt
 
 clean:
-	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server
+	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt

@@ -37,6 +37,13 @@
  * threads at once: it must not touch anything else of asnw (no nw_ses_send,
  * no timers, no nw_state) nor unprotected shared data. give each worker its
  * own resources (a database connection ...) with on_init.
+ *
+ * the life of a worker:
+ *   loop thread     on_init()                    its private data
+ *   worker thread   on_thread_start(privdata)    what has to be done on the thread
+ *   worker thread   on_job(entry, privdata)      ... for every job it gets
+ *   worker thread   on_thread_stop(privdata)
+ *   loop thread     on_release(privdata)
  */
 
 typedef struct nw_job_entry {
@@ -58,6 +65,15 @@ typedef struct nw_job_type {
      * the return value is that worker's private data, passed to every
      * on_job it runs. returning NULL makes nw_job_create fail */
     void *(*on_init)(void);
+    /* optional
+     *
+     * called on each worker thread when it starts, inside nw_job_create,
+     * before the first job, with what on_init returned for this worker
+     * (NULL without on_init). for what has to be done on the thread
+     * itself: the per thread init of a client library, a name or a cpu
+     * for the thread. like on_job it uses nothing of asnw. return 0, or
+     * -1 to make nw_job_create fail */
+    int (*on_thread_start)(void *privdata);
     /* must
      *
      * do the work, on a worker thread. read entry->request, store the
@@ -78,6 +94,12 @@ typedef struct nw_job_type {
     void (*on_cleanup)(nw_job_entry *entry);
     /* optional
      *
+     * called on each worker thread before it ends, inside nw_job_release,
+     * after its last job: undo here what on_thread_start did. not called
+     * on a thread whose on_thread_start returned -1 */
+    void (*on_thread_stop)(void *privdata);
+    /* optional
+     *
      * called once per worker, on the loop thread, inside nw_job_release,
      * to free what on_init returned */
     void (*on_release)(void *privdata);
@@ -90,6 +112,10 @@ typedef struct nw_job {
     nw_cache *cache;
     int thread_count;
     int thread_start;
+    /* workers that have said how their start went */
+    int thread_ready;
+    bool thread_failed;
+    pthread_cond_t started;
     pthread_t *threads;
     /* jobs waiting for a worker */
     pthread_mutex_t request_lock;
@@ -97,6 +123,7 @@ typedef struct nw_job {
     bool shutdown;
     nw_job_entry *request_head;
     nw_job_entry *request_tail;
+    uint32_t pending;
     /* jobs done, waiting for the loop thread, which wakeup calls */
     pthread_mutex_t result_lock;
     nw_job_entry *result_head;
@@ -106,15 +133,21 @@ typedef struct nw_job {
 
 /* create a pool of thread_count workers (at least 1) and start them. type
  * is copied. return NULL if on_job is missing, on_init is set without
- * on_release, on_init fails, or a thread can't be created */
+ * on_release, on_init or on_thread_start fails, or a thread can't be
+ * created */
 nw_job *nw_job_create(nw_job_type *type, int thread_count);
 
 /* queue a job. id and request are handed to the callbacks untouched.
  * return 0, or -1 if out of memory. it may be called from any thread;
  * on_finish and on_cleanup run on the thread that created the pool.
  * the queue has no upper bound: if jobs are added faster than the workers
- * finish them, memory grows */
+ * finish them, memory grows. nw_job_pending tells how far behind they are */
 int nw_job_add(nw_job *job, uint64_t id, void *request);
+
+/* the number of jobs that wait for a worker: added, and on_job not yet
+ * called. those a worker is busy with and those waiting for on_finish do
+ * not count. may be called from any thread */
+uint32_t nw_job_pending(nw_job *job);
 
 /* stop the workers and free the pool. it blocks until the jobs being
  * processed right now are done. jobs still queued are not run, and results

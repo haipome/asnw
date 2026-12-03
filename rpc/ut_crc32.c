@@ -555,8 +555,13 @@ static inline uint32_t load_le32(const unsigned char *p)
 
 uint32_t generate_crc32(const char *buffer, size_t length)
 {
+    return update_crc32(0, buffer, length);
+}
+
+uint32_t update_crc32(uint32_t crc, const char *buffer, size_t length)
+{
     const unsigned char *p = (const unsigned char *)buffer;
-    uint32_t crc = ~(uint32_t)0;
+    crc = ~crc;
 
     while (length >= 8) {
         uint32_t one = load_le32(p) ^ crc;

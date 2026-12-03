@@ -21,6 +21,19 @@ static void *thread_routine(void *data)
     void *privdata = arg->privdata;
     free(data);
 
+    /* nw_job_create waits to hear how it went */
+    int ret = 0;
+    if (job->type.on_thread_start)
+        ret = job->type.on_thread_start(privdata);
+    pthread_mutex_lock(&job->request_lock);
+    if (ret < 0)
+        job->thread_failed = true;
+    job->thread_ready++;
+    pthread_cond_broadcast(&job->started);
+    pthread_mutex_unlock(&job->request_lock);
+    if (ret < 0)
+        return privdata;
+
     for (;;) {
         pthread_mutex_lock(&job->request_lock);
         while (job->request_head == NULL && !job->shutdown)
@@ -33,6 +46,7 @@ static void *thread_routine(void *data)
         job->request_head = entry->next;
         if (job->request_head == NULL)
             job->request_tail = NULL;
+        __atomic_fetch_sub(&job->pending, 1, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&job->request_lock);
 
         job->type.on_job(entry, privdata);
@@ -51,6 +65,8 @@ static void *thread_routine(void *data)
         ev_async_send(job->loop, &job->wakeup);
     }
 
+    if (job->type.on_thread_stop)
+        job->type.on_thread_stop(privdata);
     return privdata;
 }
 
@@ -89,6 +105,7 @@ static void job_free(nw_job *job)
     pthread_mutex_destroy(&job->request_lock);
     pthread_mutex_destroy(&job->result_lock);
     pthread_cond_destroy(&job->notify);
+    pthread_cond_destroy(&job->started);
     if (job->threads)
         free(job->threads);
     if (job->cache)
@@ -127,6 +144,7 @@ nw_job *nw_job_create(nw_job_type *type, int thread_count)
     pthread_mutex_init(&job->request_lock, NULL);
     pthread_mutex_init(&job->result_lock, NULL);
     pthread_cond_init(&job->notify, NULL);
+    pthread_cond_init(&job->started, NULL);
     job->thread_count = thread_count;
     job->threads = calloc(job->thread_count, sizeof(pthread_t));
     if (job->threads == NULL) {
@@ -173,6 +191,14 @@ nw_job *nw_job_create(nw_job_type *type, int thread_count)
         job->thread_start++;
     }
     pthread_sigmask(SIG_SETMASK, &old, NULL);
+
+    /* every thread that was started says how its on_thread_start went */
+    pthread_mutex_lock(&job->request_lock);
+    while (job->thread_ready < job->thread_start)
+        pthread_cond_wait(&job->started, &job->request_lock);
+    if (job->thread_failed)
+        failed = true;
+    pthread_mutex_unlock(&job->request_lock);
     if (failed) {
         nw_job_release(job);
         return NULL;
@@ -199,10 +225,16 @@ int nw_job_add(nw_job *job, uint64_t id, void *request)
         job->request_head = entry;
     }
     job->request_tail = entry;
+    __atomic_fetch_add(&job->pending, 1, __ATOMIC_RELAXED);
     pthread_cond_signal(&job->notify);
     pthread_mutex_unlock(&job->request_lock);
 
     return 0;
+}
+
+uint32_t nw_job_pending(nw_job *job)
+{
+    return __atomic_load_n(&job->pending, __ATOMIC_RELAXED);
 }
 
 void nw_job_release(nw_job *job)

@@ -5,11 +5,8 @@
 
 # include <stdlib.h>
 # include <string.h>
-# include <assert.h>
 
 # include "ut_rpc_clt.h"
-# include "ut_crc32.h"
-# include "nw_sock.h"
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
@@ -24,10 +21,6 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         return;
     }
     clt->on_recv_pkg(ses, &pkg);
-}
-
-static void on_error_msg(nw_ses *ses, const char *msg)
-{
 }
 
 static void on_connect(nw_ses *ses, bool result)
@@ -59,9 +52,11 @@ static void on_timer(nw_timer *timer, void *privdata)
 
     double now = rpc_monotonic_time();
     if (now - clt->last_heartbeat > RPC_HEARTBEAT_TIMEOUT) {
-        /* this server answers no more: on to the next one */
+        /* this server answers no more: on to the next one, unless
+         * on_close, which is called from within, stopped the client */
         nw_clt_stop(clt->raw_clt);
-        nw_clt_start(clt->raw_clt);
+        if (clt->started)
+            nw_clt_start(clt->raw_clt);
     } else {
         rpc_pkg pkg;
         memset(&pkg, 0, sizeof(pkg));
@@ -71,7 +66,7 @@ static void on_timer(nw_timer *timer, void *privdata)
     }
 }
 
-rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type)
+rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
 {
     if (cfg->name == NULL)
         return NULL;
@@ -79,16 +74,20 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type)
         return NULL;
     if (type->on_recv_pkg == NULL)
         return NULL;
+    /* a heartbeat is a header */
+    if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
 
     nw_clt_cfg raw_cfg;
     memset(&raw_cfg, 0, sizeof(raw_cfg));
     raw_cfg.addr_count = cfg->addr_count;
     raw_cfg.addrs = cfg->addrs;
     raw_cfg.sock_type = cfg->sock_type;
+    raw_cfg.buf_limit = cfg->buf_limit;
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reconnect_timeout = cfg->reconnect_timeout;
-    raw_cfg.max_pkg_size = RPC_MAX_PKG_SIZE;
+    raw_cfg.max_pkg_size = cfg->max_pkg_size;
 
     nw_clt_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
@@ -96,20 +95,25 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type)
     raw_type.on_connect = on_connect;
     raw_type.on_close = on_close;
     raw_type.on_recv_pkg = on_recv_pkg;
-    raw_type.on_error_msg = on_error_msg;
+    raw_type.on_error_msg = type->on_error_msg;
 
     rpc_clt *clt = malloc(sizeof(rpc_clt));
-    assert(clt != NULL);
+    if (clt == NULL)
+        return NULL;
     memset(clt, 0, sizeof(rpc_clt));
-
-    clt->raw_clt = nw_clt_create(&raw_cfg, &raw_type, clt);
-    if (clt->raw_clt == NULL) {
+    clt->privdata = privdata;
+    clt->name = strdup(cfg->name);
+    if (clt->name == NULL) {
         free(clt);
         return NULL;
     }
 
-    clt->name = strdup(cfg->name);
-    assert(clt->name != NULL);
+    clt->raw_clt = nw_clt_create(&raw_cfg, &raw_type, clt);
+    if (clt->raw_clt == NULL) {
+        free(clt->name);
+        free(clt);
+        return NULL;
+    }
 
     nw_timer_set(&clt->timer, RPC_HEARTBEAT_INTERVAL, true, on_timer, clt);
     clt->on_recv_pkg = type->on_recv_pkg;
@@ -125,18 +129,17 @@ int rpc_clt_start(rpc_clt *clt)
     if (ret < 0) {
         return ret;
     }
+    clt->started = true;
     nw_timer_start(&clt->timer);
     return 0;
 }
 
 int rpc_clt_stop(rpc_clt *clt)
 {
-    int ret = nw_clt_stop(clt->raw_clt);
-    if (ret < 0) {
-        return ret;
-    }
+    /* first: on_close is called from within nw_clt_stop */
+    clt->started = false;
     nw_timer_stop(&clt->timer);
-    return 0;
+    return nw_clt_stop(clt->raw_clt);
 }
 
 int rpc_clt_send(rpc_clt *clt, rpc_pkg *pkg)

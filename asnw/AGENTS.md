@@ -21,10 +21,11 @@ it; do not guess a signature.
 |---|---|---|
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
-| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (or several processes, see "Several workers" below) |
+| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough, and the connections reach each other or share data (a service without global state runs as several processes instead, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
+| `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the keys among several exes (the orders of one user in a matching engine, behind a hub) |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
 | `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
@@ -98,7 +99,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    client, timer, job pool) belongs to that thread and its callbacks run
    there, inside `nw_loop_run`. Never touch an object of another thread.
    The functions that may be called from any thread say so in their
-   header: `nw_job_add`, `nw_hub_send` / `close` / `shutdown` /
+   header: `nw_job_add`, `nw_exe_add`, `nw_hub_send` / `close` / `shutdown` /
    `broadcast` / `run`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
    functions.
 
@@ -114,7 +115,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 
 4. **What a callback is given is only valid inside the callback.** The
    `data` of `on_recv_pkg`, a `nw_http_request` and everything it points to
-   (parsed in place), a `nw_req_response`, a `nw_job_entry`. Copy what you keep.
+   (parsed in place), a `nw_req_response`, a `nw_job_entry`, the `data` of
+   `on_task`. Copy what you keep.
 
 5. **`decode_pkg` only tells where a message ends.** It must not send,
    close, or keep state about the connection. A message it accepts goes to
@@ -141,10 +143,12 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    client only ever uses the first server of its list.
 
 10. **Release order.** Release what adds work before what does it: a hub
-    or server before the `nw_job` its callbacks add to. `nw_loop_release`
-    comes last. A thread of your own that used the library calls it
-    before it exits; on the main thread it is also what stops the threads
-    of `nw_dns` and `nw_req`.
+    or server before the `nw_job` its callbacks add to. A hub and the
+    `nw_exe` that answers through it need each other: `nw_exe_stop`, then
+    release the hub, then the exe. `nw_loop_release` comes last. A thread
+    of your own that used the library calls it before it exits; on the
+    main thread it is also what stops the threads of `nw_dns` and
+    `nw_req`.
 
 11. **Per connection data** is `ses->privdata`. It comes from
     `on_privdata_alloc` / `on_privdata_free` in `nw_svr_type`, or, in a
@@ -179,14 +183,35 @@ the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
 given to it on the worker of the connection, in place of being sent as it
 is.
 
+`nw_exe` is for work that needs several cpus but where requests for the
+same thing have to be done in order (the orders of one user in a matching
+engine). A key says what the same thing is; the keys are divided among
+several `nw_exe`, each a thread with a loop of its own, and a request goes
+to the exe of its key. One key is then always done by the same thread, in
+order, without a lock or a queue for each key, and different keys at the
+same time. What belongs to one key needs no lock; what the keys share (the
+order book of a market, where the orders of all users meet) is still
+shared and the program's to lock. One exe alone is the case where nothing
+is shared. Work that blocks is for `nw_job`, not for an exe.
+
+A worker hands the request over with `nw_exe_add(exe, data, size)`, which
+copies the bytes into the queue of the exe; `on_task` runs on the thread
+of the exe with that copy, one task at a time and in order, does the work
+and answers with `nw_hub_send` by id. Nothing comes back to the worker.
+`nw_exe_add` returns -1 when the queue (`queue_size` bytes) is full or the
+exe was stopped; `nw_exe_pending` is the number of tasks that wait.
+
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
 runs on the main thread.
 
 The workers can be processes instead: with `reuse_port` set in the cfg,
-every process has a server of its own on the same port. Fork before
-anything of the library is used: a child does not take the threads of its
-parent along.
+every process has a server of its own on the same port. This is the first
+choice for a service without global state: the data of each process is
+its own, so nothing is locked and there is no concurrency to think about.
+Threads are for connections that have to reach each other or use the same
+data in memory. Fork before anything of the library is used: a child does
+not take the threads of its parent along.
 
 ## Decisions that are not bugs
 
@@ -222,6 +247,14 @@ them again without a new reason:
 - **`nw_ses_send` takes one block, and per connection data comes from
   `on_privdata_alloc`.** A send of several parts and a `privdata_size`
   were left out: a second way to do one thing.
+- **A `nw_exe` is one thread and brings nothing back.** No `thread_count`:
+  the program creates several and chooses one, as only it knows what
+  belongs together. No `on_finish`: an answer is a message of its own, by
+  id. A task is bytes copied into a queue of fixed size, not a pointer:
+  nothing is allocated for it, and nothing has to be freed on another
+  thread. The queue takes no lock, but what makes it fast is that the
+  thread does not sleep between tasks (`spin_timeout`), not the missing
+  lock.
 - **`nw_dns` and `nw_req` start two threads for each loop thread that uses
   them**, not one pool for all: loop threads share nothing.
 - **A struct is cast from the libev watcher that is its first member**
@@ -270,6 +303,7 @@ Words that mean one thing each:
 | `ses` | A connection, in the names of a server | `ses_count` |
 | `post` | The HTTP method | `nw_req_post` |
 | `run` | To have a function called on the worker threads | `nw_hub_run` |
+| `task` | What a `nw_exe` is given to do: bytes of the program, copied | `nw_exe_add`, `on_task` |
 
 ## Changing the library
 
@@ -295,11 +329,14 @@ make lint             gcc -Wextra and cppcheck
 make check-asan T=t_echo      one test only
 ```
 
-A change is not done until all of them pass, and their output has been
-read: a sanitizer report is a failure even when the test itself passes.
-Anything with threads is run several times under TSan. A fix comes with a
-test in `unittest/t_*.c` that fails without it; a new module comes with
-tests and a paragraph in `README.md`.
+After a change, run the tests of what it touches (`T=<test>`), in the
+modes that can tell: anything with threads several times under TSan,
+anything that allocates under ASan and valgrind. Read their output: a
+sanitizer report is a failure even when the test itself passes. All of
+the tests in every mode take a long time; that run is for when it is
+asked for, not for every change. A fix comes with a test in
+`unittest/t_*.c` that fails without it; a new module comes with tests and
+a paragraph in `README.md`.
 
 Things the code depends on that are easy to break:
 
@@ -317,4 +354,5 @@ Things the code depends on that are easy to break:
   threads of the program.
 - Code that runs on a worker thread (`on_job` of `nw_job`, and the inside
   of `nw_dns` and `nw_req`) uses nothing of the library but what it was
-  given.
+  given. The thread of a `nw_exe` is not one of those: it is a loop thread,
+  and its callbacks may use all of the library.

@@ -7,7 +7,7 @@ build=$1
 total=0
 covered=0
 printf '%-22s %8s %7s\n' file lines covered
-for src in asnw/*.c wrapper/ut_*.c; do
+for src in asnw/*.c rpc/ut_*.c; do
     obj=$build/${src%.c}.o
     [[ -f ${obj%.o}.gcda ]] || continue
     line=$(gcov -n -o "$(dirname "$obj")" "$src" 2>/dev/null | grep -A1 "File '$src'" | grep 'Lines executed')

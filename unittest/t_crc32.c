@@ -1,5 +1,5 @@
 /*
- * wrapper/ut_crc32: the 8 bytes at a time implementation gives the standard
+ * rpc/ut_crc32: the 8 bytes at a time implementation gives the standard
  * CRC-32, for every length around the 8 byte steps and every alignment of
  * the buffer.
  */

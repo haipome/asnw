@@ -1,0 +1,170 @@
+/*
+ * Description: ut_rpc server, a nw_svr speaking rpc_pkg
+ *     History: yang@haipo.me, 2016/03/29, create
+ */
+
+# include <stdlib.h>
+# include <string.h>
+
+# include "ut_rpc_svr.h"
+
+static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
+{
+    struct rpc_pkg pkg;
+    memcpy(&pkg, data, RPC_PKG_HEAD_SIZE);
+    pkg.ext = data + RPC_PKG_HEAD_SIZE;
+    pkg.body = pkg.ext + pkg.ext_size;
+
+    if (pkg.command == RPC_CMD_HEARTBEAT) {
+        /* answer it: a reply with the same sequence and nothing else, so
+         * what the client put into ext and body is not sent back. that it
+         * arrived is what keeps the connection alive: the idle timeout of
+         * the nw_svr underneath counts silence */
+        if (ses->ses_type != NW_SES_TYPE_COMMON)
+            return;
+        pkg.pkg_type = RPC_PKG_TYPE_REPLY;
+        pkg.ext_size = 0;
+        pkg.body_size = 0;
+        rpc_send(ses, &pkg);
+        return;
+    }
+
+    rpc_svr_of(ses)->on_recv_pkg(ses, &pkg);
+}
+
+static void on_open(nw_ses *ses)
+{
+    rpc_svr *svr = rpc_svr_of(ses);
+    if (svr->on_open)
+        svr->on_open(ses);
+}
+
+static int on_thread_start(nw_hub *hub, uint32_t index)
+{
+    rpc_svr *svr = hub->privdata;
+    return svr->on_thread_start(svr, index);
+}
+
+static void on_thread_stop(nw_hub *hub, uint32_t index)
+{
+    rpc_svr *svr = hub->privdata;
+    svr->on_thread_stop(svr, index);
+}
+
+rpc_svr *rpc_svr_of(nw_ses *ses)
+{
+    /* the nw_svr of every thread has the rpc_svr as its privdata */
+    return ((nw_svr *)ses->svr)->privdata;
+}
+
+rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
+{
+    if (type->on_recv_pkg == NULL)
+        return NULL;
+    /* a heartbeat is a header */
+    if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
+
+    rpc_svr *svr = malloc(sizeof(rpc_svr));
+    if (svr == NULL)
+        return NULL;
+    memset(svr, 0, sizeof(rpc_svr));
+    /* before any thread is started that reads them */
+    svr->privdata = privdata;
+    svr->on_recv_pkg = type->on_recv_pkg;
+    svr->on_open = type->on_open;
+    svr->on_thread_start = type->on_thread_start;
+    svr->on_thread_stop = type->on_thread_stop;
+
+    nw_svr_type raw_type;
+    memset(&raw_type, 0, sizeof(raw_type));
+    raw_type.decode_pkg = rpc_decode;
+    raw_type.on_close = type->on_close;
+    raw_type.on_open = on_open;
+    raw_type.on_error_msg = type->on_error_msg;
+    raw_type.on_recv_pkg = on_recv_pkg;
+
+    nw_svr_cfg raw_cfg;
+    memset(&raw_cfg, 0, sizeof(raw_cfg));
+    raw_cfg.bind_count = cfg->bind_count;
+    raw_cfg.binds = cfg->binds;
+    raw_cfg.max_pkg_size = cfg->max_pkg_size;
+    raw_cfg.buf_limit = cfg->buf_limit;
+    raw_cfg.read_mem = cfg->read_mem;
+    raw_cfg.write_mem = cfg->write_mem;
+    raw_cfg.reuse_port = cfg->reuse_port;
+    /* a client sends a heartbeat every RPC_HEARTBEAT_INTERVAL: one that is
+     * silent for RPC_HEARTBEAT_TIMEOUT is gone */
+    raw_cfg.idle_timeout = RPC_HEARTBEAT_TIMEOUT;
+
+    if (cfg->thread_count == 0) {
+        svr->raw_svr = nw_svr_create(&raw_cfg, &raw_type, svr);
+    } else {
+        /* the nw_svr of every worker gets svr as its privdata, so the
+         * callbacks above are the same on a worker thread */
+        nw_hub_cfg hub_cfg;
+        memset(&hub_cfg, 0, sizeof(hub_cfg));
+        hub_cfg.svr = raw_cfg;
+        hub_cfg.thread_count = cfg->thread_count;
+        hub_cfg.queue_limit = cfg->queue_limit;
+        nw_hub_type hub_type;
+        memset(&hub_type, 0, sizeof(hub_type));
+        hub_type.svr = raw_type;
+        if (type->on_thread_start)
+            hub_type.on_thread_start = on_thread_start;
+        if (type->on_thread_stop)
+            hub_type.on_thread_stop = on_thread_stop;
+        svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);
+    }
+    if (svr->raw_svr == NULL && svr->hub == NULL) {
+        free(svr);
+        return NULL;
+    }
+
+    return svr;
+}
+
+int rpc_svr_start(rpc_svr *svr)
+{
+    if (svr->hub)
+        return nw_hub_start(svr->hub);
+    return nw_svr_start(svr->raw_svr);
+}
+
+int rpc_svr_stop(rpc_svr *svr)
+{
+    if (svr->hub)
+        return nw_hub_stop(svr->hub);
+    return nw_svr_stop(svr->raw_svr);
+}
+
+void rpc_svr_release(rpc_svr *svr)
+{
+    if (svr->hub) {
+        nw_hub_release(svr->hub);
+    } else {
+        nw_svr_release(svr->raw_svr);
+    }
+    free(svr);
+}
+
+void rpc_svr_close(rpc_svr *svr, nw_ses *ses)
+{
+    nw_svr_close(ses->svr, ses);
+}
+
+int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg)
+{
+    uint32_t size;
+    void *data = rpc_pack(pkg, &size);
+    if (data == NULL)
+        return -1;
+    return rpc_svr_send_raw(svr, id, data, size);
+}
+
+int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)
+{
+    if (svr->hub)
+        return nw_hub_send(svr->hub, id, data, size);
+    return nw_svr_send(svr->raw_svr, id, data, size);
+}
