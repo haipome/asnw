@@ -218,6 +218,8 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 }
 ```
 
+`rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads.
+
 With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr` of a connection is `ses->svr`. At the end the server and the exe need each other: `nw_exe_stop`, then `rpc_svr_release`, then `nw_exe_release`. Stream and seqpacket addresses only, as for any hub. `queue_limit` in the cfg is the one of the hub: how many bytes may wait for one worker.
 
 ## Heartbeats

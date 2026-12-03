@@ -274,11 +274,22 @@ int main(void)
     for (int i = 0; i < CLIENTS; ++i)
         CHECK_EQ(clients[i].pushes, 1);
 
+    /* the same with a packet put together in a buffer of the sender */
+    char wire[RPC_PKG_HEAD_SIZE + 4];
+    memcpy(wire + RPC_PKG_HEAD_SIZE, "push", 4);
+    push.body = wire + RPC_PKG_HEAD_SIZE;
+    CHECK_EQ(rpc_pack_head(&push, wire), 0);
+    for (int i = 0; i < CLIENTS; ++i)
+        CHECK_EQ(rpc_svr_send_raw(svr, clients[i].id, wire, sizeof(wire)), 0);
+    WAIT(SUM(pushes) == 2 * CLIENTS);
+    for (int i = 0; i < CLIENTS; ++i)
+        CHECK_EQ(clients[i].pushes, 2);
+
     /* longer than RPC_HEARTBEAT_TIMEOUT: the workers answer the heartbeats */
     ut_run_for(RPC_HEARTBEAT_TIMEOUT + 1.0);
     CHECK_EQ(SUM(closes), 0);
     CHECK_EQ(GET(svr_closes), 0);
-    CHECK_EQ(SUM(pushes), CLIENTS);
+    CHECK_EQ(SUM(pushes), 2 * CLIENTS);
     for (int i = 0; i < CLIENTS; ++i)
         CHECK(rpc_clt_connected(clients[i].clt));
 

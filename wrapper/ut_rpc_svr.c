@@ -134,13 +134,15 @@ int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg)
     void *data = rpc_pack(pkg, small, sizeof(small), &size);
     if (data == NULL)
         return -1;
-    int ret;
-    if (svr->hub) {
-        ret = nw_hub_send(svr->hub, id, data, size);
-    } else {
-        ret = nw_svr_send(svr->raw_svr, id, data, size);
-    }
+    int ret = rpc_svr_send_raw(svr, id, data, size);
     if (data != small)
         free(data);
     return ret;
+}
+
+int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)
+{
+    if (svr->hub)
+        return nw_hub_send(svr->hub, id, data, size);
+    return nw_svr_send(svr->raw_svr, id, data, size);
 }

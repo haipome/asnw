@@ -147,6 +147,17 @@ int main(void)
     ut_run_for(0.1);
     CHECK_EQ(pushes, 1);
 
+    /* the same with a packet put together in a buffer of the sender: the
+     * header in front of a body that is there already */
+    char wire[RPC_PKG_HEAD_SIZE + 4];
+    memcpy(wire + RPC_PKG_HEAD_SIZE, "push", 4);
+    push.body = wire + RPC_PKG_HEAD_SIZE;
+    CHECK_EQ(rpc_pack_head(&push, wire), 0);
+    CHECK_EQ(rpc_svr_send_raw(the_svr, svr_ses_id, wire, sizeof(wire)), 0);
+    CHECK_EQ(rpc_svr_send_raw(the_svr, svr_ses_id + 1000, wire, sizeof(wire)), -1);
+    ut_run_for(0.1);
+    CHECK_EQ(pushes, 2);
+
     /* without a checksum: request, reply and the heartbeats in between
      * are sent with a crc32 of 0 and taken as they are */
     rpc_set_checksum(false);

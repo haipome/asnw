@@ -99,5 +99,11 @@ void rpc_svr_close(rpc_svr *svr, nw_ses *ses);
  * -1 if the packet is too big, the connection is gone (where that can be
  * known), or there is no room to queue it (see nw_hub_send) */
 int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg);
+/* the same for a packet that is put together already: data is size bytes
+ * as they go over the wire, one whole packet or several, made with
+ * rpc_pack or with rpc_pack_head in front of ext and body. nothing is
+ * checked: bytes that are not whole packets break the connection for the
+ * peer. threads and return value as for rpc_svr_send */
+int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size);
 
 # endif
