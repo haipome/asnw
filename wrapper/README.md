@@ -90,7 +90,7 @@ int main(void)
     if (nw_sock_addr_parse("tcp@127.0.0.1:4000", &bind.addr, &bind.sock_type) < 0)
         return 1;
 
-    nw_svr_cfg cfg;
+    rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.bind_count = 1;
     cfg.binds = &bind;
@@ -99,7 +99,7 @@ int main(void)
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
 
-    rpc_svr *svr = rpc_svr_create(&cfg, &type, 0);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type);
     if (svr == NULL || rpc_svr_start(svr) < 0)
         return 1;
     nw_loop_run();
@@ -107,7 +107,7 @@ int main(void)
 }
 ```
 
-The config is a plain `nw_svr_cfg`, so a server can listen on several addresses of different types. `rpc_svr_create` overwrites two of its fields: `max_pkg_size` (1M) and `idle_timeout` (3 seconds, see Heartbeats). `on_open` and `on_close` are optional and behave as in `nw_svr`. The last argument is the number of worker threads, 0 for none: see "Several threads" below.
+The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. The size of a packet (1M at most) and the idle timeout (3 seconds, see Heartbeats) are fixed and not in the cfg. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
 
 `svr->raw_svr` is the `nw_svr` underneath, for everything `rpc_svr` does not wrap: finding a connection by id, walking the connections, flow control. To push to a client, keep its `ses->id` and send when there is something to say:
 
@@ -190,7 +190,7 @@ if (entry) {
 
 ## Several threads
 
-`rpc_svr_create(&cfg, &type, 4)` runs the server on a `nw_hub` with 4 worker threads: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
+`cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http` and `nw_ws`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
 
 To answer from another thread, keep `ses->id` and call `rpc_svr_send(svr, id, &pkg)`: it puts the packet together where it is called and hands the bytes to the thread of the connection. That is how a request is given to a thread that owns the state all requests act on, a `nw_exe`, and answered from there:
 
@@ -218,7 +218,7 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 }
 ```
 
-With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr` of a connection is `ses->svr`. At the end the server and the exe need each other: `nw_exe_stop`, then `rpc_svr_release`, then `nw_exe_release`. Stream and seqpacket addresses only, as for any hub.
+With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr` of a connection is `ses->svr`. At the end the server and the exe need each other: `nw_exe_stop`, then `rpc_svr_release`, then `nw_exe_release`. Stream and seqpacket addresses only, as for any hub. `queue_limit` in the cfg is the one of the hub: how many bytes may wait for one worker.
 
 ## Heartbeats
 

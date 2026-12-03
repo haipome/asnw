@@ -1,5 +1,5 @@
 /*
- * wrapper/ut_rpc on threads: rpc_svr_create with a thread_count.
+ * wrapper/ut_rpc on threads: a rpc_svr with thread_count in its cfg.
  *
  * - the callbacks run on the worker threads, with the rpc_svr at hand as
  *   before, and rpc_send answers from there
@@ -216,15 +216,16 @@ int main(void)
 
     nw_svr_bind bind;
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
-    nw_svr_cfg cfg;
+    rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.bind_count = 1;
     cfg.binds = &bind;
+    cfg.thread_count = THREADS;
     rpc_svr_type st;
     memset(&st, 0, sizeof(st));
     st.on_recv_pkg = svr_on_recv_pkg;
     st.on_close = svr_on_close;
-    svr = rpc_svr_create(&cfg, &st, THREADS);
+    svr = rpc_svr_create(&cfg, &st);
     CHECK(svr != NULL);
     CHECK(svr->hub != NULL && svr->raw_svr == NULL);
     CHECK_EQ(rpc_svr_start(svr), 0);

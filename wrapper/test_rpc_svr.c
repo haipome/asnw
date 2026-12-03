@@ -46,7 +46,7 @@ int main(int argc, char *argv[])
         }
     }
 
-    nw_svr_cfg cfg;
+    rpc_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.bind_count = bind_count;
     cfg.binds = binds;
@@ -57,7 +57,7 @@ int main(int argc, char *argv[])
     type.on_open = on_open;
     type.on_close = on_close;
 
-    rpc_svr *svr = rpc_svr_create(&cfg, &type, 0);
+    rpc_svr *svr = rpc_svr_create(&cfg, &type);
     if (svr == NULL)
         error(1, errno, "rpc_svr_create fail");
     rpc_svr_start(svr);

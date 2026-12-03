@@ -222,17 +222,16 @@ static void *run(void *arg)
     for (int i = 0; i < 20; ++i)
         CHECK_EQ(nw_job_add(w->job, i, w), 0);
 
-    nw_svr_cfg rscfg;
+    rpc_svr_cfg rscfg;
     memset(&rscfg, 0, sizeof(rscfg));
     nw_svr_bind rbind;
     CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &rbind.addr, &rbind.sock_type), 0);
     rscfg.bind_count = 1;
     rscfg.binds = &rbind;
-    rscfg.max_pkg_size = RPC_MAX_PKG_SIZE;
     rpc_svr_type rst;
     memset(&rst, 0, sizeof(rst));
     rst.on_recv_pkg = rpc_svr_on_recv_pkg;
-    w->rsvr = rpc_svr_create(&rscfg, &rst, 0);
+    w->rsvr = rpc_svr_create(&rscfg, &rst);
     CHECK(w->rsvr != NULL);
     CHECK_EQ(rpc_svr_start(w->rsvr), 0);
     CHECK_EQ(nw_sock_local_addr(w->rsvr->raw_svr->binds[0].sockfd, &addr), 0);

@@ -20,7 +20,7 @@
  * and reply with rpc_send(ses, &pkg). ses->privdata is not used by rpc_svr
  * and starts as NULL. the session lifetime rules of nw_svr.h apply.
  *
- * with a thread_count the server runs on a nw_hub (see nw_hub.h): the
+ * with thread_count in the cfg the server runs on a nw_hub (see nw_hub.h): the
  * thread that created it accepts, every connection lives on one of
  * thread_count worker threads, and the callbacks run there, for different
  * connections at the same time. what they share is yours to lock, or to
@@ -28,6 +28,31 @@
  * the connection; from any other thread, answer by id with rpc_svr_send.
  * stream and seqpacket binds only.
  */
+
+typedef struct rpc_svr_cfg {
+    /* number of entries in binds, at least 1 */
+    uint32_t bind_count;
+    /* the addresses to listen on */
+    nw_svr_bind *binds;
+    /* max number of bufs (of RPC_MAX_PKG_SIZE bytes) of data waiting to
+     * be sent on a connection, 0 for no limit. see nw_svr_cfg */
+    uint32_t buf_limit;
+    /* kernel receive and send buffer size of each connection (SO_RCVBUF,
+     * SO_SNDBUF), 0 to keep the system default. see nw_svr_cfg */
+    uint32_t read_mem;
+    uint32_t write_mem;
+    /* several servers, e.g. one per process, may listen on the same port
+     * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
+    bool reuse_port;
+    /* optional
+     *
+     * 0: no threads, everything runs on the thread that calls nw_loop_run.
+     * 1 and more: that many worker threads, see above */
+    uint32_t thread_count;
+    /* with threads: max bytes that may wait for one worker thread, see
+     * nw_hub_cfg. 0 means no limit */
+    size_t queue_limit;
+} rpc_svr_cfg;
 
 typedef struct rpc_svr_type {
     /* must
@@ -53,13 +78,11 @@ typedef struct rpc_svr {
     void (*on_open)(nw_ses *ses);
 } rpc_svr;
 
-/* create a server from a nw_svr_cfg. cfg->max_pkg_size is overwritten with
- * RPC_MAX_PKG_SIZE and cfg->idle_timeout with RPC_HEARTBEAT_TIMEOUT.
- * thread_count is the number of worker threads, 0 for none at all: the
- * server then runs on the thread that created it, as a plain nw_svr.
- * return NULL if on_recv_pkg is missing or nw_svr_create / nw_hub_create
- * fails */
-rpc_svr *rpc_svr_create(nw_svr_cfg *cfg, rpc_svr_type *type, uint32_t thread_count);
+/* create a server. a packet may be RPC_MAX_PKG_SIZE bytes, and a
+ * connection that is silent for RPC_HEARTBEAT_TIMEOUT seconds is closed:
+ * the two are not in the cfg. return NULL if on_recv_pkg is missing or
+ * nw_svr_create / nw_hub_create fails */
+rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type);
 /* bind and start accepting. return 0 or -1, see nw_svr_start */
 int rpc_svr_start(rpc_svr *svr);
 /* stop accepting new connections, see nw_svr_stop */

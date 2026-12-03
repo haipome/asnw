@@ -42,7 +42,7 @@ static void on_error_msg(nw_ses *ses, const char *msg)
 {
 }
 
-rpc_svr *rpc_svr_create(nw_svr_cfg *cfg, rpc_svr_type *type, uint32_t thread_count)
+rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type)
 {
     if (type->on_recv_pkg == NULL)
         return NULL;
@@ -62,20 +62,29 @@ rpc_svr *rpc_svr_create(nw_svr_cfg *cfg, rpc_svr_type *type, uint32_t thread_cou
     raw_type.on_error_msg = on_error_msg;
     raw_type.on_recv_pkg = on_recv_pkg;
 
-    cfg->max_pkg_size = RPC_MAX_PKG_SIZE;
+    nw_svr_cfg raw_cfg;
+    memset(&raw_cfg, 0, sizeof(raw_cfg));
+    raw_cfg.bind_count = cfg->bind_count;
+    raw_cfg.binds = cfg->binds;
+    raw_cfg.max_pkg_size = RPC_MAX_PKG_SIZE;
+    raw_cfg.buf_limit = cfg->buf_limit;
+    raw_cfg.read_mem = cfg->read_mem;
+    raw_cfg.write_mem = cfg->write_mem;
+    raw_cfg.reuse_port = cfg->reuse_port;
     /* a client sends a heartbeat every RPC_HEARTBEAT_INTERVAL: one that is
      * silent for RPC_HEARTBEAT_TIMEOUT is gone */
-    cfg->idle_timeout = RPC_HEARTBEAT_TIMEOUT;
+    raw_cfg.idle_timeout = RPC_HEARTBEAT_TIMEOUT;
 
-    if (thread_count == 0) {
-        svr->raw_svr = nw_svr_create(cfg, &raw_type, svr);
+    if (cfg->thread_count == 0) {
+        svr->raw_svr = nw_svr_create(&raw_cfg, &raw_type, svr);
     } else {
         /* the nw_svr of every worker gets svr as its privdata, so the
          * callbacks above are the same on a worker thread */
         nw_hub_cfg hub_cfg;
         memset(&hub_cfg, 0, sizeof(hub_cfg));
-        hub_cfg.svr = *cfg;
-        hub_cfg.thread_count = thread_count;
+        hub_cfg.svr = raw_cfg;
+        hub_cfg.thread_count = cfg->thread_count;
+        hub_cfg.queue_limit = cfg->queue_limit;
         nw_hub_type hub_type;
         memset(&hub_type, 0, sizeof(hub_type));
         hub_type.svr = raw_type;
