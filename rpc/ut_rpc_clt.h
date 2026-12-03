@@ -37,6 +37,10 @@ typedef struct rpc_clt_cfg {
      * one that announces more ends the connection. at least
      * RPC_PKG_HEAD_SIZE. see nw_clt_cfg */
     uint32_t max_pkg_size;
+    /* max number of bufs (of max_pkg_size bytes) of data waiting to be
+     * sent to the server, 0 for no limit: rpc_clt_send fails beyond that.
+     * see nw_clt_cfg */
+    uint32_t buf_limit;
     /* see nw_clt_cfg */
     uint32_t read_mem;
     uint32_t write_mem;

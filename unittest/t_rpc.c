@@ -132,8 +132,11 @@ int main(void)
     ccfg.max_pkg_size = RPC_PKG_HEAD_SIZE - 1;
     CHECK(rpc_clt_create(&ccfg, &ct) == NULL);
     ccfg.max_pkg_size = MAX_PKG;
+    /* passed on to the nw_clt, as the limit of what may wait to be sent */
+    ccfg.buf_limit = 16;
     clt = rpc_clt_create(&ccfg, &ct);
     CHECK(clt != NULL);
+    CHECK_EQ(clt->raw_clt->ses.write_buf->limit, 16);
     CHECK_EQ(rpc_clt_start(clt), 0);
 
     /* a connection that sends no heartbeat, next to the real client */
