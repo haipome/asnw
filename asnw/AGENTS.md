@@ -21,7 +21,7 @@ it; do not guess a signature.
 |---|---|---|
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
-| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough (or several processes, see "Several workers" below) |
+| `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough, and the connections reach each other or share data (a service without global state runs as several processes instead, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
@@ -206,9 +206,12 @@ For blocking work on a hub, create one `nw_job` on the main thread, call
 runs on the main thread.
 
 The workers can be processes instead: with `reuse_port` set in the cfg,
-every process has a server of its own on the same port. Fork before
-anything of the library is used: a child does not take the threads of its
-parent along.
+every process has a server of its own on the same port. This is the first
+choice for a service without global state: the data of each process is
+its own, so nothing is locked and there is no concurrency to think about.
+Threads are for connections that have to reach each other or use the same
+data in memory. Fork before anything of the library is used: a child does
+not take the threads of its parent along.
 
 ## Decisions that are not bugs
 
