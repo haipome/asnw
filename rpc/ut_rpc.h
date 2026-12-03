@@ -113,11 +113,11 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
  * the calling thread, and that is what is returned: the bytes are good
  * until this thread calls rpc_pack, rpc_send or rpc_svr_send again, and
  * are not to be freed. the buffer grows to the biggest packet the thread
- * has sent, is given back after a packet of more than a megabyte, and
- * is freed when the thread ends. so ext and body must not point into
- * what an earlier rpc_pack returned. *size is set to the number of bytes.
- * return NULL if memory ran out, or if the sizes of ext and body do not
- * add up to a size of 32 bits.
+ * has sent and is freed when the thread ends. as it is replaced when it
+ * grows, ext and body must not point into what an earlier rpc_pack
+ * returned. *size is set to the number of bytes. return NULL if memory
+ * ran out, or if the sizes of ext and body do not add up to a size of 32
+ * bits.
  */
 void *rpc_pack(rpc_pkg *pkg, uint32_t *size);
 

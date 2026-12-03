@@ -99,13 +99,10 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
 }
 
 /* the buffer a packet is put together in before it is sent. every thread
- * that sends has one, so that threads can send at the same time. it grows
- * with the packets up to SEND_BUF_KEEP_SIZE; a bigger one is made for the
- * packet that needs it and given back when a small packet follows, so a
- * single big packet does not hold its memory for good. freed when the
- * thread ends */
-# define SEND_BUF_MIN_SIZE  (64 * 1024)
-# define SEND_BUF_KEEP_SIZE (1024 * 1024)
+ * that sends has one, so that threads can send at the same time: it grows
+ * to the biggest packet the thread has sent, and is freed when the thread
+ * ends */
+# define SEND_BUF_MIN_SIZE (64 * 1024)
 
 static __thread void *send_buf;
 static __thread size_t send_buf_size;
@@ -120,19 +117,14 @@ static void create_send_buf_key(void)
 
 static void *get_send_buf(size_t size)
 {
-    if (size <= send_buf_size && (send_buf_size <= SEND_BUF_KEEP_SIZE || size > SEND_BUF_KEEP_SIZE))
+    if (size <= send_buf_size)
         return send_buf;
 
-    size_t want = size;
-    if (size <= SEND_BUF_KEEP_SIZE) {
-        /* twice what is asked for, not to grow again for every packet
-         * that is a little bigger than the last */
-        want = size * 2;
-        if (want < SEND_BUF_MIN_SIZE)
-            want = SEND_BUF_MIN_SIZE;
-        if (want > SEND_BUF_KEEP_SIZE)
-            want = SEND_BUF_KEEP_SIZE;
-    }
+    /* twice what is asked for, not to grow again for every packet that
+     * is a little bigger than the last */
+    size_t want = size * 2;
+    if (want < SEND_BUF_MIN_SIZE)
+        want = SEND_BUF_MIN_SIZE;
     pthread_once(&send_buf_once, create_send_buf_key);
     if (!send_buf_key_ok)
         return NULL;
