@@ -503,6 +503,21 @@ int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size)
     return nw_ses_send(ses, data, size);
 }
 
+int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size)
+{
+    int count = 0;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr);
+    /* a send that fails closes that connection, and its on_close may close
+     * others: the iterator skips what is gone */
+    while ((ses = nw_svr_next(&iter)) != NULL) {
+        if (nw_ses_send(ses, data, size) == 0)
+            count++;
+    }
+    return count;
+}
+
 void nw_svr_iter_init(nw_svr_iterator *iter, nw_svr *svr)
 {
     nw_dict_iter_init(&iter->iter, svr->ses_dict);

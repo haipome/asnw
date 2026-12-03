@@ -355,6 +355,14 @@ nw_ses *nw_svr_get(nw_svr *svr, uint64_t id);
  * if the connection is gone or nw_ses_send failed (see there) */
 int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size);
 
+/* send to every connection of the server, on its thread. a connection
+ * that can't take it is closed on the spot, on_error_msg and on_close
+ * being called before this returns, and the others still get it. so data
+ * must not be memory that those callbacks may change or free: a buffer
+ * that a send of theirs reuses, say. dgram binds have no connections and
+ * get nothing. return the number of connections it was sent to */
+int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size);
+
 /*
  * walk over the current connections of a server, in no particular order:
  *

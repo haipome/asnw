@@ -205,18 +205,11 @@ int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
     if (pkg->body_size)
         memcpy(data + RPC_PKG_HEAD_SIZE + pkg->ext_size, pkg->body, pkg->body_size);
 
-    int ret = 0;
+    int ret;
     if (svr->hub) {
         ret = nw_hub_broadcast(svr->hub, data, size);
     } else {
-        /* a connection closed on the way is skipped by the iterator */
-        nw_svr_iterator iter;
-        nw_ses *ses;
-        nw_svr_iter_init(&iter, svr->raw_svr);
-        while ((ses = nw_svr_next(&iter)) != NULL) {
-            if (nw_ses_send(ses, data, size) == 0)
-                ret++;
-        }
+        ret = nw_svr_broadcast(svr->raw_svr, data, size);
     }
     if (data != small)
         free(data);
