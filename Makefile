@@ -60,7 +60,7 @@ UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 all: lib examples tests
 lib: $(LIB) $(RPC_LIB)
 examples: $(EXAMPLES)
-tests: $(UT_BIN)
+tests: $(UT_BIN) $(B)/unittest/clock_jump.so
 
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -76,6 +76,12 @@ $(RPC_LIB): $(RPC_OBJ)
 
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# a preload library for t_clock_jump, built without the flags of the
+# variant: it is loaded into the test, not linked with it
+$(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c
+	@mkdir -p $(dir $@)
+	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 
 check: tests
 	@unittest/run.sh $(B) $(VARIANT) $(T)

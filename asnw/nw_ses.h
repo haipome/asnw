@@ -70,9 +70,9 @@ typedef struct nw_ses {
     /* the nw_svr this session belongs to, NULL for a nw_clt session */
     void *svr;
 
-    /* when data last arrived on this session, a time of the event loop
-     * (ev_now). `ev_now(nw_default_loop) - ses->active_time` is how long
-     * the peer has been silent */
+    /* when data last arrived on this session, a time of nw_loop_now (a
+     * monotonic clock, not a date). `nw_loop_now() - ses->active_time` is
+     * how long the peer has been silent */
     double active_time;
     /* timeouts of a nw_svr connection, managed by nw_svr: see
      * nw_svr_set_idle_timeout and nw_svr_set_deadline */

@@ -8,6 +8,8 @@
 # include <limits.h>
 # include <libgen.h>
 # include <pthread.h>
+# include <stdbool.h>
+# include <time.h>
 
 # include "nw_loop.h"
 
@@ -19,6 +21,12 @@ static __thread int breaking;
 static __thread ev_timer break_timer;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
+/* nw_loop_now: the value of this turn of the loop, and whether it has been
+ * read since the loop last waited */
+static __thread ev_prepare now_prepare;
+static __thread bool now_fresh;
+static __thread double now_value;
+
 static void fatal_error(const char *msg)
 {
     char exe_path[PATH_MAX] = "asnw";
@@ -29,6 +37,24 @@ static void fatal_error(const char *msg)
     openlog(basename(exe_path), LOG_PERROR | LOG_PID, LOG_DAEMON);
     syslog(LOG_ERR, "%s", msg);
     closelog();
+}
+
+/* the loop is about to wait: what is asked after it belongs to the next turn */
+static void on_now_prepare(struct ev_loop *loop, ev_prepare *w, int events)
+{
+    now_fresh = false;
+}
+
+double nw_loop_now(void)
+{
+    if (now_fresh)
+        return now_value;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    now_value = ts.tv_sec + ts.tv_nsec / 1e9;
+    /* kept only where a loop will mark it stale again */
+    now_fresh = initialized;
+    return now_value;
 }
 
 /* process wide */
@@ -48,6 +74,11 @@ void nw_loop_init(void)
     flag |= EVFLAG_FORKCHECK;
     pthread_once(&once, init_once);
     nw_default_loop = ev_loop_new(flag);
+    ev_prepare_init(&now_prepare, on_now_prepare);
+    ev_prepare_start(nw_default_loop, &now_prepare);
+    /* it does not keep nw_loop_run from returning */
+    ev_unref(nw_default_loop);
+    now_fresh = false;
     initialized = 1;
 }
 
@@ -77,9 +108,12 @@ void nw_loop_release(void)
 
     if (ev_is_active(&break_timer))
         ev_timer_stop(nw_default_loop, &break_timer);
+    ev_ref(nw_default_loop);
+    ev_prepare_stop(nw_default_loop, &now_prepare);
     ev_loop_destroy(nw_default_loop);
     nw_default_loop = NULL;
     initialized = 0;
+    now_fresh = false;
 }
 
 void nw_loop_run(void)

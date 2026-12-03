@@ -902,7 +902,7 @@ static void on_timeout(nw_ses *ses)
         nw_svr_close(svr->raw_svr, ses);
         return;
     }
-    double silence = ev_now(nw_default_loop) - ses->active_time;
+    double silence = nw_loop_now() - ses->active_time;
     if (silence >= svr->idle_timeout) {
         report(svr, ses, "idle too long");
         ws_close(ses, conn, NW_WS_CLOSE_GOING_AWAY, "idle timeout");

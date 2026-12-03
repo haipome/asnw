@@ -284,7 +284,9 @@ New names follow the ones that exist:
   (`nw_http_reply` / `nw_http_reply_id`, but `nw_svr_send`).
 - **Limits** are `max_<unit>_size` in a cfg and `NW_<MODULE>_MAX_<WHAT>` as
   constants; a default is `NW_<MODULE>_DEFAULT_<WHAT>`. Times are seconds
-  in a `double`, called `<what>_timeout` or `<what>_interval`.
+  in a `double`, called `<what>_timeout` or `<what>_interval`. Intervals
+  are measured with `nw_loop_now` (monotonic), never with `ev_now`, which
+  moves when the time of day is set.
 - **Parameters**: bytes are `data, size`, never `len`. The pointer of the
   user is `privdata`. An array is a plural with its count: `binds`,
   `bind_count`.

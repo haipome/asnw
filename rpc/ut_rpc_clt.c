@@ -5,18 +5,8 @@
 
 # include <stdlib.h>
 # include <string.h>
-# include <time.h>
 
 # include "ut_rpc_clt.h"
-
-/* the clock of the heartbeat: one that does not jump when the time of day
- * is set, as ev_now does */
-static double monotonic_time(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1000000000.0;
-}
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
@@ -27,7 +17,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 
     rpc_clt *clt= ses->privdata;
     if (pkg.command == RPC_CMD_HEARTBEAT) {
-        clt->last_heartbeat = monotonic_time();
+        clt->last_heartbeat = nw_loop_now();
         return;
     }
     clt->on_recv_pkg(ses, &pkg);
@@ -37,7 +27,7 @@ static void on_connect(nw_ses *ses, bool result)
 {
     rpc_clt *clt= ses->privdata;
     if (result)
-        clt->last_heartbeat = monotonic_time();
+        clt->last_heartbeat = nw_loop_now();
     if (clt->on_connect) {
         clt->on_connect(ses, result);
     }
@@ -60,7 +50,7 @@ static void on_timer(nw_timer *timer, void *privdata)
     if (clt->raw_clt->ses.sock_type == SOCK_DGRAM)
         return;
 
-    double now = monotonic_time();
+    double now = nw_loop_now();
     if (now - clt->last_heartbeat > clt->heartbeat_timeout) {
         /* this server answers no more: on to the next one, unless
          * on_close, which is called from within, stopped the client */

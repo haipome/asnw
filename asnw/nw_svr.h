@@ -221,7 +221,7 @@ typedef struct nw_svr_type {
      * with it, nothing else happens: close the connection here
      * (nw_svr_close, or nw_svr_shutdown after a last message), or
      * leave it open. left open and still silent, it times out again one
-     * idle timeout later; ev_now(nw_default_loop) - ses->active_time
+     * idle timeout later; nw_loop_now() - ses->active_time
      * tells for how long it has been silent in total. that makes
      * "ping after 20 seconds, give up after 60" a few lines.
      *
