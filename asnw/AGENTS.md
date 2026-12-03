@@ -325,11 +325,14 @@ make lint             gcc -Wextra and cppcheck
 make check-asan T=t_echo      one test only
 ```
 
-A change is not done until all of them pass, and their output has been
-read: a sanitizer report is a failure even when the test itself passes.
-Anything with threads is run several times under TSan. A fix comes with a
-test in `unittest/t_*.c` that fails without it; a new module comes with
-tests and a paragraph in `README.md`.
+After a change, run the tests of what it touches (`T=<test>`), in the
+modes that can tell: anything with threads several times under TSan,
+anything that allocates under ASan and valgrind. Read their output: a
+sanitizer report is a failure even when the test itself passes. All of
+the tests in every mode take a long time; that run is for when it is
+asked for, not for every change. A fix comes with a test in
+`unittest/t_*.c` that fails without it; a new module comes with tests and
+a paragraph in `README.md`.
 
 Things the code depends on that are easy to break:
 

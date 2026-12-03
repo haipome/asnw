@@ -6,7 +6,8 @@
  *   private data of the worker; on_thread_stop on the same thread, inside
  *   nw_job_release, before on_release
  * - an on_thread_start that returns -1 fails nw_job_create: the workers
- *   that had started are stopped, and every on_init gets its on_release
+ *   that had started are stopped, and every on_init gets its on_release.
+ *   the same when on_init fails for a later worker
  * - without on_init the two are given NULL
  * - nw_job_pending: the jobs that wait for a worker, not the one it has
  */
@@ -26,13 +27,15 @@ struct worker {
 
 static pthread_t main_thread;
 static struct worker workers[WORKERS];
-static int inited, fail_at = -1;
+static int inited, fail_at = -1, init_fail_at = -1;
 /* written on the workers */
 static int wrong, started, stopped, entered, finished, hold, plain;
 
 static void *on_init(void)
 {
     CHECK(pthread_equal(pthread_self(), main_thread));
+    if (inited == init_fail_at)
+        return NULL;
     return &workers[inited++];
 }
 
@@ -174,6 +177,19 @@ int main(void)
     for (int i = 0; i < WORKERS; ++i)
         CHECK_EQ(workers[i].released, 1);
     fail_at = -1;
+
+    /* the third worker gets no private data: the two that are running by
+     * then are waited for, stopped and released */
+    reset();
+    init_fail_at = 2;
+    CHECK(nw_job_create(&type, WORKERS) == NULL);
+    CHECK_EQ(inited, 2);
+    CHECK_EQ(GET(started), 2);
+    CHECK_EQ(GET(stopped), 2);
+    CHECK_EQ(workers[0].released, 1);
+    CHECK_EQ(workers[1].released, 1);
+    CHECK_EQ(workers[2].started + workers[2].released, 0);
+    init_fail_at = -1;
 
     /* without on_init there is no private data to give */
     nw_job_type plain_type;
