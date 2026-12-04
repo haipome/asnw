@@ -1,6 +1,5 @@
 /*
- * Description: a small http client: GET or POST without blocking the loop
- *     History: yang@haipo.me, 2026/11/26, create
+ * A small http client: GET or POST without blocking the loop.
  */
 
 # ifndef _NW_REQ_H_

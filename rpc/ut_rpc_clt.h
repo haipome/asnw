@@ -1,6 +1,5 @@
 /*
- * Description: ut_rpc client, a nw_clt speaking rpc_pkg
- *     History: yang@haipo.me, 2016/03/30, create
+ * ut_rpc client, a nw_clt speaking rpc_pkg.
  */
 
 # ifndef _UT_RPC_CLT_H_

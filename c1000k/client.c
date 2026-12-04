@@ -1,6 +1,5 @@
 /*
- * Description: c1000k test: client opening one million connections
- *     History: yang@haipo.me, 2016/03/21, create
+ * c1000k test: client opening one million connections.
  */
 
 # include <stdio.h>

@@ -1,6 +1,5 @@
 /*
- * Description: http server, HTTP/1.0 and HTTP/1.1 on top of nw_svr
- *     History: 2026/11/25, create
+ * HTTP server: HTTP/1.0 and HTTP/1.1 on top of nw_svr.
  */
 
 # ifndef _NW_HTTP_H_

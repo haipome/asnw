@@ -1,6 +1,5 @@
 /*
- * Description: server, listens on one or more addresses
- *     History: yang@haipo.me, 2016/03/20, create
+ * Server, listens on one or more addresses.
  */
 
 # ifndef _NW_SVR_H_

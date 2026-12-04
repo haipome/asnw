@@ -1,6 +1,5 @@
 /*
- * Description: network session, one socket with its buffers and callbacks
- *     History: yang@haipo.me, 2016/03/19, create
+ * Network session, one socket with its buffers and callbacks.
  */
 
 # ifndef _GNU_SOURCE

@@ -1,6 +1,5 @@
 /*
- * Description: example: echo server on any number of addresses
- *     History: yang@haipo.me, 2016/03/21, create
+ * Example: an echo server on any number of addresses.
  */
 
 # include <stdio.h>

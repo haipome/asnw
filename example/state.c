@@ -1,6 +1,5 @@
 /*
- * Description: example: nw_state add, modify, iterate and timeout
- *     History: yang@haipo.me, 2016/03/23, create
+ * Example: nw_state add, modify, iterate and timeout.
  */
 
 # include <stdio.h>

@@ -1,7 +1,8 @@
 /*
- * Description: example: a server that is several processes on one port.
- *              reuse_port_server 4 'tcp@127.0.0.1:1234'
- *              nc 127.0.0.1 1234          (in a few terminals)
+ * Example: a server that is several processes on one port.
+ *
+ *   reuse_port_server 4 'tcp@127.0.0.1:1234'
+ *   nc 127.0.0.1 1234          (in a few terminals)
  *
  * every worker is a process with a nw_svr of its own, listening on the same
  * address with reuse_port set, and the kernel gives each new connection to
@@ -14,8 +15,8 @@
  * connection; the parent starts another one, which takes its place on the
  * port.
  *
- * the three ways to have several workers, see "Several workers" in the
- * README: threads (hub_server.c), processes that each listen (this one),
+ * the three ways to have several workers, see "Threads or processes" in
+ * the README: threads (hub_server.c), processes that each listen (this one),
  * and processes that are handed their connections (listener_worker.c).
  */
 

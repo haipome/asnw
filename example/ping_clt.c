@@ -1,9 +1,9 @@
 /*
- * Description: example: nw_clt sending a ping every second, to one of
- *              the servers it is given: addresses or names of hosts
- *              ping_clt 'tcp@127.0.0.1:1234'
- *              ping_clt 'tcp@a.local:1234' 'tcp@b.local:1234' 
- *     History: yang@haipo.me, 2016/03/22, create
+ * Example: nw_clt sending a ping every second, to one of the servers it
+ * is given: addresses or names of hosts.
+ *
+ *   ping_clt 'tcp@127.0.0.1:1234'
+ *   ping_clt 'tcp@a.local:1234' 'tcp@b.local:1234'
  */
 
 # include <stdio.h>

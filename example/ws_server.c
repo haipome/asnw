@@ -1,6 +1,5 @@
 /*
- * Description: example: websocket server, a chat room
- *     History: 2026/11/25, create
+ * Example: a websocket server, a chat room.
  */
 
 # include <stdio.h>

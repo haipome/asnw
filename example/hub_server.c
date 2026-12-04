@@ -1,6 +1,5 @@
 /*
- * Description: example: a chat server on several threads, see nw_hub.h
- *     History: yang@haipo.me, 2026/11/25, create
+ * Example: a chat server on several threads, see nw_hub.h.
  *
  *   hub_server 4 'tcp@127.0.0.1:1234'
  *   nc 127.0.0.1 1234          (in a few terminals)

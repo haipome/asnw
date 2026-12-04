@@ -1,6 +1,5 @@
 /*
- * Description: websocket server (RFC 6455) on top of nw_svr
- *     History: 2026/11/25, create
+ * WebSocket server (RFC 6455) on top of nw_svr.
  */
 
 # ifndef _NW_WS_H_

@@ -1,6 +1,5 @@
 /*
- * Description: example: counters behind a nw_hub, each owned by one thread, see nw_exe.h
- *     History: yang@haipo.me, 2026/12/03, create
+ * Example: counters behind a nw_hub, each owned by one thread, see nw_exe.h.
  *
  *   exe_server 4 2 'tcp@127.0.0.1:1234'      4 network threads, 2 exes
  *   nc 127.0.0.1 1234

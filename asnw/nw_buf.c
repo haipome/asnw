@@ -1,6 +1,5 @@
 /*
- * Description: buffers: fixed size buf, buf pool, buf list and object cache
- *     History: yang@haipo.me, 2016/03/16, create
+ * Buffers: fixed size buf, buf pool, buf list and object cache.
  */
 
 # include <string.h>

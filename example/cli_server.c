@@ -1,9 +1,9 @@
 /*
- * Description: example: an echo server with a command line for the one
- *              who runs it.
- *              cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'
- *              nc 127.0.0.1 1234            the service, in a few terminals
- *              telnet 127.0.0.1 1235        the command line (or nc)
+ * Example: an echo server with a command line for the one who runs it.
+ *
+ *   cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'
+ *   nc 127.0.0.1 1234            the service, in a few terminals
+ *   telnet 127.0.0.1 1235        the command line (or nc)
  *
  * the second address is the command line. type help there, then:
  *

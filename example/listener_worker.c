@@ -1,6 +1,5 @@
 /*
- * Description: example: one listener process passes connections to worker processes
- *     History: yang@haipo.me, 2016/03/23, create
+ * Example: one listener process passes connections to worker processes.
  */
 
 # include <stdio.h>

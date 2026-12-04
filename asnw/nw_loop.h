@@ -1,6 +1,5 @@
 /*
- * Description: the event loop, a thin layer over libev
- *     History: yang@haipo.me, 2016/03/19, create
+ * The event loop, a thin layer over libev.
  */
 
 # ifndef _NW_LOOP_H_

@@ -1,6 +1,5 @@
 /*
- * Description: turn a host name into addresses, without blocking the loop
- *     History: yang@haipo.me, 2026/11/26, create
+ * Name lookups: turn a host name into addresses without blocking the loop.
  */
 
 # ifndef _NW_DNS_H_

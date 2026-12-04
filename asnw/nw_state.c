@@ -1,6 +1,5 @@
 /*
- * Description: table of pending states with timeout
- *     History: yang@haipo.me, 2016/03/22, create
+ * Table of pending states, each with a timeout.
  */
 
 # include <stdlib.h>

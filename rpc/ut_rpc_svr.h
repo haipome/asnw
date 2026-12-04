@@ -1,6 +1,5 @@
 /*
- * Description: ut_rpc server, a nw_svr speaking rpc_pkg
- *     History: yang@haipo.me, 2016/03/29, create
+ * ut_rpc server, a nw_svr speaking rpc_pkg.
  */
 
 # ifndef _UT_RPC_SVR_H_

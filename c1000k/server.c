@@ -1,6 +1,5 @@
 /*
- * Description: c1000k test: server listening on 100 ports
- *     History: yang@haipo.me, 2016/03/30, create
+ * c1000k test: server listening on 100 ports.
  */
 
 # include <stdio.h>

@@ -1,6 +1,5 @@
 /*
- * Description: checksum used by ut_rpc
- *     History: yang@haipo.me, 2016/03/29, create
+ * Checksum used by ut_rpc.
  */
 
 # ifndef _UT_CRC32_H_

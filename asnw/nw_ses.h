@@ -1,6 +1,5 @@
 /*
- * Description: network session, one socket with its buffers and callbacks
- *     History: yang@haipo.me, 2016/03/18, create
+ * Network session, one socket with its buffers and callbacks.
  */
 
 # ifndef _NW_SES_H_

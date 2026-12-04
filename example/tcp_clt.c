@@ -1,6 +1,5 @@
 /*
- * Description: plain socket client for trying a server: tcp
- *     History: yang@haipo.me, 2016/03/21, create
+ * Plain socket client for trying a server: tcp.
  */
 
 # include <stdio.h>

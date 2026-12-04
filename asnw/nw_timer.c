@@ -1,6 +1,5 @@
 /*
- * Description: timer, call a function after an interval, once or repeatedly
- *     History: yang@haipo.me, 2016/03/20, create
+ * Timer, call a function after an interval, once or repeatedly.
  */
 
 # include "nw_timer.h"

@@ -1,6 +1,5 @@
 /*
- * Description: ut_rpc, a simple rpc protocol on top of asnw: packet format
- *     History: yang@haipo.me, 2016/03/29, create
+ * ut_rpc, a simple rpc protocol on top of asnw: packet format.
  */
 
 # ifndef _UT_RPC_H_

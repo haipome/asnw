@@ -1,6 +1,5 @@
 /*
- * Description: client, keeps a connection to one of its servers
- *     History: yang@haipo.me, 2016/03/22, create
+ * Client, keeps a connection to one of its servers.
  */
 
 # include <stdio.h>

@@ -1,6 +1,5 @@
 /*
- * Description: thread pool, runs blocking work off the loop thread
- *     History: yang@haipo.me, 2016/04/17, create
+ * Thread pool, runs blocking work off the loop thread.
  */
 
 # include <stdlib.h>
