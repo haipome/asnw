@@ -211,7 +211,12 @@ choice for a service without global state: the data of each process is
 its own, so nothing is locked and there is no concurrency to think about.
 Threads are for connections that have to reach each other or use the same
 data in memory. Fork before anything of the library is used: a child does
-not take the threads of its parent along.
+not take the threads of its parent along, and shares every socket that was
+open. The one exception is a parent that ends at once, as in `daemon()`:
+the thread that forked is the one left in the child, and its loop gets an
+epoll of its own there (`nw_loop` calls `ev_loop_fork` from a
+`pthread_atfork` handler; `EVFLAG_FORKCHECK` is not used, it costs a
+`getpid` per turn of the loop).
 
 ## Decisions that are not bugs
 

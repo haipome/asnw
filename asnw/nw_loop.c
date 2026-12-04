@@ -73,9 +73,20 @@ double nw_loop_now(void)
 }
 
 /* process wide */
+/* in the child of a fork, on the thread that forked, the only one there:
+ * its loop gets a kernel state of its own at its next turn, instead of
+ * sharing the epoll of the parent. libev asks for it before the child uses
+ * the loop; EVFLAG_FORKCHECK would ask getpid at every turn instead */
+static void on_fork_child(void)
+{
+    if (initialized)
+        ev_loop_fork(nw_default_loop);
+}
+
 static void init_once(void)
 {
     ev_set_syserr_cb(fatal_error);
+    pthread_atfork(NULL, NULL, on_fork_child);
 }
 
 void nw_loop_init(void)
@@ -83,12 +94,10 @@ void nw_loop_init(void)
     if (initialized)
         return;
 
-    unsigned int flag = 0;
-    flag |= EVFLAG_AUTO;
-    flag |= EVFLAG_NOENV;
-    flag |= EVFLAG_FORKCHECK;
     pthread_once(&once, init_once);
-    nw_default_loop = ev_loop_new(flag);
+    /* the best backend there is (epoll), and not one that LIBEV_FLAGS in
+     * the environment asks for: select would stop at 1024 descriptors */
+    nw_default_loop = ev_loop_new(EVFLAG_NOENV);
     ev_prepare_init(&turn_prepare, on_turn_prepare);
     ev_prepare_start(nw_default_loop, &turn_prepare);
     /* it does not keep nw_loop_run from returning */
