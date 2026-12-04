@@ -32,7 +32,7 @@
  *   handshake    on_upgrade (optional): look at the request, accept or refuse
  *                on_open (optional): the connection is a websocket now
  *   messages     on_message, any number of times
- *   close        on_close (optional), only if the handshake succeeded
+ *   close        on_close (optional), only after on_open: the two come in pairs
  *
  * a port serves websocket only. a request that is not a valid upgrade gets
  * an http error (400, 403, 426) and the connection is closed.
@@ -174,8 +174,9 @@ typedef struct nw_ws_svr_type {
     void (*on_message)(nw_ses *ses, bool binary, void *data, size_t size);
     /* optional
      *
-     * called once when a connection that completed the handshake is
-     * closed, whatever the reason. nw_ws_privdata is still valid. the
+     * called once when a connection is closed, whatever the reason, if
+     * on_open was called for it (or would have been, when it is not set):
+     * a connection whose 101 could not be sent gets neither. nw_ws_privdata is still valid. the
      * connection itself is already out of the server: sending to it
      * returns -1 and a broadcast does not include it, so "tell the others
      * that this one left" is simply a broadcast from here */

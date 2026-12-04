@@ -147,6 +147,9 @@ static void accept_key(const char *key, char *accept)
 typedef struct nw_ws_conn {
     /* the handshake is done, frames from here on */
     bool upgraded;
+    /* the 101 went out and on_open was called (or would have been): only
+     * such a connection gets on_close, so that the two come in pairs */
+    bool opened;
     /* handshake: bytes already searched for the end of the request */
     uint32_t scanned;
     /* the frame decode_pkg just measured, for on_recv_pkg */
@@ -595,7 +598,7 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
     len += snprintf(response + len, sizeof(response) - len, "\r\n");
 
     /* upgraded before sending: if the send fails the connection is closed
-     * right there, and on_close and on_privdata_free have to run for it */
+     * right there, as one that has privdata to free but was never opened */
     nw_svr *raw_svr = ses->svr;
     uint64_t id = ses->id;
     conn->upgraded = true;
@@ -605,6 +608,7 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
     nw_svr_set_idle_timeout(raw_svr, ses, svr->ping_interval > 0 ? svr->ping_interval : svr->idle_timeout);
     if (nw_ses_send(ses, response, len) < 0 || nw_svr_get(raw_svr, id) != ses)
         return;
+    conn->opened = true;
     if (svr->type.on_open)
         svr->type.on_open(ses);
 }
@@ -840,7 +844,7 @@ static void on_close(nw_ses *ses)
 {
     nw_ws_svr *svr = nw_ws_svr_of(ses);
     nw_ws_conn *conn = ses->privdata;
-    if (conn->upgraded && svr->type.on_close)
+    if (conn->opened && svr->type.on_close)
         svr->type.on_close(ses);
     if (conn->privdata) {
         svr->type.on_privdata_free(svr, conn->privdata);

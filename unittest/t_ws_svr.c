@@ -50,6 +50,9 @@ static int on_upgrade(nw_ses *ses, nw_http_request *req)
     snprintf(user->token, sizeof(user->token), "%s", token ? token : "");
     /* nothing can be sent before the handshake is answered */
     CHECK_EQ(nw_ws_send_text(ses, "too early"), -1);
+    /* the 101 can't be sent: accepted, then closed at once */
+    if (strcmp(req->path, "/nowrite") == 0)
+        shutdown(ses->sockfd, SHUT_WR);
     return strcmp(req->path, "/deny") == 0 ? -1 : 0;
 }
 
@@ -261,6 +264,16 @@ int main(void)
     CHECK(client_closed(c, 3.0));
     client_free(c);
     CHECK_EQ(alloc_count, allocs + 1);
+    CHECK_EQ(free_count, alloc_count);
+    CHECK_EQ(open_count, opens);
+    CHECK_EQ(close_count, closes);
+    /* accepted, but the 101 does not go out: no on_open, and so no on_close
+     * either, only the privdata is freed */
+    c = client_new();
+    CHECK_EQ(client_handshake(c, "/nowrite", "", head, sizeof(head)), -1);
+    client_free(c);
+    ut_run_for(0.1);
+    CHECK_EQ(alloc_count, allocs + 2);
     CHECK_EQ(free_count, alloc_count);
     CHECK_EQ(open_count, opens);
     CHECK_EQ(close_count, closes);
