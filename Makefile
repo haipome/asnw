@@ -38,7 +38,7 @@ LDFLAGS_shrink := $(LDFLAGS_asan)
 
 CFLAGS  := $(CFLAGS_COMMON) $(CFLAGS_$(VARIANT))
 LDFLAGS := $(LDFLAGS_$(VARIANT))
-LDLIBS  := -lev -lpthread
+LDLIBS  := -lev -lpthread -lz
 
 LIB_SRC := $(wildcard asnw/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))
@@ -48,7 +48,7 @@ RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/libutrpc.a
 
-EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c) rpc/test_rpc_svr.c rpc/test_rpc_clt.c
+EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
 
 UT_SRC := $(wildcard unittest/*.c)
@@ -60,7 +60,7 @@ UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 all: lib examples tests
 lib: $(LIB) $(RPC_LIB)
 examples: $(EXAMPLES)
-tests: $(UT_BIN)
+tests: $(UT_BIN) $(B)/unittest/clock_jump.so
 
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -76,6 +76,12 @@ $(RPC_LIB): $(RPC_OBJ)
 
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# a preload library for t_clock_jump, built without the flags of the
+# variant: it is loaded into the test, not linked with it
+$(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c
+	@mkdir -p $(dir $@)
+	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 
 check: tests
 	@unittest/run.sh $(B) $(VARIANT) $(T)

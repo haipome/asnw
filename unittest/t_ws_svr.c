@@ -50,6 +50,9 @@ static int on_upgrade(nw_ses *ses, nw_http_request *req)
     snprintf(user->token, sizeof(user->token), "%s", token ? token : "");
     /* nothing can be sent before the handshake is answered */
     CHECK_EQ(nw_ws_send_text(ses, "too early"), -1);
+    /* the 101 can't be sent: accepted, then closed at once */
+    if (strcmp(req->path, "/nowrite") == 0)
+        shutdown(ses->sockfd, SHUT_WR);
     return strcmp(req->path, "/deny") == 0 ? -1 : 0;
 }
 
@@ -264,6 +267,16 @@ int main(void)
     CHECK_EQ(free_count, alloc_count);
     CHECK_EQ(open_count, opens);
     CHECK_EQ(close_count, closes);
+    /* accepted, but the 101 does not go out: no on_open, and so no on_close
+     * either, only the privdata is freed */
+    c = client_new();
+    CHECK_EQ(client_handshake(c, "/nowrite", "", head, sizeof(head)), -1);
+    client_free(c);
+    ut_run_for(0.1);
+    CHECK_EQ(alloc_count, allocs + 2);
+    CHECK_EQ(free_count, alloc_count);
+    CHECK_EQ(open_count, opens);
+    CHECK_EQ(close_count, closes);
 
     /*
      * messages. every way a length is encoded, text and binary, and the
@@ -390,6 +403,29 @@ int main(void)
     expect_failure(raw, raw_size, 1002);                /* a new message inside a message */
     raw_size = make_frame(raw, true, 8, true, "x", 1);
     expect_failure(raw, raw_size, 1002);                /* a close code of one byte */
+    /* close codes that are never sent */
+    raw_size = make_frame(raw, true, 8, true, "\x03\xed", 2);
+    expect_failure(raw, raw_size, 1002);                /* 1005, for reporting only */
+    raw_size = make_frame(raw, true, 8, true, "\x03\xe7", 2);
+    expect_failure(raw, raw_size, 1002);                /* 999 */
+    raw_size = make_frame(raw, true, 8, true, "\x13\x88", 2);
+    expect_failure(raw, raw_size, 1002);                /* 5000 */
+    /* text is not checked to be UTF-8: it is passed on as it is */
+    c = ws_connect("/");
+    ws_send_text(c, "\xc0\x80\xff");
+    expect_text(c, "\xc0\x80\xff");
+    client_free(c);
+    /* characters of two, three and four bytes, one of them split over two
+     * frames; a close with a code of the application */
+    c = ws_connect("/");
+    ws_send_text(c, "h\xc3\xa9llo \xe2\x82\xac \xf0\x9f\x98\x80");
+    expect_text(c, "h\xc3\xa9llo \xe2\x82\xac \xf0\x9f\x98\x80");
+    ws_send(c, false, 1, "\xf0\x9f", 2);
+    ws_send(c, true, 0, "\x98\x80", 2);
+    expect_text(c, "\xf0\x9f\x98\x80");
+    ws_send(c, true, 8, "\x0b\xb8" "\xc3\xa9", 4);  /* 3000 */
+    expect_close(c, 3000);
+    client_free(c);
     /* sizes. the length is checked before anything is done with it, the
      * payload does not have to arrive */
     static const uint8_t too_big[] = { 0x82, 0xff, 0, 0, 0, 0, 0, 0x01, 0x00, 0x01 };       /* 65537 */
@@ -457,14 +493,14 @@ int main(void)
     ws_send_text(members[0], "broadcast:news");
     for (int i = 0; i < 5; ++i)
         expect_text(members[i], "news");
-    CHECK_EQ(last_broadcast, 5);
+    CHECK_EQ(last_broadcast, 0);
     ws_send_text(members[1], "bigcast");
     for (int i = 0; i < 5; ++i) {
         CHECK(ws_read(members[i], &f, 5.0));
         CHECK_EQ(f.size, BIG_SIZE);
         CHECK(memcmp(f.data, big, BIG_SIZE) == 0);
     }
-    CHECK_EQ(last_broadcast, 5);
+    CHECK_EQ(last_broadcast, 0);
     client_pump(stranger, 0.05);
     CHECK_EQ(stranger->len, 0);
     client_free(stranger);

@@ -2,9 +2,10 @@
 
 asnw is an asynchronous network library in C on top of libev
 (github.com/haipome/asnw), for Linux, built with gcc or clang. This
-directory is the whole library. The only dependencies are libev and
-pthread. `make` in this directory builds `libasnw.a`: link with
-`-lasnw -lev -lpthread`, or compile the `.c` files into the program.
+directory is the whole library. The only dependencies are libev,
+pthread, and zlib for the compression of `nw_ws`. `make` in this
+directory builds `libasnw.a`: link with `-lasnw -lev -lpthread -lz`, or
+compile the `.c` files into the program.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -22,7 +23,7 @@ it; do not guess a signature.
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
 | `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough, and the connections reach each other or share data (a service without global state runs as several processes instead, see "Several workers" below) |
-| `nw_http` | HTTP/1.0 and 1.1 server. `thread_count` runs it on a hub | You expose an HTTP interface |
+| `nw_http` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
 | `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
 | `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the keys among several exes (the orders of one user in a matching engine, behind a hub) |
@@ -32,7 +33,7 @@ it; do not guess a signature.
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
 | `nw_ses` | A session: one socket and its buffers | You receive it in callbacks; `nw_ses_send` and flow control live here |
-| `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release` | |
+| `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release`, `nw_loop_signal` | |
 | `nw_sock` | Addresses: `nw_sock_addr_parse("tcp@127.0.0.1:80")`, socket options | |
 | `nw_buf` | Buffer pool and object cache | Internal; a program rarely needs it |
 | `nw_dict` | Hash table with uint64 keys | Internal, usable on its own |
@@ -110,8 +111,8 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 3. **Keep `ses->id`, not the `nw_ses` pointer.** A `nw_ses` is valid until
    its connection closes, then the memory is reused for another client.
    Across anything asynchronous keep the id (unique, never 0, never
-   reused) and use `nw_svr_send(svr, id, ...)`, `nw_svr_get`,
-   `nw_http_reply_id`, `nw_ws_send_text_id`.
+   reused) and use `nw_svr_send(svr, id, ...)`, `nw_svr_close_id`,
+   `nw_svr_get`, `nw_http_reply_id`, `nw_ws_send_text_id`.
 
 4. **What a callback is given is only valid inside the callback.** The
    `data` of `on_recv_pkg`, a `nw_http_request` and everything it points to
@@ -211,7 +212,12 @@ choice for a service without global state: the data of each process is
 its own, so nothing is locked and there is no concurrency to think about.
 Threads are for connections that have to reach each other or use the same
 data in memory. Fork before anything of the library is used: a child does
-not take the threads of its parent along.
+not take the threads of its parent along, and shares every socket that was
+open. The one exception is a parent that ends at once, as in `daemon()`:
+the thread that forked is the one left in the child, and its loop gets an
+epoll of its own there (`nw_loop` calls `ev_loop_fork` from a
+`pthread_atfork` handler; `EVFLAG_FORKCHECK` is not used, it costs a
+`getpid` per turn of the loop).
 
 ## Decisions that are not bugs
 
@@ -244,6 +250,11 @@ them again without a new reason:
   no retries. TLS is for a proxy or a forwarder in front.
 - **`nw_ws` does not check that a text message is valid UTF-8.** A program
   that passes the text of one client on to browsers checks it first.
+- **`nw_ws` compresses without context takeover, in both directions.** The
+  server answers so to every offer of permessage-deflate (RFC 7692 lets it
+  ask that of the client too): no connection keeps compression state, and
+  a broadcast is compressed once. A message that does not get smaller is
+  sent plain; the extension decides it per message.
 - **`nw_ses_send` takes one block, and per connection data comes from
   `on_privdata_alloc`.** A send of several parts and a `privdata_size`
   were left out: a second way to do one thing.
@@ -262,7 +273,8 @@ them again without a new reason:
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one
   timer that walks the connections.
 - **Plain C for Linux, kept simple.** GNU C11 (`void *` arithmetic, `%m`,
-  `__thread`), no C++, no new dependency, no configuration knob without a
+  `__thread`), no C++, no new dependency (zlib is the one taken, for
+  WebSocket compression), no configuration knob without a
   user for it. A fixed constant beats an option.
 
 ## Names
@@ -284,7 +296,10 @@ New names follow the ones that exist:
   (`nw_http_reply` / `nw_http_reply_id`, but `nw_svr_send`).
 - **Limits** are `max_<unit>_size` in a cfg and `NW_<MODULE>_MAX_<WHAT>` as
   constants; a default is `NW_<MODULE>_DEFAULT_<WHAT>`. Times are seconds
-  in a `double`, called `<what>_timeout` or `<what>_interval`.
+  in a `double`, called `<what>_timeout` or `<what>_interval`. Intervals
+  are measured with `nw_loop_monotonic`, never with `nw_loop_now` or
+  `ev_now`, which move when the time of day is set; a time of day (a
+  date) is `nw_loop_now`. Both are read once per turn of the loop.
 - **Parameters**: bytes are `data, size`, never `len`. The pointer of the
   user is `privdata`. An array is a plural with its count: `binds`,
   `bind_count`.
@@ -351,7 +366,10 @@ Things the code depends on that are easy to break:
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
 - Worker threads of the library block all signals; signals are for the
-  threads of the program.
+  threads of the program. `nw_loop_signal` watches one on the loop of the
+  calling thread, the callback runs in the loop; one thread per signal
+  (libev aborts on a second loop), and `nw_loop_release` gives the
+  thread's signals up, as libev would keep them bound to a dead loop.
 - Code that runs on a worker thread (`on_job` of `nw_job`, and the inside
   of `nw_dns` and `nw_req`) uses nothing of the library but what it was
   given. The thread of a `nw_exe` is not one of those: it is a loop thread,

@@ -1,8 +1,9 @@
 /*
- * Description: example: a tcp proxy. every connection it accepts gets a
- *              connection of its own to the upstream server, and what comes
- *              in on one of the two goes out on the other.
- *              tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'
+ * Example: a tcp proxy. Every connection it accepts gets a connection of
+ * its own to the upstream server, and what comes in on one of the two goes
+ * out on the other.
+ *
+ *   tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'
  *
  * what it is here to show:
  *

@@ -1,6 +1,5 @@
 /*
- * Description: a small http client: GET or POST without blocking the loop
- *     History: yang@haipo.me, 2026/11/26, create
+ * A small http client: GET or POST without blocking the loop.
  */
 
 # include <stdio.h>
@@ -61,13 +60,6 @@ struct nw_req {
 static __thread nw_job *pool;
 static __thread int stopping;
 
-static double monotonic(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
-
 static int fail(struct nw_req *req, int error, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static int fail(struct nw_req *req, int error, const char *fmt, ...)
 {
@@ -92,7 +84,7 @@ static int wait_fd(struct nw_req *req, int fd, short events, double until)
     for (;;) {
         if (given_up(req))
             return 0;
-        double left = until - monotonic();
+        double left = until - nw_loop_monotonic();
         if (left <= 0)
             return 0;
         struct pollfd pfd;
@@ -129,7 +121,7 @@ static int open_connection(struct nw_req *req)
     int fd = -1;
     int why = ETIMEDOUT;
     for (struct addrinfo *ai = list; ai; ai = ai->ai_next, left_to_try--) {
-        double now = monotonic();
+        double now = nw_loop_monotonic();
         if (now >= req->deadline || given_up(req)) {
             why = ETIMEDOUT;
             break;
@@ -436,7 +428,7 @@ static void on_job(nw_job_entry *entry, void *privdata)
     struct nw_req *req = entry->request;
     if (given_up(req))
         return;
-    if (monotonic() >= req->deadline) {
+    if (nw_loop_monotonic() >= req->deadline) {
         fail(req, NW_REQ_ERR_TIMEOUT, "timeout before the request was sent");
         return;
     }
@@ -508,7 +500,7 @@ static int pool_init(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    pool = nw_job_create(&type, NW_REQ_THREADS);
+    pool = nw_job_create(NW_REQ_THREADS, &type, NULL);
     if (pool == NULL)
         return -1;
     /* the threads go when the loop of this thread goes */
@@ -619,7 +611,7 @@ static nw_req *request(const char *method, const char *url, const char *content_
         req_free(req);
         return NULL;
     }
-    req->deadline = monotonic() + (timeout > 0 ? timeout : NW_REQ_DEFAULT_TIMEOUT);
+    req->deadline = nw_loop_monotonic() + (timeout > 0 ? timeout : NW_REQ_DEFAULT_TIMEOUT);
     req->callback = callback;
     req->privdata = privdata;
     req->stopping = &stopping;

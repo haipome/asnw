@@ -1,6 +1,5 @@
 /*
- * Description: example: rpc client sending a ping every second
- *     History: yang@haipo.me, 2016/03/30, create
+ * Example: a ut_rpc client that pings one of its servers every second.
  */
 
 # include <stdio.h>

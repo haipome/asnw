@@ -1,12 +1,14 @@
 /*
- * Description: websocket server (RFC 6455) on top of nw_svr
- *     History: 2026/11/25, create
+ * WebSocket server (RFC 6455) on top of nw_svr.
  */
 
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
 # include <strings.h>
+# include <pthread.h>
+# include <sys/types.h>
+# include <zlib.h>
 
 # include "nw_ws.h"
 
@@ -31,10 +33,19 @@
 # define NW_WS_OP_CLOSE             0x8
 # define NW_WS_OP_PING              0x9
 # define NW_WS_OP_PONG              0xa
+/* the first byte of a frame of a compressed message (permessage-deflate) */
+# define NW_WS_RSV1                 0x40
+/* what on_hub_send gets in place of a frame when it is a message in two
+ * forms, see make_forms. no frame starts with it: a frame we build always
+ * has FIN set */
+# define NW_WS_FORMS                0x00
+/* the window of a compressed message, in bits, unless the client asks for
+ * a smaller one */
+# define NW_WS_DEFLATE_BITS         15
 
 /*
  * the handshake needs base64(sha1(key + guid)). both are small and fixed,
- * so they live here and the library keeps libev as its only dependency.
+ * so they live here, and no crypto library is needed for them.
  */
 
 static uint32_t rol32(uint32_t value, int bits)
@@ -145,14 +156,30 @@ static void accept_key(const char *key, char *accept)
  * what the server keeps per connection, it is the privdata of the session
  */
 
+/* the codes a close frame may carry (RFC 6455 7.4): 1005, 1006 and 1015
+ * are for reporting only and never sent, 3000..4999 are for libraries
+ * and applications */
+static bool close_code_valid(uint16_t code)
+{
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
 typedef struct nw_ws_conn {
     /* the handshake is done, frames from here on */
     bool upgraded;
+    /* the 101 went out and on_open was called (or would have been): only
+     * such a connection gets on_close, so that the two come in pairs */
+    bool opened;
     /* handshake: bytes already searched for the end of the request */
     uint32_t scanned;
+    /* permessage-deflate was agreed on, and the window our compressed
+     * messages may use */
+    bool deflate;
+    uint8_t deflate_bits;
     /* the frame decode_pkg just measured, for on_recv_pkg */
     uint8_t opcode;
     bool fin;
+    bool rsv1;
     uint32_t header_size;
     uint32_t payload_size;
     /* why the connection has to be failed, found by decode_pkg: a http
@@ -161,6 +188,7 @@ typedef struct nw_ws_conn {
     /* a message that comes in several frames is collected here */
     bool in_message;
     uint8_t message_opcode;
+    bool message_deflated;
     char *message;
     size_t message_size;
     size_t message_total;
@@ -185,10 +213,188 @@ static void report(nw_ws_svr *svr, nw_ses *ses, const char *msg)
 }
 
 /*
+ * permessage-deflate (RFC 7692). the handshake has both sides agree that no
+ * message builds on the ones before it (no context takeover), so a
+ * connection keeps no compression state: a thread has one compressor for
+ * each window size and level in use and one decompressor, reset for every
+ * message, and the buffers they write to. they are made when first needed
+ * and freed when the thread ends; the buffers only grow.
+ */
+struct zlib_ctx {
+    z_stream deflaters[NW_WS_DEFLATE_BITS + 1][10];
+    bool deflater_ready[NW_WS_DEFLATE_BITS + 1][10];
+    z_stream inflater;
+    bool inflater_ready;
+    uint8_t *deflate_buf;
+    size_t deflate_buf_size;
+    uint8_t *inflate_buf;
+    size_t inflate_buf_size;
+};
+
+static __thread struct zlib_ctx *thread_zlib;
+static pthread_key_t zlib_key;
+static bool zlib_key_ok;
+static pthread_once_t zlib_once = PTHREAD_ONCE_INIT;
+
+static void zlib_ctx_free(void *data)
+{
+    struct zlib_ctx *ctx = data;
+    for (int bits = 0; bits <= NW_WS_DEFLATE_BITS; ++bits) {
+        for (int level = 0; level < 10; ++level) {
+            if (ctx->deflater_ready[bits][level])
+                deflateEnd(&ctx->deflaters[bits][level]);
+        }
+    }
+    if (ctx->inflater_ready)
+        inflateEnd(&ctx->inflater);
+    free(ctx->deflate_buf);
+    free(ctx->inflate_buf);
+    free(ctx);
+}
+
+static void create_zlib_key(void)
+{
+    zlib_key_ok = pthread_key_create(&zlib_key, zlib_ctx_free) == 0;
+}
+
+static struct zlib_ctx *get_zlib_ctx(void)
+{
+    if (thread_zlib)
+        return thread_zlib;
+    pthread_once(&zlib_once, create_zlib_key);
+    if (!zlib_key_ok)
+        return NULL;
+    struct zlib_ctx *ctx = calloc(1, sizeof(struct zlib_ctx));
+    if (ctx == NULL)
+        return NULL;
+    /* the key is what frees it when the thread ends */
+    if (pthread_setspecific(zlib_key, ctx) != 0) {
+        free(ctx);
+        return NULL;
+    }
+    thread_zlib = ctx;
+    return ctx;
+}
+
+static bool reserve(uint8_t **buf, size_t *buf_size, size_t size)
+{
+    if (*buf_size >= size)
+        return true;
+    size_t new_size = *buf_size ? *buf_size : 4096;
+    while (new_size < size)
+        new_size *= 2;
+    uint8_t *new_buf = realloc(*buf, new_size);
+    if (new_buf == NULL)
+        return false;
+    *buf = new_buf;
+    *buf_size = new_size;
+    return true;
+}
+
+/* 1 .. 9, anything else is the default of zlib */
+static int deflate_level(int level)
+{
+    return level >= 1 && level <= 9 ? level : 6;
+}
+
+/*
+ * compress one message with a window of 2^bits bytes. the result is in the
+ * buffer of the thread: *out is valid until the next message is compressed
+ * on this thread. return its size, -1 if that fails
+ */
+static ssize_t deflate_message(const void *data, size_t size, int level, int bits, uint8_t **out)
+{
+    struct zlib_ctx *ctx = get_zlib_ctx();
+    if (ctx == NULL)
+        return -1;
+    level = deflate_level(level);
+    z_stream *zs = &ctx->deflaters[bits][level];
+    if (ctx->deflater_ready[bits][level]) {
+        deflateReset(zs);
+    } else {
+        memset(zs, 0, sizeof(z_stream));
+        if (deflateInit2(zs, level, Z_DEFLATED, -bits, 8, Z_DEFAULT_STRATEGY) != Z_OK)
+            return -1;
+        ctx->deflater_ready[bits][level] = true;
+    }
+    /* deflateBound is for Z_FINISH: a sync flush adds an empty block */
+    if (!reserve(&ctx->deflate_buf, &ctx->deflate_buf_size, deflateBound(zs, size) + 16))
+        return -1;
+    zs->next_in = (Bytef *)data;
+    zs->avail_in = (uInt)size;
+    zs->next_out = ctx->deflate_buf;
+    zs->avail_out = (uInt)ctx->deflate_buf_size;
+    if (deflate(zs, Z_SYNC_FLUSH) != Z_OK || zs->avail_in != 0 || zs->avail_out == 0)
+        return -1;
+    size_t n = ctx->deflate_buf_size - zs->avail_out;
+    /* a sync flush ends with 00 00 ff ff, which the extension leaves out */
+    if (n < 4 || memcmp(ctx->deflate_buf + n - 4, "\x00\x00\xff\xff", 4) != 0)
+        return -1;
+    *out = ctx->deflate_buf;
+    return n - 4;
+}
+
+/*
+ * decompress one message. data has 4 bytes of room behind it, for the end
+ * that the extension leaves out. the result is in the buffer of the
+ * thread, '\0' terminated: *out is valid until the next message is
+ * decompressed on this thread. return its size; -1 if data is not valid,
+ * -2 if the result is bigger than limit, -3 if memory ran out
+ */
+static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t **out)
+{
+    struct zlib_ctx *ctx = get_zlib_ctx();
+    if (ctx == NULL)
+        return -3;
+    z_stream *zs = &ctx->inflater;
+    if (ctx->inflater_ready) {
+        inflateReset(zs);
+    } else {
+        memset(zs, 0, sizeof(z_stream));
+        if (inflateInit2(zs, -NW_WS_DEFLATE_BITS) != Z_OK)
+            return -3;
+        ctx->inflater_ready = true;
+    }
+    memcpy(data + size, "\x00\x00\xff\xff", 4);
+    zs->next_in = data;
+    zs->avail_in = (uInt)(size + 4);
+
+    size_t have = 0;
+    int ret;
+    do {
+        /* room for more output and for the '\0'. the buffer is let grow
+         * past the limit a little, which is how a result that is too big
+         * is told */
+        if (ctx->inflate_buf_size < have + 2) {
+            size_t want = have * 2 > 4096 ? have * 2 : 4096;
+            if (want < have + 2)
+                want = have + 2;
+            if (want > limit + 2)
+                want = limit + 2;
+            if (want < have + 2 || !reserve(&ctx->inflate_buf, &ctx->inflate_buf_size, want))
+                return want < have + 2 ? -2 : -3;
+        }
+        zs->next_out = ctx->inflate_buf + have;
+        zs->avail_out = (uInt)(ctx->inflate_buf_size - have - 1);
+        ret = inflate(zs, Z_SYNC_FLUSH);
+        have = zs->next_out - ctx->inflate_buf;
+        if (ret != Z_OK && ret != Z_STREAM_END && ret != Z_BUF_ERROR)
+            return -1;
+        if (have > limit)
+            return -2;
+    } while (ret != Z_STREAM_END && zs->avail_out == 0);
+
+    ctx->inflate_buf[have] = '\0';
+    *out = ctx->inflate_buf;
+    return have;
+}
+
+/*
  * writing
  */
 
-/* fill in the header of an unmasked, final frame. return its size */
+/* fill in the header of an unmasked, final frame. opcode may carry
+ * NW_WS_RSV1. return its size */
 static size_t frame_header(uint8_t *header, uint8_t opcode, size_t size)
 {
     header[0] = 0x80 | opcode;
@@ -237,18 +443,85 @@ static bool can_send(nw_ses *ses)
     return conn->upgraded && !ses->closing;
 }
 
+/* is this message to be compressed for this connection */
+static bool should_deflate(nw_ses *ses, size_t size)
+{
+    nw_ws_conn *conn = ses->privdata;
+    nw_ws_svr *svr = nw_ws_svr_of(ses);
+    return conn->deflate && svr->deflate_min_size > 0 && size >= svr->deflate_min_size;
+}
+
+/* send a message to a connection of this thread, compressed if the
+ * connection agreed to it and it is big enough. return as send_frame */
+static int send_message(nw_ses *ses, uint8_t opcode, const void *data, size_t size)
+{
+    if (should_deflate(ses, size)) {
+        nw_ws_conn *conn = ses->privdata;
+        uint8_t *deflated;
+        ssize_t deflated_size = deflate_message(data, size, nw_ws_svr_of(ses)->deflate_level, conn->deflate_bits, &deflated);
+        /* what does not get smaller goes as it is */
+        if (deflated_size >= 0 && (size_t)deflated_size < size)
+            return send_frame(ses, opcode | NW_WS_RSV1, deflated, deflated_size);
+    }
+    return send_frame(ses, opcode, data, size);
+}
+
 int nw_ws_send_text(nw_ses *ses, const char *message)
 {
     if (!can_send(ses))
         return -1;
-    return send_frame(ses, NW_WS_OP_TEXT, message, strlen(message));
+    return send_message(ses, NW_WS_OP_TEXT, message, strlen(message));
 }
 
 int nw_ws_send_binary(nw_ses *ses, const void *data, size_t size)
 {
     if (!can_send(ses))
         return -1;
-    return send_frame(ses, NW_WS_OP_BINARY, data, size);
+    return send_message(ses, NW_WS_OP_BINARY, data, size);
+}
+
+bool nw_ws_deflated(nw_ses *ses)
+{
+    if (ses->ses_type != NW_SES_TYPE_COMMON || ses->id == 0)
+        return false;
+    nw_ws_conn *conn = ses->privdata;
+    return conn->deflate;
+}
+
+void *nw_ws_deflate(const void *data, size_t size, int level, size_t *deflated_size)
+{
+    uint8_t *deflated;
+    ssize_t n = deflate_message(data, size, level, NW_WS_DEFLATE_BITS, &deflated);
+    if (n < 0)
+        return NULL;
+    void *copy = malloc(n > 0 ? n : 1);
+    if (copy == NULL)
+        return NULL;
+    memcpy(copy, deflated, n);
+    *deflated_size = n;
+    return copy;
+}
+
+/* a message of the application in its two forms: the compressed one for a
+ * connection that agreed to compression with the full window, the plain
+ * one for the others. either may be missing (NULL) */
+static int send_forms_here(nw_ses *ses, uint8_t opcode, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size)
+{
+    nw_ws_conn *conn = ses->privdata;
+    if (deflated && conn->deflate && conn->deflate_bits == NW_WS_DEFLATE_BITS)
+        return send_frame(ses, opcode | NW_WS_RSV1, deflated, deflated_size);
+    if (plain)
+        return send_frame(ses, opcode, plain, plain_size);
+    return -1;
+}
+
+int nw_ws_send_deflated(nw_ses *ses, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size)
+{
+    if (!can_send(ses))
+        return -1;
+    return send_forms_here(ses, binary ? NW_WS_OP_BINARY : NW_WS_OP_TEXT, plain, plain_size, deflated, deflated_size);
 }
 
 /*
@@ -283,6 +556,72 @@ static uint8_t *make_frame(uint8_t *small, uint8_t opcode, const void *data, siz
     return frame;
 }
 
+/*
+ * a message in two forms, for the connections of other threads, which pick
+ * one in on_hub_send: NW_WS_FORMS, the size of the plain frame (4 bytes,
+ * 0 if there is none), the plain frame, the compressed frame (or nothing).
+ * NULL if there is no memory, else a block the caller frees
+ */
+static uint8_t *make_forms(uint8_t opcode, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size, size_t *forms_size)
+{
+    size_t total = 5;
+    if (plain)
+        total += NW_WS_MAX_HEADER_SIZE + plain_size;
+    if (deflated)
+        total += NW_WS_MAX_HEADER_SIZE + deflated_size;
+    uint8_t *forms = malloc(total);
+    if (forms == NULL)
+        return NULL;
+    uint8_t *pos = forms + 5;
+    uint32_t plain_frame_size = 0;
+    if (plain) {
+        size_t header_size = frame_header(pos, opcode, plain_size);
+        if (plain_size > 0)
+            memcpy(pos + header_size, plain, plain_size);
+        plain_frame_size = (uint32_t)(header_size + plain_size);
+        pos += plain_frame_size;
+    }
+    if (deflated) {
+        size_t header_size = frame_header(pos, opcode | NW_WS_RSV1, deflated_size);
+        if (deflated_size > 0)
+            memcpy(pos + header_size, deflated, deflated_size);
+        pos += header_size + deflated_size;
+    }
+    forms[0] = NW_WS_FORMS;
+    memcpy(forms + 1, &plain_frame_size, 4);
+    *forms_size = pos - forms;
+    return forms;
+}
+
+/* send the form of a message in two forms that this connection takes */
+static int send_forms(nw_ses *ses, const uint8_t *forms, size_t forms_size)
+{
+    nw_ws_conn *conn = ses->privdata;
+    uint32_t plain_frame_size;
+    memcpy(&plain_frame_size, forms + 1, 4);
+    const uint8_t *plain = forms + 5;
+    const uint8_t *deflated = plain + plain_frame_size;
+    size_t deflated_frame_size = forms_size - 5 - plain_frame_size;
+    if (deflated_frame_size > 0 && conn->deflate && conn->deflate_bits == NW_WS_DEFLATE_BITS)
+        return nw_ses_send(ses, deflated, deflated_frame_size);
+    if (plain_frame_size > 0)
+        return nw_ses_send(ses, plain, plain_frame_size);
+    return -1;
+}
+
+/* where the payload of a frame we built starts */
+static const uint8_t *frame_payload(const uint8_t *frame, size_t frame_size, size_t *payload_size)
+{
+    size_t header_size = 2;
+    if ((frame[1] & 0x7f) == 126)
+        header_size = 4;
+    else if ((frame[1] & 0x7f) == 127)
+        header_size = 10;
+    *payload_size = frame_size - header_size;
+    return frame + header_size;
+}
+
 /* the payload of a close frame: the code, then the reason as far as it
  * fits. return its size */
 static size_t close_payload(uint8_t *payload, uint16_t code, const char *reason)
@@ -307,9 +646,25 @@ static size_t close_payload(uint8_t *payload, uint16_t code, const char *reason)
 static void on_hub_send(nw_ses *ses, const void *data, size_t size)
 {
     const uint8_t *frame = data;
-    if ((frame[0] & 0x0f) != NW_WS_OP_CLOSE) {
+    if (frame[0] == NW_WS_FORMS) {
         if (can_send(ses))
-            nw_ses_send(ses, frame, size);
+            send_forms(ses, frame, size);
+        return;
+    }
+    if ((frame[0] & 0x0f) != NW_WS_OP_CLOSE) {
+        if (!can_send(ses))
+            return;
+        /* a message sent to this connection from another thread comes
+         * plain: it is compressed here, where it is known whether the
+         * connection takes it */
+        size_t payload_size;
+        const uint8_t *payload = frame_payload(frame, size, &payload_size);
+        uint8_t opcode = frame[0] & 0x0f;
+        if ((frame[0] & NW_WS_RSV1) == 0 && opcode <= NW_WS_OP_BINARY && should_deflate(ses, payload_size)) {
+            send_message(ses, opcode, payload, payload_size);
+            return;
+        }
+        nw_ses_send(ses, frame, size);
         return;
     }
     /* a close is more than its frame: taken apart again, 2 bytes of
@@ -343,7 +698,27 @@ static int send_id(nw_ws_svr *svr, uint64_t id, uint8_t opcode, const void *data
     nw_ses *ses = nw_svr_get(here->raw_svr, id);
     if (ses == NULL || !can_send(ses))
         return -1;
-    return send_frame(ses, opcode, data, size);
+    return send_message(ses, opcode, data, size);
+}
+
+int nw_ws_send_deflated_id(nw_ws_svr *svr, uint64_t id, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size)
+{
+    uint8_t opcode = binary ? NW_WS_OP_BINARY : NW_WS_OP_TEXT;
+    nw_ws_svr *here = server_here(svr, id);
+    if (here == NULL) {
+        size_t forms_size;
+        uint8_t *forms = make_forms(opcode, plain, plain_size, deflated, deflated_size, &forms_size);
+        if (forms == NULL)
+            return -1;
+        int ret = nw_hub_send(svr->hub, id, forms, forms_size);
+        free(forms);
+        return ret;
+    }
+    nw_ses *ses = nw_svr_get(here->raw_svr, id);
+    if (ses == NULL || !can_send(ses))
+        return -1;
+    return send_forms_here(ses, opcode, plain, plain_size, deflated, deflated_size);
 }
 
 int nw_ws_send_text_id(nw_ws_svr *svr, uint64_t id, const char *message)
@@ -357,36 +732,71 @@ int nw_ws_send_binary_id(nw_ws_svr *svr, uint64_t id, const void *data, size_t s
 }
 
 /* send a finished frame to every connection of one nw_svr that can take it */
-static int broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_size)
+static void broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_size)
 {
-    int count = 0;
     nw_svr_iterator iter;
     nw_ses *ses;
     nw_svr_iter_init(&iter, raw_svr);
     /* a send that fails closes that connection, which the iterator allows,
      * and the others still get their copy */
     while ((ses = nw_svr_next(&iter)) != NULL) {
-        if (can_send(ses) && nw_ses_send(ses, frame, frame_size) == 0)
-            count++;
+        if (can_send(ses))
+            nw_ses_send(ses, frame, frame_size);
     }
-    return count;
+}
+
+/* a message in two forms to every connection, each getting the one it
+ * takes. the forms are put together once, in memory of their own: a send
+ * that fails closes its connection, and what on_close does may compress
+ * other messages into the buffer of the thread */
+static int broadcast_forms(nw_ws_svr *svr, uint8_t opcode, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size)
+{
+    size_t forms_size;
+    uint8_t *forms = make_forms(opcode, plain, plain_size, deflated, deflated_size, &forms_size);
+    if (forms == NULL)
+        return -1;
+    int ret = 0;
+    if (svr->hub) {
+        ret = nw_hub_broadcast(svr->hub, forms, forms_size);
+    } else {
+        nw_svr_iterator iter;
+        nw_ses *ses;
+        nw_svr_iter_init(&iter, svr->raw_svr);
+        while ((ses = nw_svr_next(&iter)) != NULL) {
+            if (can_send(ses))
+                send_forms(ses, forms, forms_size);
+        }
+    }
+    free(forms);
+    return ret;
 }
 
 static int broadcast(nw_ws_svr *svr, uint8_t opcode, const void *data, size_t size)
 {
+    /* big enough to be compressed: once, here, for all the connections
+     * that take it (with the full window; the others get it plain) */
+    if (svr->deflate && svr->deflate_min_size > 0 && size >= svr->deflate_min_size) {
+        uint8_t *deflated;
+        ssize_t deflated_size = deflate_message(data, size, svr->deflate_level, NW_WS_DEFLATE_BITS, &deflated);
+        if (deflated_size < 0 || (size_t)deflated_size >= size)
+            return broadcast_forms(svr, opcode, data, size, NULL, 0);
+        return broadcast_forms(svr, opcode, data, size, deflated, deflated_size);
+    }
+
     /* the frame is the same for everybody: it is put together once, here,
      * and the same bytes go to every connection, on every thread */
     uint8_t small[NW_WS_MAX_HEADER_SIZE + NW_WS_SMALL_FRAME_SIZE];
     size_t frame_size;
     uint8_t *frame = make_frame(small, opcode, data, size, &frame_size);
     if (frame == NULL)
-        return svr->hub ? -1 : 0;
+        return -1;
 
-    int ret;
+    int ret = 0;
     if (svr->hub) {
         ret = nw_hub_broadcast(svr->hub, frame, frame_size);
     } else {
-        ret = broadcast_frame(svr->raw_svr, frame, frame_size);
+        broadcast_frame(svr->raw_svr, frame, frame_size);
     }
     if (frame != small)
         free(frame);
@@ -401,6 +811,12 @@ int nw_ws_broadcast_text(nw_ws_svr *svr, const char *message)
 int nw_ws_broadcast_binary(nw_ws_svr *svr, const void *data, size_t size)
 {
     return broadcast(svr, NW_WS_OP_BINARY, data, size);
+}
+
+int nw_ws_broadcast_deflated(nw_ws_svr *svr, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size)
+{
+    return broadcast_forms(svr, binary ? NW_WS_OP_BINARY : NW_WS_OP_TEXT, plain, plain_size, deflated, deflated_size);
 }
 
 /* send a close frame, then wait for the client to hang up */
@@ -522,6 +938,123 @@ static bool origin_allowed(const char *origin, const char *allowed)
     return false;
 }
 
+/* the next item of a list separated by sep, without the blanks around it.
+ * false at the end of the list */
+static bool next_item(const char **pos, const char *end, char sep, const char **item, size_t *item_size)
+{
+    if (*pos >= end)
+        return false;
+    const char *stop = memchr(*pos, sep, end - *pos);
+    const char *start = *pos;
+    const char *finish = stop ? stop : end;
+    *pos = stop ? stop + 1 : end;
+    while (start < finish && (*start == ' ' || *start == '\t'))
+        start++;
+    while (finish > start && (finish[-1] == ' ' || finish[-1] == '\t'))
+        finish--;
+    *item = start;
+    *item_size = finish - start;
+    return true;
+}
+
+static bool item_is(const char *item, size_t item_size, const char *word)
+{
+    return strlen(word) == item_size && strncasecmp(item, word, item_size) == 0;
+}
+
+/* a window size of a parameter, 8 .. 15, possibly quoted. -1 if it is not */
+static int window_bits(const char *value, size_t value_size)
+{
+    if (value_size >= 2 && value[0] == '"' && value[value_size - 1] == '"') {
+        value++;
+        value_size -= 2;
+    }
+    if (value_size == 1 && value[0] >= '8' && value[0] <= '9')
+        return value[0] - '0';
+    if (value_size == 2 && value[0] == '1' && value[1] >= '0' && value[1] <= '5')
+        return 10 + value[1] - '0';
+    return -1;
+}
+
+/*
+ * is this offer of an extension (one item of Sec-WebSocket-Extensions) a
+ * permessage-deflate this server can accept. *bits is the window the
+ * client allows our messages, 0 if it says nothing about it. an offer with
+ * a parameter that is unknown, repeated or out of range is declined, as
+ * is a window of 8 bits, which zlib can't compress into
+ */
+static bool deflate_offer_ok(const char *offer, size_t offer_size, int *bits)
+{
+    const char *pos = offer;
+    const char *end = offer + offer_size;
+    const char *item;
+    size_t item_size;
+    if (!next_item(&pos, end, ';', &item, &item_size) || !item_is(item, item_size, "permessage-deflate"))
+        return false;
+    bool seen[4] = { false, false, false, false };
+    *bits = 0;
+    while (next_item(&pos, end, ';', &item, &item_size)) {
+        const char *eq = memchr(item, '=', item_size);
+        size_t name_size = eq ? (size_t)(eq - item) : item_size;
+        while (name_size > 0 && (item[name_size - 1] == ' ' || item[name_size - 1] == '\t'))
+            name_size--;
+        const char *value = NULL;
+        size_t value_size = 0;
+        if (eq) {
+            value = eq + 1;
+            value_size = item + item_size - value;
+            while (value_size > 0 && (*value == ' ' || *value == '\t')) {
+                value++;
+                value_size--;
+            }
+        }
+        int which;
+        if (item_is(item, name_size, "server_no_context_takeover")) {
+            which = 0;
+            if (eq)
+                return false;
+        } else if (item_is(item, name_size, "client_no_context_takeover")) {
+            which = 1;
+            if (eq)
+                return false;
+        } else if (item_is(item, name_size, "server_max_window_bits")) {
+            which = 2;
+            if (!eq || (*bits = window_bits(value, value_size)) < 9)
+                return false;
+        } else if (item_is(item, name_size, "client_max_window_bits")) {
+            /* the client can be told a smaller window; it need not be */
+            which = 3;
+            if (eq && window_bits(value, value_size) < 0)
+                return false;
+        } else {
+            return false;
+        }
+        if (seen[which])
+            return false;
+        seen[which] = true;
+    }
+    return true;
+}
+
+/* the first offer of permessage-deflate this server can accept, in all the
+ * Sec-WebSocket-Extensions headers of the request. see deflate_offer_ok */
+static bool find_deflate_offer(nw_http_request *req, int *bits)
+{
+    for (uint32_t i = 0; i < req->header_count; ++i) {
+        if (!nw_http_header_is(&req->headers[i], "Sec-WebSocket-Extensions"))
+            continue;
+        const char *pos = req->headers[i].value;
+        const char *end = pos + strlen(pos);
+        const char *offer;
+        size_t offer_size;
+        while (next_item(&pos, end, ',', &offer, &offer_size)) {
+            if (deflate_offer_ok(offer, offer_size, bits))
+                return true;
+        }
+    }
+    return false;
+}
+
 /* the status an upgrade request has to be refused with, 0 if it is fine */
 static int check_upgrade(nw_ws_svr *svr, nw_http_request *req, bool *offered_protocol)
 {
@@ -595,10 +1128,23 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
             accept);
     if (offered_protocol)
         len += snprintf(response + len, sizeof(response) - len, "Sec-WebSocket-Protocol: %.128s\r\n", svr->protocol);
+    int bits;
+    if (svr->deflate && find_deflate_offer(&req, &bits)) {
+        /* no context takeover either way, whatever the client offered: the
+         * server may ask it of the client too (RFC 7692 7.1.1.2), and then
+         * no connection keeps compression state */
+        conn->deflate = true;
+        conn->deflate_bits = bits ? bits : NW_WS_DEFLATE_BITS;
+        len += snprintf(response + len, sizeof(response) - len,
+                "Sec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover");
+        if (bits)
+            len += snprintf(response + len, sizeof(response) - len, "; server_max_window_bits=%d", bits);
+        len += snprintf(response + len, sizeof(response) - len, "\r\n");
+    }
     len += snprintf(response + len, sizeof(response) - len, "\r\n");
 
     /* upgraded before sending: if the send fails the connection is closed
-     * right there, and on_close and on_privdata_free have to run for it */
+     * right there, as one that has privdata to free but was never opened */
     nw_svr *raw_svr = ses->svr;
     uint64_t id = ses->id;
     conn->upgraded = true;
@@ -608,6 +1154,7 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
     nw_svr_set_idle_timeout(raw_svr, ses, svr->ping_interval > 0 ? svr->ping_interval : svr->idle_timeout);
     if (nw_ses_send(ses, response, len) < 0 || nw_svr_get(raw_svr, id) != ses)
         return;
+    conn->opened = true;
     if (svr->type.on_open)
         svr->type.on_open(ses);
 }
@@ -653,13 +1200,18 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         return 0;
     conn->fin = (p[0] & 0x80) != 0;
     conn->opcode = p[0] & 0x0f;
+    conn->rsv1 = (p[0] & NW_WS_RSV1) != 0;
     bool control = conn->opcode >= NW_WS_OP_CLOSE;
     uint64_t payload_size = p[1] & 0x7f;
     uint32_t header_size = 2;
 
-    /* reserved bits are for extensions and none is negotiated; a client
-     * always masks; a control frame is short and never split */
-    if ((p[0] & 0x70) != 0 || (p[1] & 0x80) == 0)
+    /* the reserved bits are for extensions: RSV1 marks the first frame of
+     * a compressed message, if compression was agreed on, the others are
+     * never used. a client always masks; a control frame is short and
+     * never split */
+    if ((p[0] & 0x30) != 0 || (p[1] & 0x80) == 0)
+        goto protocol_error;
+    if (conn->rsv1 && (!conn->deflate || conn->opcode == NW_WS_OP_CONTINUATION || control))
         goto protocol_error;
     if (conn->opcode > NW_WS_OP_BINARY && conn->opcode < NW_WS_OP_CLOSE)
         goto protocol_error;
@@ -705,13 +1257,34 @@ static void deliver(nw_ws_svr *svr, nw_ses *ses, uint8_t opcode, char *data, siz
     svr->type.on_message(ses, opcode == NW_WS_OP_BINARY, data, size);
 }
 
+/* the same for a compressed message, which has 4 bytes of room behind it */
+static void deliver_deflated(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t opcode, uint8_t *data, size_t size)
+{
+    uint8_t *message;
+    ssize_t message_size = inflate_message(data, size, svr->max_message_size, &message);
+    if (message_size == -1) {
+        ws_fail(svr, ses, conn, NW_WS_CLOSE_INVALID_DATA);
+        return;
+    }
+    if (message_size == -2) {
+        ws_fail(svr, ses, conn, NW_WS_CLOSE_TOO_BIG);
+        return;
+    }
+    if (message_size < 0) {
+        ws_fail(svr, ses, conn, NW_WS_CLOSE_SERVER_ERROR);
+        return;
+    }
+    deliver(svr, ses, opcode, (char *)message, message_size);
+}
+
 static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *frame)
 {
     /*
      * unmask. the 4 mask bytes sit right in front of the payload and are
      * not needed afterwards, so the payload is moved over them while it is
-     * unmasked anyway. that frees room behind it for a '\0', without
-     * touching the next frame, and costs nothing extra.
+     * unmasked anyway. that frees 4 bytes behind it, without touching the
+     * next frame and at no extra cost: room for a '\0', or for the end of
+     * a compressed message that the extension leaves out.
      */
     size_t size = conn->payload_size;
     uint8_t *in = frame + conn->header_size;
@@ -738,8 +1311,13 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
                 ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
                 return;
             }
-            if (size >= 2)
+            if (size >= 2) {
                 code = (uint16_t)(((uint8_t)payload[0] << 8) | (uint8_t)payload[1]);
+                if (!close_code_valid(code)) {
+                    ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
+                    return;
+                }
+            }
             ws_close(ses, conn, code, NULL);
         }
         return;
@@ -752,11 +1330,15 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
         }
         if (conn->fin) {
             /* the usual case: one frame, delivered where it lies */
-            deliver(svr, ses, conn->opcode, payload, size);
+            if (conn->rsv1)
+                deliver_deflated(svr, ses, conn, conn->opcode, out, size);
+            else
+                deliver(svr, ses, conn->opcode, payload, size);
             return;
         }
         conn->in_message = true;
         conn->message_opcode = conn->opcode;
+        conn->message_deflated = conn->rsv1;
         conn->message_size = 0;
         break;
     default:
@@ -768,14 +1350,17 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
         break;
     }
 
-    /* one piece of a message that comes in several frames */
+    /* one piece of a message that comes in several frames. a compressed
+     * one is collected as it is and decompressed once complete. the
+     * buffer keeps 4 bytes of room behind, for a '\0' or for the end of a
+     * compressed message */
     if (conn->message_size + size > svr->max_message_size) {
         ws_fail(svr, ses, conn, NW_WS_CLOSE_TOO_BIG);
         return;
     }
-    if (conn->message_size + size + 1 > conn->message_total) {
+    if (conn->message_size + size + 4 > conn->message_total) {
         size_t new_total = conn->message_total ? conn->message_total : 1024;
-        while (new_total < conn->message_size + size + 1)
+        while (new_total < conn->message_size + size + 4)
             new_total *= 2;
         char *new_message = realloc(conn->message, new_total);
         if (new_message == NULL) {
@@ -799,8 +1384,12 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
     conn->message_size = 0;
     conn->message_total = 0;
     conn->in_message = false;
-    message[message_size] = '\0';
-    deliver(svr, ses, message_opcode, message, message_size);
+    if (conn->message_deflated) {
+        deliver_deflated(svr, ses, conn, message_opcode, (uint8_t *)message, message_size);
+    } else {
+        message[message_size] = '\0';
+        deliver(svr, ses, message_opcode, message, message_size);
+    }
     free(message);
 }
 
@@ -843,7 +1432,7 @@ static void on_close(nw_ses *ses)
 {
     nw_ws_svr *svr = nw_ws_svr_of(ses);
     nw_ws_conn *conn = ses->privdata;
-    if (conn->upgraded && svr->type.on_close)
+    if (conn->opened && svr->type.on_close)
         svr->type.on_close(ses);
     if (conn->privdata) {
         svr->type.on_privdata_free(svr, conn->privdata);
@@ -904,7 +1493,7 @@ static void on_timeout(nw_ses *ses)
         nw_svr_close(svr->raw_svr, ses);
         return;
     }
-    double silence = ev_now(nw_default_loop) - ses->active_time;
+    double silence = nw_loop_monotonic() - ses->active_time;
     if (silence >= svr->idle_timeout) {
         report(svr, ses, "idle too long");
         ws_close(ses, conn, NW_WS_CLOSE_GOING_AWAY, "idle timeout");
@@ -944,6 +1533,9 @@ static nw_ws_svr *ws_svr_new(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *pri
         svr->max_message_size = NW_WS_MAX_MESSAGE_LIMIT;
     svr->idle_timeout = cfg->idle_timeout > 0 ? cfg->idle_timeout : NW_WS_DEFAULT_KEEP_ALIVE;
     svr->ping_interval = cfg->ping_interval > 0 ? cfg->ping_interval : 0;
+    svr->deflate = cfg->deflate;
+    svr->deflate_level = deflate_level(cfg->deflate_level);
+    svr->deflate_min_size = cfg->deflate_min_size;
     if (cfg->protocol && cfg->protocol[0])
         svr->protocol = strdup(cfg->protocol);
     if (cfg->origin && cfg->origin[0])

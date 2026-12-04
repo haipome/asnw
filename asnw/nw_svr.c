@@ -1,6 +1,5 @@
 /*
- * Description: server, listens on one or more addresses
- *     History: yang@haipo.me, 2016/03/20, create
+ * Server, listens on one or more addresses.
  */
 
 # include <math.h>
@@ -53,7 +52,7 @@ static void set_timer(nw_svr *svr, double interval)
 static void on_timer(nw_timer *timer, void *privdata)
 {
     nw_svr *svr = privdata;
-    double now = ev_now(nw_default_loop);
+    double now = nw_loop_monotonic();
     double shortest = INFINITY;
 
     /* timeouts set by the callbacks below are taken into account at the
@@ -264,7 +263,7 @@ static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
     clt->on_drain    = svr->type.on_drain;
 
     svr->ses_count++;
-    clt->active_time = ev_now(nw_default_loop);
+    clt->active_time = nw_loop_monotonic();
     clt->idle_timeout = svr->idle_timeout;
     if (clt->idle_timeout > 0)
         need_timer(svr, clt->idle_timeout);
@@ -503,6 +502,39 @@ int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size)
     return nw_ses_send(ses, data, size);
 }
 
+int nw_svr_close_id(nw_svr *svr, uint64_t id)
+{
+    nw_ses *ses = nw_svr_get(svr, id);
+    if (ses == NULL)
+        return -1;
+    nw_svr_close(svr, ses);
+    return 0;
+}
+
+int nw_svr_shutdown_id(nw_svr *svr, uint64_t id)
+{
+    nw_ses *ses = nw_svr_get(svr, id);
+    if (ses == NULL)
+        return -1;
+    nw_svr_shutdown(svr, ses);
+    return 0;
+}
+
+int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size)
+{
+    int count = 0;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr);
+    /* a send that fails closes that connection, and its on_close may close
+     * others: the iterator skips what is gone */
+    while ((ses = nw_svr_next(&iter)) != NULL) {
+        if (nw_ses_send(ses, data, size) == 0)
+            count++;
+    }
+    return count;
+}
+
 void nw_svr_iter_init(nw_svr_iterator *iter, nw_svr *svr)
 {
     nw_dict_iter_init(&iter->iter, svr->ses_dict);
@@ -530,7 +562,7 @@ void nw_svr_shutdown(nw_svr *svr, nw_ses *ses)
 {
     if (!is_clt(ses) || ses->closing)
         return;
-    ses->close_deadline = ev_now(nw_default_loop) + NW_SVR_LINGER_TIME;
+    ses->close_deadline = nw_loop_monotonic() + NW_SVR_LINGER_TIME;
     nw_ses_shutdown(ses);
     need_timer(svr, NW_SVR_LINGER_TIME);
 }
@@ -540,7 +572,7 @@ void nw_svr_set_idle_timeout(nw_svr *svr, nw_ses *ses, double timeout)
     if (!is_clt(ses))
         return;
     ses->idle_timeout = timeout > 0 ? timeout : 0;
-    ses->idle_mark = ev_now(nw_default_loop);
+    ses->idle_mark = nw_loop_monotonic();
     if (ses->idle_timeout > 0)
         need_timer(svr, ses->idle_timeout);
 }
@@ -553,7 +585,7 @@ void nw_svr_set_deadline(nw_svr *svr, nw_ses *ses, double timeout)
         ses->deadline = 0;
         return;
     }
-    ses->deadline = ev_now(nw_default_loop) + timeout;
+    ses->deadline = nw_loop_monotonic() + timeout;
     ses->deadline_span = timeout;
     need_timer(svr, timeout);
 }

@@ -6,7 +6,7 @@ You describe a server or a client with a config struct and a handful of callback
 
 It is designed for servers that run as long-lived processes: daemons that are started once and stay up, not programs that start, do one thing and exit.
 
-No dependency other than libev. One event loop per thread and no locks in the callbacks. For when one thread is not enough there are a thread pool for work that blocks, a server on several threads or in several processes, and threads that each own a part of the state: see [When one thread is not enough](#when-one-thread-is-not-enough).
+No dependency other than libev, and zlib for WebSocket compression. One event loop per thread and no locks in the callbacks. For when one thread is not enough there are a thread pool for work that blocks, a server on several threads or in several processes, and threads that each own a part of the state: see [When one thread is not enough](#when-one-thread-is-not-enough).
 
 There is no TLS anywhere in the library, by design. Put something that does it in front: a proxy or a load balancer (nginx ...) in front of a server, a local forwarder (stunnel, haproxy ...) between a client and a server that wants TLS.
 
@@ -22,7 +22,7 @@ To talk to others:
 |--------|------------|-----------|
 | `nw_svr` | Server. One instance can listen on several addresses of different types at once. Finds connections by id, walks them, times them out and closes them in an orderly way. | A server with a protocol of your own: a gateway for devices, a service that other services call. |
 | `nw_clt` | Client. Keeps a connection to one of its servers, each given by address or by name, goes on to the next one when a server fails, and reconnects automatically. | A service that keeps a long connection to another one, and has to live through that one being restarted or moved. |
-| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. | An interface for the outside: an API, a status page. |
+| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. | An API behind a web server or a gateway, a status page. |
 | `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. | Pushing to browsers and apps. |
 | `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. No https. | The occasional request inside a trusted network, such as fetching a configuration or posting an alert, for which a full HTTP client is too much. |
 | `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. | A server that is given by name. `nw_clt` uses it; call it yourself to resolve a name. |
@@ -48,7 +48,7 @@ What the others are made of:
 | Module | What it is | It is for |
 |--------|------------|-----------|
 | `nw_ses` | A session: one socket and its buffers. | You receive it in callbacks; sending and flow control live here. |
-| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`). | Every program runs it. |
+| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`), its clocks, signals (`nw_loop_signal`). | Every program runs it. |
 | `nw_sock` | Address parsing and socket option helpers. | Turning `tcp@127.0.0.1:80` into an address. |
 | `nw_buf` | Buffer pool, buffer list and a fixed size object cache. | Internal; a program rarely needs it. |
 | `nw_dict` | Hash table from integer keys to pointers. | Internal, usable on its own. |
@@ -58,12 +58,12 @@ What the others are made of:
 It needs Linux, gcc or clang (the code is GNU C11) and libev.
 
 ```
-sudo apt-get install build-essential libev-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
-The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread`.
+The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`.
 
 `asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project.
 
@@ -122,7 +122,7 @@ A client is built the same way from `nw_clt_cfg` and `nw_clt_type`, then `nw_clt
 
 ## An HTTP server
 
-`nw_http` turns the same machinery into an HTTP server: you get a parsed request, you give back a response.
+`nw_http` turns the same machinery into an HTTP server: you get a parsed request, you give back a response. It is for interfaces that sit behind a web server or a gateway (nginx ...) and are reached by services and proxies, not by browsers directly: requests and responses of a bounded size, parsed strictly. TLS, HTTP/2, static files, big downloads and streams are for what stands in front. (`nw_ws` is the one that faces browsers, with only TLS left to a proxy.)
 
 ```c
 # include <string.h>
@@ -240,7 +240,9 @@ int main(void)
 - **Pushing.** `nw_ws_broadcast_text` sends to everybody. To push to one client from outside its callbacks, keep `ses->id` and use `nw_ws_send_text_id(svr, id, ...)`.
 - **Several threads.** Set `thread_count` in the cfg and the server runs on a `nw_hub`: the thread that created it accepts, the connections live on that many worker threads and their callbacks run there. Sending and closing by id and the broadcasts work from any thread. The callbacks stay as they are if they only use per connection data; data shared between connections is yours to lock. 0, the default, means no threads at all.
 - **Keeping connections alive.** With `ping_interval` set the server pings silent clients; one that stays silent for `idle_timeout` is closed.
-- **Not supported:** TLS, compression (it is declined, clients fall back), UTF-8 validation of text messages, plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
+- **Text is passed on as it is.** Checking that a text message is valid UTF-8, as RFC 6455 asks, is the application's part: it checks what it reads anyway (a JSON parser does), and fails the connection with `NW_WS_CLOSE_INVALID_DATA` (1007) when it is not. `nw_ws_send_text` takes a C string: text with a `\0` in it goes as binary.
+- **Compression.** With `deflate` in the cfg, clients that offer permessage-deflate (browsers do) get it, the others go on plain. The server has both sides compress every message on its own (no context takeover), so a connection keeps no compression state and a broadcast is compressed once for all. `on_message` gets messages decompressed, `max_message_size` holding for the result. What is sent is compressed when it is `deflate_min_size` bytes or more and gets smaller by it. With `deflate_min_size` 0 the library compresses nothing by itself and the application does it where it likes, in a `nw_job` or a service of its own: `nw_ws_deflate` compresses as the extension wants it, and `nw_ws_send_deflated` / `_id` / `nw_ws_broadcast_deflated` take a message in both forms, each connection getting the one it agreed to.
+- **Not supported:** TLS, plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
 
 ## A command line
 
@@ -315,17 +317,17 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 
 **Messages.** On stream connections `decode_pkg` finds message boundaries, and a message can be at most `max_pkg_size` bytes. On datagram and seqpacket sockets every packet is one message; a packet for which `decode_pkg` returns 0 is dropped.
 
-**Session lifetime.** A `nw_ses *` is valid until its connection closes, and the memory is reused for later connections. Across asynchronous work (a job, a state, a timer) keep `ses->id` instead of the pointer, and get the connection back with `nw_svr_get(svr, id)`, which returns NULL if the client is gone; `nw_svr_send(svr, id, ...)` does both steps. Ids are never 0 and never reused.
+**Session lifetime.** A `nw_ses *` is valid until its connection closes, and the memory is reused for later connections. Across asynchronous work (a job, a state, a timer) keep `ses->id` instead of the pointer, and get the connection back with `nw_svr_get(svr, id)`, which returns NULL if the client is gone; `nw_svr_send(svr, id, ...)` does both steps, `nw_svr_close_id(svr, id)` closes by id. Ids are never 0 and never reused.
 
 **Send buffering.** `nw_ses_send` writes directly when it can and queues the rest. `buf_limit` caps that queue in units of `max_pkg_size` buffers; the default 0 means unlimited, so set a limit on servers that face untrusted clients. Datagram sends are never queued: a full socket buffer is reported as an error.
 
 **Flow control.** Dropping a peer that falls behind is the default and often the right thing. When it is not (a proxy, a relay, a big transfer), the library hands you the facts and the switches and leaves the policy to you: `nw_ses_pending(ses)` is the number of bytes still queued for a session, `on_drain` is called when that queue has been written out, and `nw_ses_pause_read` / `nw_ses_resume_read` stop and restart the input of a session, which makes the kernel hold its sender back. Passing data from `up` to `down` without piling it up is then two lines: pause `up` when `nw_ses_pending(down)` is over your mark, resume it in `on_drain` of `down`. All of it works on the connections of `nw_http` and `nw_ws` too. `example/tcp_proxy.c` is a proxy that does this in both directions.
 
-**Timeouts.** `idle_timeout` in the server config (optional) drops connections that send nothing for that long. `on_timeout` lets you decide instead: left open, a silent connection times out again one period later, and `ses->active_time` tells how long it has been silent, which is all a "ping, then give up" policy needs. A single connection can be given its own timeout (`nw_svr_set_idle_timeout`) or a deadline that activity does not push back (`nw_svr_set_deadline`). Timeouts are accurate to about a second.
+**Timeouts.** `idle_timeout` in the server config (optional) drops connections that send nothing for that long. `on_timeout` lets you decide instead: left open, a silent connection times out again one period later, and `ses->active_time` tells how long it has been silent, which is all a "ping, then give up" policy needs. A single connection can be given its own timeout (`nw_svr_set_idle_timeout`) or a deadline that activity does not push back (`nw_svr_set_deadline`). Timeouts are accurate to about a second. They are measured with `nw_loop_monotonic`, a monotonic clock read once per turn of the loop, so setting the time of day (by ntp, by hand) does not close connections early or keep them late; `nw_loop_monotonic() - ses->active_time` is how long a connection has been silent. For a date (the Date of a response, a time in a log or a record) there is `nw_loop_now`, the time of day: `ev_now` inside the loop, the clock outside it.
 
 **Closing.** `nw_svr_close` closes at once and drops unsent data. To say something last and have it arrive, send it and call `nw_svr_shutdown`: what is queued is written out, the peer is told that nothing more will come, and the connection is closed when the peer hangs up in turn, or after 2 seconds. What is not out by then is dropped, so with a lot still queued, wait for `on_drain` first. A peer that has finished sending but still reads (a TCP client that half-closes after its request) gets what was already queued for it before the connection is closed. Either way `on_close` is called exactly once, and by then the connection is already out of the server: it is not counted, not found by id, not visited by the iterator, and sending on it returns -1. So the callback is free to send to the other connections or close them; "tell everybody that this one left" needs no care.
 
-**Walking the connections.** `nw_svr_iter_init` / `nw_svr_next` visit every connection of a server. Connections may be closed while walking, the current one or any other.
+**Walking the connections.** `nw_svr_iter_init` / `nw_svr_next` visit every connection of a server. Connections may be closed while walking, the current one or any other. To send the same bytes to all of them there is `nw_svr_broadcast`, the counterpart of `nw_hub_broadcast` on one thread: a connection that can't take them is closed, and as its `on_close` runs before the call returns, the bytes must not be in memory that it may change.
 
 **Datagram servers.** The session passed to `on_recv_pkg` is the listening one, and `nw_ses_send` replies to the sender of the datagram being handled. Reply inside the callback, or copy `ses->peer_addr`.
 
@@ -340,6 +342,30 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 **A server given by name.** An entry of the list may be a name instead of an address, as in `tcp@db.internal:5432`. The name is looked up with the system resolver (`/etc/hosts`, DNS ...) on worker threads, so the loop never waits for it, and it is looked up each time its turn comes, so a client follows a name that moves. When a name has several addresses they are tried one after the other within its turn, and the name has failed when the last of them has. A lookup that fails is reported through `on_error_msg` and is a failed server like another. A datagram client by name cannot send until its lookup is done: `on_connect(true)` tells when. It has no connection to lose, so its name is looked up once, when it starts: it keeps sending to the first address it got until `nw_clt_start` is called again. To resolve a name yourself, see `nw_dns.h`.
 
 **Fetching a url.** `nw_req_get("http://config.internal:8500/v1/app", 3.0, on_response, privdata)` makes the request on a thread of its own and calls `on_response(error, rsp, privdata)` on the loop thread, with the status, the headers and the body. A status other than 200 is not an error: `error` is for requests that got no response (name not found, connection refused, timeout, a broken response), and `rsp->error_msg` says which. The timeout is for the whole request. `nw_req_post(url, content_type, body, size, timeout, on_response, privdata)` sends a body the same way, as `application/json` when `content_type` is NULL; a request that failed may still have been received, and is never sent twice. The callback may be NULL when the outcome does not matter. What is put into a url (the value of a parameter) is encoded first with `nw_req_url_encode`. It is plain HTTP for a trusted network: no https, no redirects, no request headers of your own, a new connection for each request, and at most `NW_REQ_THREADS` (2) requests at a time per loop thread, which is what fetching a configuration or posting an alert now and then needs. See `nw_req.h`.
+
+### Signals and stopping
+
+**Watching a signal.** `nw_loop_signal(SIGTERM, on_term, privdata)` has `on_term(signum, privdata)` called on the loop of the calling thread, in a turn of the loop like any other callback. So it may call any function of the library, not only the few a signal handler may. A signal is watched by one thread at a time: a second thread that asks for it gets -1. While a signal is watched, `nw_loop_run` does not return by itself, so a main thread that only waits for SIGTERM can just run its loop. `nw_loop_signal_stop` gives the signal its default action back, and `nw_loop_release` stops what its thread watches. The threads of `nw_hub`, `nw_job` and `nw_exe` (and so those of name lookups and `nw_req`) block all signals: a signal for the process goes to a thread of yours, and never interrupts a worker in a system call.
+
+**Stopping.** The callback stops what takes new work and breaks the loop; the program goes on after `nw_loop_run` and releases what it created:
+
+```c
+static void on_term(int signum, void *privdata)
+{
+    nw_svr_stop(svr);       /* no new connections */
+    nw_loop_break();        /* nw_loop_run returns after this callback */
+}
+
+nw_loop_signal(SIGTERM, on_term, NULL);
+nw_loop_signal(SIGINT, on_term, NULL);
+nw_loop_run();
+nw_svr_release(svr);        /* closes the connections, on_close for each */
+nw_loop_release();
+```
+
+Releasing a server closes its connections at once and drops what was not sent. To let the last replies go out first, call `nw_loop_break_later(seconds)` instead of `nw_loop_break`. `nw_loop_break` acts on the loop of the calling thread only; the threads of the library are stopped by their release functions, which tell each thread, let it finish what it has, and join it. A worker of a `nw_hub` first does what was queued for it, then closes its connections. An exe does every task it took. A `nw_job` finishes the jobs that are running and calls `on_cleanup` for those that did not start. So the order of the releases is the order of the shutdown: first what takes work in, then what does it. "Together" below shows it for a hub with exes.
+
+**Under systemd.** Run in the foreground: no `daemon()`, no fork, logs to stdout and stderr. `systemctl stop` sends SIGTERM, and SIGKILL when `TimeoutStopSec` is over: a `nw_job` can't be interrupted, so that has to be longer than the slowest job. Raise `LimitNOFILE`, as every connection is a file descriptor. Several processes on one port are a template unit (`gateway@.service`), one instance per process with `reuse_port`, in place of a parent that forks and watches; each instance is then restarted on its own.
 
 ## When one thread is not enough
 
@@ -380,6 +406,8 @@ Processes are the first choice for a service that has no global state, where eve
 
 With `reuse_port` set in the config (off by default), any number of servers may listen on the same tcp or udp address and port, each one a process with a `nw_svr` (or `nw_hub`, `nw_http`, `nw_ws`) of its own, started and restarted on its own; the kernel spreads the connections over them and wakes only the one that gets a connection. Every one of them has to set it: a server without it can't bind a port that is taken, which is what stops a second copy started by mistake. The processes can be started one by one, or forked by a parent that watches them and replaces one that dies, as `example/reuse_port_server` does. Fork before anything of asnw is used and let every process create its own server: a child does not take the threads of its parent along. For the other way, where one process accepts and hands each connection to a worker over a unix socket (`nw_ses_send_fd`, `on_recv_fd`, `nw_svr_add_accepted_fd`), see `example/listener_worker`. Children that simply inherit one listening socket from their parent work too, but are the worst of the three: the kernel wakes all of them for every connection and gives most connections to a few.
 
+Fork before anything of asnw is created, as both examples do. A loop exists from the first server, client, timer or pool on, and the threads of `nw_hub`, `nw_job`, `nw_exe` (and of `nw_req`, and of `nw_clt` when it looks up a name) are not in the child; every socket that was open is shared by the two processes. The one exception is a parent that ends right after the fork, as in `daemon()`: the child goes on with the loop of the thread that forked, which gets an epoll of its own there.
+
 ### Requests that must stay in order: nw_exe
 
 `nw_exe` is for work that has to run on several cpus but can't be given to just any thread, because requests for the same thing must be done one after the other. A matching engine is what it was made for: the orders of one user have to be handled in the order they came, those of different users need not be. So the users are divided among several exes by their id and every request goes to the exe of its user. One user is then always in the hands of the same thread, which keeps his requests in order without a lock or a queue for each user, and different users are served at the same time.
@@ -392,11 +420,11 @@ An exe is one thread with a loop of its own and a queue. A worker of a hub calls
 
 The usual shape of a busy service uses all of it. A `nw_hub` (or a `nw_http`, a `nw_ws`, or the `rpc_svr` of `rpc/`, each with a `thread_count`) reads, parses and writes on its worker threads. Requests that must stay in order go from there to `nw_exe`s, chosen by key, and are answered from the thread of the exe by the id of the connection. What blocks goes to a `nw_job`. A service without global state needs none of this: it is run as several processes behind `reuse_port`, each of them a program with one thread.
 
-At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. `example/exe_server` is a small server built this way, and `rpc/README.md` shows the same with RPC.
+At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. What starts it is a signal: with `nw_loop_signal` the callback for SIGTERM runs in the loop of the main thread, stops accepting and breaks the loop, and the releases follow `nw_loop_run`. `example/exe_server` is a small server built this way, and `rpc/README.md` shows the same with RPC.
 
 ## Examples
 
-Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
+Built into `build/debug/example/` and `build/debug/c1000k/`.
 
 | Program | What it shows |
 |---------|---------------|
@@ -407,17 +435,18 @@ Built into `build/debug/example/`, `build/debug/rpc/` and `build/debug/c1000k/`.
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
+| `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
 | `example/req_get` | GET a url with `nw_req` and print the response: `req_get 'http://127.0.0.1:8080/hello'` |
 | `example/exe_server` | Counters behind N network threads, each counter owned by one of M threads of their own (`nw_exe`): `exe_server 4 2 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` and `add apples 3` |
 | `example/reuse_port_server` | N processes that each listen on the same port (`reuse_port`), and a parent that replaces one that dies: `reuse_port_server 4 'tcp@127.0.0.1:1234'` |
 | `example/listener_worker` | One process accepts and hands each connection to one of N worker processes by passing its fd: `listener_worker 'tcp@127.0.0.1:1234' 10` |
 | `example/timer`, `example/state` | Timer and state table |
-| `example/*_clt` | Plain socket clients, one per transport, for poking at a server |
+| `example/tcp_clt`, `udp_clt`, `unix_*_clt` | Plain socket clients, one per transport, for poking at a server |
 | `c1000k/` | Server and client for a one million connection test |
 
 Also in the repository:
 
-- `rpc/` is `ut_rpc`, an example of a higher level wrapper built on `nw_svr` and `nw_clt`. See [rpc/README.md](rpc/README.md).
+- `rpc/` is `ut_rpc`, a small binary RPC protocol built on `nw_svr` and `nw_clt`: packets with a checksum, heartbeats, a client that fails over between servers, a server on one thread or several. Use it inside a trusted network, or take it as the starting point of a protocol of your own. See [rpc/README.md](rpc/README.md).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing

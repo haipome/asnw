@@ -1,6 +1,5 @@
 /*
- * Description: a server that spreads its connections over several threads
- *     History: yang@haipo.me, 2026/11/25, create
+ * A server that spreads its connections over several threads.
  */
 
 # include <stdlib.h>

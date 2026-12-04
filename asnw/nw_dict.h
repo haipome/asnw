@@ -1,6 +1,5 @@
 /*
- * Description: dictionary, a hash table from 64 bit integer keys to pointers
- *     History: 2026/11/25, create
+ * Dictionary, a hash table from 64 bit integer keys to pointers.
  */
 
 # ifndef _NW_DICT_H_

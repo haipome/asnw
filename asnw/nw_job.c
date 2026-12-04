@@ -1,6 +1,5 @@
 /*
- * Description: thread pool, runs blocking work off the loop thread
- *     History: yang@haipo.me, 2016/04/17, create
+ * Thread pool, runs blocking work off the loop thread.
  */
 
 # include <stdlib.h>
@@ -125,13 +124,13 @@ static void drop_entries(nw_job *job, nw_job_entry *entry)
     }
 }
 
-nw_job *nw_job_create(nw_job_type *type, int thread_count)
+nw_job *nw_job_create(uint32_t thread_count, nw_job_type *type, void *privdata)
 {
     if (!type->on_job)
         return NULL;
     if (type->on_init && !type->on_release)
         return NULL;
-    if (thread_count <= 0)
+    if (thread_count == 0)
         return NULL;
 
     nw_job *job = malloc(sizeof(nw_job));
@@ -139,6 +138,7 @@ nw_job *nw_job_create(nw_job_type *type, int thread_count)
         return NULL;
     memset(job, 0, sizeof(nw_job));
     nw_loop_init();
+    job->privdata = privdata;
     job->type = *type;
     job->loop = nw_default_loop;
     pthread_mutex_init(&job->request_lock, NULL);
@@ -165,7 +165,7 @@ nw_job *nw_job_create(nw_job_type *type, int thread_count)
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, &old);
     bool failed = false;
-    for (int i = 0; i < job->thread_count; ++i) {
+    for (uint32_t i = 0; i < job->thread_count; ++i) {
         struct thread_arg *arg = malloc(sizeof(struct thread_arg));
         if (arg == NULL) {
             failed = true;
@@ -174,7 +174,7 @@ nw_job *nw_job_create(nw_job_type *type, int thread_count)
         memset(arg, 0, sizeof(struct thread_arg));
         arg->job = job;
         if (job->type.on_init) {
-            arg->privdata = job->type.on_init();
+            arg->privdata = job->type.on_init(job);
             if (arg->privdata == NULL) {
                 free(arg);
                 failed = true;
@@ -217,6 +217,7 @@ int nw_job_add(nw_job *job, uint64_t id, void *request)
         return -1;
     }
     memset(entry, 0, sizeof(nw_job_entry));
+    entry->job = job;
     entry->id = id;
     entry->request = request;
     if (job->request_tail) {
@@ -243,7 +244,7 @@ void nw_job_release(nw_job *job)
     job->shutdown = true;
     pthread_cond_broadcast(&job->notify);
     pthread_mutex_unlock(&job->request_lock);
-    for (int i = 0; i < job->thread_start; ++i) {
+    for (uint32_t i = 0; i < job->thread_start; ++i) {
         void *privdata = NULL;
         if (pthread_join(job->threads[i], &privdata) != 0)
             continue;

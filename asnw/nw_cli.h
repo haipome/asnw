@@ -1,6 +1,5 @@
 /*
- * Description: a command line to talk to a running server (telnet, nc)
- *     History: yang@haipo.me, 2026/12/01, create
+ * A command line to talk to a running server (telnet, nc).
  */
 
 # ifndef _NW_CLI_H_

@@ -1,6 +1,5 @@
 /*
- * Description: example: repeating timer
- *     History: yang@haipo.me, 2016/03/20, create
+ * Example: a repeating timer.
  */
 
 # include <stdio.h>

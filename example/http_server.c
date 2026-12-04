@@ -1,6 +1,5 @@
 /*
- * Description: example: http server
- *     History: 2026/11/25, create
+ * Example: an http server.
  */
 
 # include <stdio.h>

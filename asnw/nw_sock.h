@@ -1,6 +1,5 @@
 /*
- * Description: address type, address parsing and socket option helpers
- *     History: yang@haipo.me, 2016/03/16, create
+ * Address type, address parsing and socket option helpers.
  */
 
 # ifndef _NW_SOCK_H_

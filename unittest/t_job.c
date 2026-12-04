@@ -10,8 +10,13 @@ static int finish_count;
 static int cleanup_count;
 static long sum;
 
-static void *on_init(void)
+/* what is given to nw_job_create, and the pool */
+static int marker;
+static nw_job *the_job;
+
+static void *on_init(nw_job *job)
 {
+    CHECK(job->privdata == &marker);
     return malloc(16);
 }
 
@@ -30,6 +35,8 @@ static void on_job(nw_job_entry *entry, void *privdata)
 static void on_finish(nw_job_entry *entry)
 {
     CHECK(pthread_equal(pthread_self(), main_thread));
+    CHECK(entry->job == the_job);
+    CHECK(entry->job->privdata == &marker);
     long n = (long)entry->request;
     CHECK_EQ((long)entry->result, n * n);
     CHECK(entry->id == ID_BASE + n + 1);
@@ -57,17 +64,19 @@ int main(void)
 
     nw_job_type type;
     memset(&type, 0, sizeof(type));
-    CHECK(nw_job_create(&type, 4) == NULL);         /* on_job is required */
+    CHECK(nw_job_create(4, &type, NULL) == NULL);         /* on_job is required */
     type.on_job = on_job;
     type.on_init = on_init;
-    CHECK(nw_job_create(&type, 4) == NULL);         /* on_init needs on_release */
+    CHECK(nw_job_create(4, &type, NULL) == NULL);         /* on_init needs on_release */
     type.on_release = on_release;
-    CHECK(nw_job_create(&type, 0) == NULL);         /* at least one worker */
+    CHECK(nw_job_create(0, &type, NULL) == NULL);         /* at least one worker */
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
 
-    nw_job *job = nw_job_create(&type, 4);
+    nw_job *job = nw_job_create(4, &type, &marker);
     CHECK(job != NULL);
+    CHECK(job->privdata == &marker);
+    the_job = job;
 
     long expect = 0;
     for (long i = 0; i < JOBS; ++i) {

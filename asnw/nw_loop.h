@@ -1,6 +1,5 @@
 /*
- * Description: the event loop, a thin layer over libev
- *     History: yang@haipo.me, 2016/03/19, create
+ * The event loop, a thin layer over libev.
  */
 
 # ifndef _NW_LOOP_H_
@@ -54,9 +53,49 @@ void nw_loop_break(void);
  * (nw_dns: its resolver threads). return 0, or -1 if there is no room */
 int nw_loop_at_release(void (*fn)(void));
 
+/* the time of day of the calling thread's loop, in seconds since 1970: for
+ * what is a date, the Date of a response, a time in a log or a record.
+ * inside nw_loop_run it is ev_now, the time of this turn of the loop, which
+ * libev reads when the loop wakes up anyway; outside nw_loop_run (before
+ * the loop runs, between two runs) and on a thread without a loop the clock
+ * is read at every call. it moves when the time of day is set (by ntp, by
+ * hand): measure intervals with nw_loop_monotonic, not with it */
+double nw_loop_now(void);
+
+/* the time of the calling thread's loop on a monotonic clock, in seconds:
+ * what to measure intervals and timeouts with. it does not move when the
+ * time of day is set, and it means nothing as a date. inside nw_loop_run
+ * it is, like nw_loop_now, the time of this turn of the loop: the clock is
+ * read when it is first asked for after the loop has waited, and that value
+ * is given for the rest of the turn, so a busy loop reads it once per turn
+ * at most and an idle one not at all. outside nw_loop_run and on a thread
+ * without a loop it is read at every call */
+double nw_loop_monotonic(void);
+
 /* make nw_loop_run return after waittime seconds, e.g. to let pending data
  * go out before exit. only has an effect while the loop is running, i.e.
  * when called from a callback */
 void nw_loop_break_later(double waittime);
+
+/* have fn called when the signal signum arrives, on the loop of the
+ * calling thread, in a turn of it like any other callback: so it may call
+ * any function (nw_svr_stop, nw_loop_break ...), not only those a signal
+ * handler may. the same signal arriving again before fn has run is told
+ * once. calling it again on the same thread replaces fn and privdata.
+ *
+ * a signal is watched by one thread at a time: -1 if another thread
+ * watches it, or if it cannot be caught (SIGKILL, SIGSTOP). an ev_signal
+ * of your own for the same signal on another loop makes libev abort.
+ *
+ * the threads of nw_hub, nw_exe and nw_job block all signals, they come
+ * to the threads of the application. while a signal is watched, the loop
+ * has something to wait for: nw_loop_run does not return by itself, so a
+ * main thread that only waits for SIGTERM can just run its loop.
+ * nw_loop_release stops what the thread watches */
+int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *privdata);
+
+/* stop watching signum, which has its default action again. on a thread
+ * that does not watch it, nothing happens */
+void nw_loop_signal_stop(int signum);
 
 # endif

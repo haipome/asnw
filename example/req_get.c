@@ -1,6 +1,7 @@
 /*
- * Description: GET a url with nw_req and print what comes back.
- *              req_get 'http://127.0.0.1:8080/hello?x=1' [timeout]
+ * Example: GET a url with nw_req and print what comes back.
+ *
+ *   req_get 'http://127.0.0.1:8080/hello?x=1' [timeout]
  */
 
 # include <stdio.h>

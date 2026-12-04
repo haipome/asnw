@@ -1,6 +1,5 @@
 /*
- * Description: client, keeps a connection to one of its servers
- *     History: yang@haipo.me, 2016/03/21, create
+ * Client, keeps a connection to one of its servers.
  */
 
 # ifndef _NW_CLT_H_

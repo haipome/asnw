@@ -77,7 +77,8 @@ static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         if (nw_exe_add(exe, &later, sizeof(later)) != 0)
             ADD(wrong);
     } else if (pkg->command == CMD_CLOSE) {
-        rpc_svr_close(svr, ses);
+        if (rpc_svr_close(svr, ses->id) != 0)
+            ADD(wrong);
     } else {
         ADD(wrong);
     }
@@ -329,6 +330,11 @@ int main(void)
     request(&clients[0], CMD_CLOSE, 9, 0);
     WAIT(clients[0].closes == 1 && GET(svr_closes) == 1);
     CHECK_EQ(SUM(closes), 1);
+    /* and by id from a thread that has none of the connections: the
+     * close goes to the worker of the connection */
+    CHECK_EQ(rpc_svr_close(svr, clients[1].id), 0);
+    WAIT(clients[1].closes == 1 && GET(svr_closes) == 2);
+    CHECK_EQ(SUM(closes), 2);
 
     /* the exe answers through the server and the server adds to the exe:
      * stop the exe, release the server, release the exe */

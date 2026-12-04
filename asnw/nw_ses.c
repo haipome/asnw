@@ -1,6 +1,5 @@
 /*
- * Description: network session, one socket with its buffers and callbacks
- *     History: yang@haipo.me, 2016/03/19, create
+ * Network session, one socket with its buffers and callbacks.
  */
 
 # ifndef _GNU_SOURCE
@@ -268,7 +267,7 @@ static void read_stream(nw_ses *ses)
             return;
         } else {
             ses->read_buf->wpos += ret;
-            ses->active_time = ev_now(ses->loop);
+            ses->active_time = nw_loop_monotonic();
         }
         if (ses->closing) {
             /* shutting down: read on, so that the peer's close is
@@ -388,7 +387,7 @@ static void read_packet(nw_ses *ses)
             on_peer_done(ses);
             return;
         }
-        ses->active_time = ev_now(ses->loop);
+        ses->active_time = nw_loop_monotonic();
 
         struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
         if (cmsg != NULL) {
@@ -825,7 +824,9 @@ int nw_ses_send_fd(nw_ses *ses, int fd)
     cmsg->cmsg_len = CMSG_LEN(sizeof(int));
     *((int *)CMSG_DATA(cmsg)) = fd;
 
-    return sendmsg(ses->sockfd, &msg, MSG_EOR | MSG_NOSIGNAL);
+    if (sendmsg(ses->sockfd, &msg, MSG_EOR | MSG_NOSIGNAL) < 0)
+        return -1;
+    return 0;
 }
 
 int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t buf_limit, int ses_type)

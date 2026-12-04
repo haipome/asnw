@@ -1,6 +1,5 @@
 /*
- * Description: server, listens on one or more addresses
- *     History: yang@haipo.me, 2016/03/20, create
+ * Server, listens on one or more addresses.
  */
 
 # ifndef _NW_SVR_H_
@@ -221,7 +220,7 @@ typedef struct nw_svr_type {
      * with it, nothing else happens: close the connection here
      * (nw_svr_close, or nw_svr_shutdown after a last message), or
      * leave it open. left open and still silent, it times out again one
-     * idle timeout later; ev_now(nw_default_loop) - ses->active_time
+     * idle timeout later; nw_loop_monotonic() - ses->active_time
      * tells for how long it has been silent in total. that makes
      * "ping after 20 seconds, give up after 60" a few lines.
      *
@@ -354,6 +353,20 @@ nw_ses *nw_svr_get(nw_svr *svr, uint64_t id);
 /* send to a connection by id: nw_svr_get + nw_ses_send. return 0, or -1
  * if the connection is gone or nw_ses_send failed (see there) */
 int nw_svr_send(nw_svr *svr, uint64_t id, const void *data, size_t size);
+
+/* nw_svr_close and nw_svr_shutdown for a connection known by its id: the
+ * counterparts of nw_hub_close and nw_hub_shutdown on one thread. return
+ * 0, or -1 if the connection is gone */
+int nw_svr_close_id(nw_svr *svr, uint64_t id);
+int nw_svr_shutdown_id(nw_svr *svr, uint64_t id);
+
+/* send to every connection of the server, on its thread. a connection
+ * that can't take it is closed on the spot, on_error_msg and on_close
+ * being called before this returns, and the others still get it. so data
+ * must not be memory that those callbacks may change or free: a buffer
+ * that a send of theirs reuses, say. dgram binds have no connections and
+ * get nothing. return the number of connections it was sent to */
+int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size);
 
 /*
  * walk over the current connections of a server, in no particular order:

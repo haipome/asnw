@@ -1,6 +1,5 @@
 /*
- * Description: http server, HTTP/1.0 and HTTP/1.1 on top of nw_svr
- *     History: 2026/11/25, create
+ * HTTP server: HTTP/1.0 and HTTP/1.1 on top of nw_svr.
  */
 
 # include <stdio.h>
@@ -555,7 +554,7 @@ nw_http_svr *nw_http_svr_of(nw_ses *ses)
 
 static const char *http_date(nw_http_svr *svr)
 {
-    time_t t = (time_t)ev_now(nw_default_loop);
+    time_t t = (time_t)nw_loop_now();
     if (t != svr->date_time) {
         struct tm tm;
         gmtime_r(&t, &tm);

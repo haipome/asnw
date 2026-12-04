@@ -1,6 +1,6 @@
 /*
- * Description: plain socket client for trying a server: passes a file descriptor over seqpacket
- *     History: yang@haipo.me, 2016/03/21, create
+ * Plain socket client for trying a server: passes a file descriptor over
+ * seqpacket.
  */
 
 # include <stdio.h>

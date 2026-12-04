@@ -1,6 +1,5 @@
 /*
- * Description: ut_rpc client, a nw_clt speaking rpc_pkg with failover
- *     History: yang@haipo.me, 2016/03/30, create
+ * ut_rpc client, a nw_clt speaking rpc_pkg with failover.
  */
 
 # include <stdlib.h>
@@ -17,7 +16,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 
     rpc_clt *clt= ses->privdata;
     if (pkg.command == RPC_CMD_HEARTBEAT) {
-        clt->last_heartbeat = rpc_monotonic_time();
+        clt->last_heartbeat = nw_loop_monotonic();
         return;
     }
     clt->on_recv_pkg(ses, &pkg);
@@ -27,7 +26,7 @@ static void on_connect(nw_ses *ses, bool result)
 {
     rpc_clt *clt= ses->privdata;
     if (result)
-        clt->last_heartbeat = rpc_monotonic_time();
+        clt->last_heartbeat = nw_loop_monotonic();
     if (clt->on_connect) {
         clt->on_connect(ses, result);
     }
@@ -50,10 +49,12 @@ static void on_timer(nw_timer *timer, void *privdata)
     if (clt->raw_clt->ses.sock_type == SOCK_DGRAM)
         return;
 
-    double now = rpc_monotonic_time();
-    if (now - clt->last_heartbeat > RPC_HEARTBEAT_TIMEOUT) {
+    double now = nw_loop_monotonic();
+    if (now - clt->last_heartbeat > clt->heartbeat_timeout) {
         /* this server answers no more: on to the next one, unless
          * on_close, which is called from within, stopped the client */
+        if (clt->on_error_msg)
+            clt->on_error_msg(&clt->raw_clt->ses, "heartbeat timeout");
         nw_clt_stop(clt->raw_clt);
         if (clt->started)
             nw_clt_start(clt->raw_clt);
@@ -76,6 +77,8 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
         return NULL;
     /* a heartbeat is a header */
     if (cfg->max_pkg_size < RPC_PKG_HEAD_SIZE)
+        return NULL;
+    if (cfg->heartbeat_timeout != 0 && !(cfg->heartbeat_timeout >= RPC_HEARTBEAT_MIN_TIMEOUT))
         return NULL;
 
     nw_clt_cfg raw_cfg;
@@ -119,6 +122,8 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
     clt->on_recv_pkg = type->on_recv_pkg;
     clt->on_connect = type->on_connect;
     clt->on_close = type->on_close;
+    clt->on_error_msg = type->on_error_msg;
+    clt->heartbeat_timeout = cfg->heartbeat_timeout ? cfg->heartbeat_timeout : RPC_HEARTBEAT_TIMEOUT;
 
     return clt;
 }
@@ -158,4 +163,10 @@ void rpc_clt_release(rpc_clt *clt)
 bool rpc_clt_connected(rpc_clt *clt)
 {
     return nw_clt_connected(clt->raw_clt);
+}
+
+rpc_clt *rpc_clt_of(nw_ses *ses)
+{
+    /* the nw_clt underneath has the rpc_clt as its privdata */
+    return ses->privdata;
 }

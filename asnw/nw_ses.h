@@ -1,6 +1,5 @@
 /*
- * Description: network session, one socket with its buffers and callbacks
- *     History: yang@haipo.me, 2016/03/18, create
+ * Network session, one socket with its buffers and callbacks.
  */
 
 # ifndef _NW_SES_H_
@@ -70,8 +69,8 @@ typedef struct nw_ses {
     /* the nw_svr this session belongs to, NULL for a nw_clt session */
     void *svr;
 
-    /* when data last arrived on this session, a time of the event loop
-     * (ev_now). `ev_now(nw_default_loop) - ses->active_time` is how long
+    /* when data last arrived on this session, a time of nw_loop_monotonic
+     * (not a date). `nw_loop_monotonic() - ses->active_time` is how long
      * the peer has been silent */
     double active_time;
     /* timeouts of a nw_svr connection, managed by nw_svr: see
@@ -130,8 +129,8 @@ int nw_ses_send(nw_ses *ses, const void *data, size_t size);
 
 /* pass an open file descriptor to the peer process, only on a seqpacket
  * connection. the peer gets it in on_recv_fd; the caller keeps its own fd
- * and still has to close it. not queued: return > 0 on success, -1 on
- * error (including EAGAIN when the socket buffer is full) */
+ * and still has to close it. not queued: return 0, or -1 on error
+ * (including EAGAIN when the socket buffer is full) */
 int nw_ses_send_fd(nw_ses *ses, int fd);
 
 /*

@@ -1,6 +1,5 @@
 /*
- * Description: ut_rpc, a simple rpc protocol on top of asnw: packet format
- *     History: yang@haipo.me, 2016/03/29, create
+ * ut_rpc, a simple rpc protocol on top of asnw: packet format.
  */
 
 # ifndef _UT_RPC_H_
@@ -21,7 +20,8 @@
  * what it does not have: versions of the protocol, anything that tells
  * who the peer is (no TLS, as in the library), and the matching of
  * replies to requests, for which there is nw_state.
- * see ut_rpc_svr.h, ut_rpc_clt.h, test_rpc_svr.c and test_rpc_clt.c.
+ * see ut_rpc_svr.h, ut_rpc_clt.h, and example/rpc_server.c and
+ * example/rpc_clt.c.
  *
  * a packet on the wire, all integers little endian:
  *
@@ -150,23 +150,30 @@ int rpc_pack_head(rpc_pkg *pkg, void *head);
  */
 void rpc_set_checksum(bool on);
 
-/* monotonic clock for measuring intervals (heartbeat): not affected by the
- * system time being changed */
-double rpc_monotonic_time(void);
 
 /*
  * heartbeat, on stream and seqpacket connections: the client sends a
  * RPC_CMD_HEARTBEAT request every RPC_HEARTBEAT_INTERVAL seconds and the
  * server answers with a reply of the same command and sequence, without
- * ext and body. the client gives up a connection on which no such reply
- * came for RPC_HEARTBEAT_TIMEOUT seconds and goes on to its next server;
- * the server closes a connection that sent nothing for as long. both
- * look about once a second, so it takes them 3 to 4 seconds to notice.
- * heartbeats are handled inside ut_rpc and never reach the application
- * callbacks.
+ * ext and body. each end gives up a connection on which it saw no
+ * heartbeat for its heartbeat_timeout: the client counts the answers, the
+ * server the requests. the timeout is in the cfg of each, set on its own
+ * (RPC_HEARTBEAT_TIMEOUT if 0), and the two need not agree.
+ *
+ * only heartbeats count, not other packets. so the timeout measures how
+ * long a heartbeat takes to go round, waiting behind what was sent before
+ * it, and a connection that is so far behind gives up as well: a peer
+ * that is gone and a path that is too slow look the same. a connection
+ * that carries a lot at once needs a longer timeout.
+ *
+ * both ends look about once a second, so it takes them up to a second
+ * more than the timeout to notice. heartbeats are handled inside ut_rpc
+ * and never reach the application callbacks.
  */
-# define RPC_HEARTBEAT_INTERVAL 1.0
-# define RPC_HEARTBEAT_TIMEOUT  3.0
+# define RPC_HEARTBEAT_INTERVAL    1.0
+# define RPC_HEARTBEAT_TIMEOUT     3.0
+/* a heartbeat goes every second: the timeout has to leave room for one */
+# define RPC_HEARTBEAT_MIN_TIMEOUT (2 * RPC_HEARTBEAT_INTERVAL)
 
 /* reserved command, don't use 0 for your own packets */
 # define RPC_CMD_HEARTBEAT 0

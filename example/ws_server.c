@@ -1,6 +1,5 @@
 /*
- * Description: example: websocket server, a chat room
- *     History: 2026/11/25, create
+ * Example: a websocket server, a chat room.
  */
 
 # include <stdio.h>
@@ -71,8 +70,8 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
     }
     char text[1024];
     snprintf(text, sizeof(text), "%s: %s", user->name, (char *)data);
-    int count = nw_ws_broadcast_text(nw_ws_svr_of(ses), text);
-    printf("%s (to %d)\n", text, count);
+    nw_ws_broadcast_text(nw_ws_svr_of(ses), text);
+    printf("%s\n", text);
 }
 
 /* the connection that is closing is already out of the server, so the

@@ -217,7 +217,7 @@ static void *run(void *arg)
     memset(&jt, 0, sizeof(jt));
     jt.on_job = on_job;
     jt.on_finish = on_job_finish;
-    w->job = nw_job_create(&jt, 2);
+    w->job = nw_job_create(2, &jt, NULL);
     CHECK(w->job != NULL);
     for (int i = 0; i < 20; ++i)
         CHECK_EQ(nw_job_add(w->job, i, w), 0);

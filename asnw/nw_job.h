@@ -1,6 +1,5 @@
 /*
- * Description: thread pool, runs blocking work off the loop thread
- *     History: yang@haipo.me, 2016/04/17, create
+ * Thread pool, runs blocking work off the loop thread.
  */
 
 # ifndef _NW_JOB_H_
@@ -36,17 +35,23 @@
  * only on_job runs on a worker thread, and the same on_job runs on several
  * threads at once: it must not touch anything else of asnw (no nw_ses_send,
  * no timers, no nw_state) nor unprotected shared data. give each worker its
- * own resources (a database connection ...) with on_init.
+ * own resources (a database connection ...) with on_init. what you gave to
+ * nw_job_create is job->privdata, and every entry leads back to its job:
+ * entry->job->privdata.
  *
  * the life of a worker:
- *   loop thread     on_init()                    its private data
+ *   loop thread     on_init(job)                 its private data
  *   worker thread   on_thread_start(privdata)    what has to be done on the thread
  *   worker thread   on_job(entry, privdata)      ... for every job it gets
  *   worker thread   on_thread_stop(privdata)
  *   loop thread     on_release(privdata)
  */
 
+typedef struct nw_job nw_job;
+
 typedef struct nw_job_entry {
+    /* the pool the job was added to */
+    nw_job *job;
     /* the id given to nw_job_add, yours to use: the id of the connection
      * waiting for the result (ses->id), or a nw_state id that leads back
      * to it */
@@ -63,8 +68,9 @@ typedef struct nw_job_type {
      *
      * called once per worker, on the loop thread, inside nw_job_create.
      * the return value is that worker's private data, passed to every
-     * on_job it runs. returning NULL makes nw_job_create fail */
-    void *(*on_init)(void);
+     * on_job it runs. job->privdata is set already. returning NULL makes
+     * nw_job_create fail */
+    void *(*on_init)(nw_job *job);
     /* optional
      *
      * called on each worker thread when it starts, inside nw_job_create,
@@ -105,15 +111,17 @@ typedef struct nw_job_type {
     void (*on_release)(void *privdata);
 } nw_job_type;
 
-/* internal, don't touch the fields */
-typedef struct nw_job {
+/* the fields are internal, but privdata */
+struct nw_job {
+    /* the privdata given to nw_job_create */
+    void *privdata;
     nw_job_type type;
     struct ev_loop *loop;
     nw_cache *cache;
-    int thread_count;
-    int thread_start;
+    uint32_t thread_count;
+    uint32_t thread_start;
     /* workers that have said how their start went */
-    int thread_ready;
+    uint32_t thread_ready;
     bool thread_failed;
     pthread_cond_t started;
     pthread_t *threads;
@@ -129,13 +137,13 @@ typedef struct nw_job {
     nw_job_entry *result_head;
     nw_job_entry *result_tail;
     ev_async wakeup;
-} nw_job;
+};
 
 /* create a pool of thread_count workers (at least 1) and start them. type
- * is copied. return NULL if on_job is missing, on_init is set without
- * on_release, on_init or on_thread_start fails, or a thread can't be
- * created */
-nw_job *nw_job_create(nw_job_type *type, int thread_count);
+ * is copied, privdata is yours and is kept in job->privdata. return NULL
+ * if on_job is missing, on_init is set without on_release, on_init or
+ * on_thread_start fails, or a thread can't be created */
+nw_job *nw_job_create(uint32_t thread_count, nw_job_type *type, void *privdata);
 
 /* queue a job. id and request are handed to the callbacks untouched.
  * return 0, or -1 if out of memory. it may be called from any thread;

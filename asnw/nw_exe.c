@@ -1,6 +1,5 @@
 /*
- * Description: a thread with a loop of its own that takes tasks from any thread
- *     History: yang@haipo.me, 2026/12/03, create
+ * A thread with a loop of its own that takes tasks from any thread.
  */
 
 # include <stdlib.h>
