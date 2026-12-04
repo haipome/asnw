@@ -144,6 +144,85 @@ static void accept_key(const char *key, char *accept)
  * what the server keeps per connection, it is the privdata of the session
  */
 
+/*
+ * text is UTF-8 (RFC 3629): a character is one to four bytes, and the
+ * first byte says how many follow. what is not a character fails the
+ * connection: bytes that can't start one, a character in more bytes than
+ * it needs, the surrogates (U+D800..U+DFFF), what is above U+10FFFF, and a
+ * message that ends inside a character. a message in several frames is
+ * checked as its frames come, so a character may span two of them.
+ */
+struct utf8_check {
+    /* bytes still to come of the current character, 0 between two */
+    uint8_t need;
+    /* the range of the next byte; narrower than 80..BF right after some
+     * first bytes */
+    uint8_t lo, hi;
+};
+
+static bool utf8_feed(struct utf8_check *u, const uint8_t *p, size_t size)
+{
+    size_t i = 0;
+    while (i < size) {
+        if (u->need == 0) {
+            /* ASCII, 8 bytes at a time */
+            while (i + 8 <= size) {
+                uint64_t word;
+                memcpy(&word, p + i, 8);
+                if (word & 0x8080808080808080ULL)
+                    break;
+                i += 8;
+            }
+            if (i == size)
+                break;
+            uint8_t c = p[i++];
+            if (c < 0x80)
+                continue;
+            u->lo = 0x80;
+            u->hi = 0xbf;
+            if (c >= 0xc2 && c <= 0xdf) {
+                u->need = 1;
+            } else if (c >= 0xe0 && c <= 0xef) {
+                u->need = 2;
+                if (c == 0xe0)
+                    u->lo = 0xa0;           /* not in fewer bytes */
+                else if (c == 0xed)
+                    u->hi = 0x9f;           /* not a surrogate */
+            } else if (c >= 0xf0 && c <= 0xf4) {
+                u->need = 3;
+                if (c == 0xf0)
+                    u->lo = 0x90;           /* not in fewer bytes */
+                else if (c == 0xf4)
+                    u->hi = 0x8f;           /* not above U+10FFFF */
+            } else {
+                return false;
+            }
+        } else {
+            uint8_t c = p[i++];
+            if (c < u->lo || c > u->hi)
+                return false;
+            u->lo = 0x80;
+            u->hi = 0xbf;
+            u->need--;
+        }
+    }
+    return true;
+}
+
+static bool utf8_valid(const void *data, size_t size)
+{
+    struct utf8_check u = { 0, 0, 0 };
+    return utf8_feed(&u, data, size) && u.need == 0;
+}
+
+/* the codes a close frame may carry (RFC 6455 7.4): 1005, 1006 and 1015
+ * are for reporting only and never sent, 3000..4999 are for libraries
+ * and applications */
+static bool close_code_valid(uint16_t code)
+{
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
 typedef struct nw_ws_conn {
     /* the handshake is done, frames from here on */
     bool upgraded;
@@ -163,6 +242,8 @@ typedef struct nw_ws_conn {
     /* a message that comes in several frames is collected here */
     bool in_message;
     uint8_t message_opcode;
+    /* the text message being collected, checked frame by frame */
+    struct utf8_check utf8;
     char *message;
     size_t message_size;
     size_t message_total;
@@ -739,8 +820,17 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
                 ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
                 return;
             }
-            if (size >= 2)
+            if (size >= 2) {
                 code = (uint16_t)(((uint8_t)payload[0] << 8) | (uint8_t)payload[1]);
+                if (!close_code_valid(code)) {
+                    ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
+                    return;
+                }
+                if (!utf8_valid(payload + 2, size - 2)) {
+                    ws_fail(svr, ses, conn, NW_WS_CLOSE_INVALID_DATA);
+                    return;
+                }
+            }
             ws_close(ses, conn, code, NULL);
         }
         return;
@@ -753,12 +843,17 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
         }
         if (conn->fin) {
             /* the usual case: one frame, delivered where it lies */
+            if (conn->opcode == NW_WS_OP_TEXT && !utf8_valid(payload, size)) {
+                ws_fail(svr, ses, conn, NW_WS_CLOSE_INVALID_DATA);
+                return;
+            }
             deliver(svr, ses, conn->opcode, payload, size);
             return;
         }
         conn->in_message = true;
         conn->message_opcode = conn->opcode;
         conn->message_size = 0;
+        memset(&conn->utf8, 0, sizeof(conn->utf8));
         break;
     default:
         if (!conn->in_message) {
@@ -769,10 +864,18 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
         break;
     }
 
-    /* one piece of a message that comes in several frames */
+    /* one piece of a message that comes in several frames. text is
+     * checked as it comes, so that bad bytes fail the connection at once,
+     * not after the rest of the message */
     if (conn->message_size + size > svr->max_message_size) {
         ws_fail(svr, ses, conn, NW_WS_CLOSE_TOO_BIG);
         return;
+    }
+    if (conn->message_opcode == NW_WS_OP_TEXT) {
+        if (!utf8_feed(&conn->utf8, (uint8_t *)payload, size) || (conn->fin && conn->utf8.need != 0)) {
+            ws_fail(svr, ses, conn, NW_WS_CLOSE_INVALID_DATA);
+            return;
+        }
     }
     if (conn->message_size + size + 1 > conn->message_total) {
         size_t new_total = conn->message_total ? conn->message_total : 1024;

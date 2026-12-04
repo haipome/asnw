@@ -78,7 +78,6 @@
  *
  *   - TLS (wss): put a reverse proxy in front
  *   - compression (permessage-deflate): not negotiated, clients fall back
- *   - checking that text messages are valid UTF-8
  *   - messages bigger than max_message_size: the connection is closed with
  *     code 1009
  *   - plain http requests on the same port
@@ -89,6 +88,7 @@
 # define NW_WS_CLOSE_GOING_AWAY     1001
 # define NW_WS_CLOSE_PROTOCOL_ERROR 1002
 # define NW_WS_CLOSE_UNSUPPORTED    1003
+# define NW_WS_CLOSE_INVALID_DATA   1007
 # define NW_WS_CLOSE_POLICY         1008
 # define NW_WS_CLOSE_TOO_BIG        1009
 # define NW_WS_CLOSE_SERVER_ERROR   1011
@@ -168,8 +168,10 @@ typedef struct nw_ws_svr_type {
     /* must
      *
      * called for every message. binary tells a binary message from a text
-     * one. data[size] is '\0', so a text message is a C string. data is
-     * only valid during the call. the callback may send, and may close the
+     * one. a text message is valid UTF-8: one that is not, even in one of
+     * its frames, fails the connection with 1007 before it gets here.
+     * data[size] is '\0', so a text message is a C string. data is only
+     * valid during the call. the callback may send, and may close the
      * connection */
     void (*on_message)(nw_ses *ses, bool binary, void *data, size_t size);
     /* optional
@@ -268,6 +270,10 @@ void *nw_ws_privdata(nw_ses *ses);
 
 /*
  * send a message to a connection.
+ *
+ * a text message is a C string, which ends at its first '\0': text with a
+ * '\0' in it (valid UTF-8, but not in JSON) goes as binary. the text is
+ * sent as it is, it should be UTF-8.
  *
  * return 0 if it was sent or queued. return -1 if the connection has not
  * finished the handshake, is being closed, or sending failed (the send
