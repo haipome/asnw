@@ -22,7 +22,7 @@ To talk to others:
 |--------|------------|-----------|
 | `nw_svr` | Server. One instance can listen on several addresses of different types at once. Finds connections by id, walks them, times them out and closes them in an orderly way. | A server with a protocol of your own: a gateway for devices, a service that other services call. |
 | `nw_clt` | Client. Keeps a connection to one of its servers, each given by address or by name, goes on to the next one when a server fails, and reconnects automatically. | A service that keeps a long connection to another one, and has to live through that one being restarted or moved. |
-| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. | An interface for the outside: an API, a status page. |
+| `nw_http` | HTTP/1.0 and 1.1 server, with zero copy request parsing. On one thread, or on several with `thread_count`. | An API behind a web server or a gateway, a status page. |
 | `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. | Pushing to browsers and apps. |
 | `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. No https. | The occasional request inside a trusted network, such as fetching a configuration or posting an alert, for which a full HTTP client is too much. |
 | `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. | A server that is given by name. `nw_clt` uses it; call it yourself to resolve a name. |
@@ -122,7 +122,7 @@ A client is built the same way from `nw_clt_cfg` and `nw_clt_type`, then `nw_clt
 
 ## An HTTP server
 
-`nw_http` turns the same machinery into an HTTP server: you get a parsed request, you give back a response.
+`nw_http` turns the same machinery into an HTTP server: you get a parsed request, you give back a response. It is for interfaces that sit behind a web server or a gateway (nginx ...) and are reached by services and proxies, not by browsers directly: requests and responses of a bounded size, parsed strictly. TLS, HTTP/2, static files, big downloads and streams are for what stands in front. (`nw_ws` is the one that faces browsers, with only TLS left to a proxy.)
 
 ```c
 # include <string.h>

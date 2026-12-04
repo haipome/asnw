@@ -1,5 +1,11 @@
 /*
  * HTTP server: HTTP/1.0 and HTTP/1.1 on top of nw_svr.
+ *
+ * it is for interfaces behind a web server or a gateway (nginx ...),
+ * reached by services and proxies, not by browsers directly: requests and
+ * responses of a bounded size, parsed strictly. TLS, HTTP/2, static
+ * files, big downloads and streamed responses are for what stands in
+ * front.
  */
 
 # ifndef _NW_HTTP_H_
