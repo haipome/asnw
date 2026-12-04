@@ -341,6 +341,30 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 
 **Fetching a url.** `nw_req_get("http://config.internal:8500/v1/app", 3.0, on_response, privdata)` makes the request on a thread of its own and calls `on_response(error, rsp, privdata)` on the loop thread, with the status, the headers and the body. A status other than 200 is not an error: `error` is for requests that got no response (name not found, connection refused, timeout, a broken response), and `rsp->error_msg` says which. The timeout is for the whole request. `nw_req_post(url, content_type, body, size, timeout, on_response, privdata)` sends a body the same way, as `application/json` when `content_type` is NULL; a request that failed may still have been received, and is never sent twice. The callback may be NULL when the outcome does not matter. What is put into a url (the value of a parameter) is encoded first with `nw_req_url_encode`. It is plain HTTP for a trusted network: no https, no redirects, no request headers of your own, a new connection for each request, and at most `NW_REQ_THREADS` (2) requests at a time per loop thread, which is what fetching a configuration or posting an alert now and then needs. See `nw_req.h`.
 
+### Signals and stopping
+
+**Watching a signal.** `nw_loop_signal(SIGTERM, on_term, privdata)` has `on_term(signum, privdata)` called on the loop of the calling thread, in a turn of the loop like any other callback. So it may call any function of the library, not only the few a signal handler may. A signal is watched by one thread at a time: a second thread that asks for it gets -1. While a signal is watched, `nw_loop_run` does not return by itself, so a main thread that only waits for SIGTERM can just run its loop. `nw_loop_signal_stop` gives the signal its default action back, and `nw_loop_release` stops what its thread watches. The threads of `nw_hub`, `nw_job` and `nw_exe` (and so those of name lookups and `nw_req`) block all signals: a signal for the process goes to a thread of yours, and never interrupts a worker in a system call.
+
+**Stopping.** The callback stops what takes new work and breaks the loop; the program goes on after `nw_loop_run` and releases what it created:
+
+```c
+static void on_term(int signum, void *privdata)
+{
+    nw_svr_stop(svr);       /* no new connections */
+    nw_loop_break();        /* nw_loop_run returns after this callback */
+}
+
+nw_loop_signal(SIGTERM, on_term, NULL);
+nw_loop_signal(SIGINT, on_term, NULL);
+nw_loop_run();
+nw_svr_release(svr);        /* closes the connections, on_close for each */
+nw_loop_release();
+```
+
+Releasing a server closes its connections at once and drops what was not sent. To let the last replies go out first, call `nw_loop_break_later(seconds)` instead of `nw_loop_break`. `nw_loop_break` acts on the loop of the calling thread only; the threads of the library are stopped by their release functions, which tell each thread, let it finish what it has, and join it. A worker of a `nw_hub` first does what was queued for it, then closes its connections. An exe does every task it took. A `nw_job` finishes the jobs that are running and calls `on_cleanup` for those that did not start. So the order of the releases is the order of the shutdown: first what takes work in, then what does it. "Together" below shows it for a hub with exes.
+
+**Under systemd.** Run in the foreground: no `daemon()`, no fork, logs to stdout and stderr. `systemctl stop` sends SIGTERM, and SIGKILL when `TimeoutStopSec` is over: a `nw_job` can't be interrupted, so that has to be longer than the slowest job. Raise `LimitNOFILE`, as every connection is a file descriptor. Several processes on one port are a template unit (`gateway@.service`), one instance per process with `reuse_port`, in place of a parent that forks and watches; each instance is then restarted on its own.
+
 ## When one thread is not enough
 
 One thread with one loop serves a lot, and a program with one thread has nothing to lock. Everything in this section is for when that is not enough, which happens for different reasons that call for different answers:
