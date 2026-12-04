@@ -78,4 +78,25 @@ double nw_loop_monotonic(void);
  * when called from a callback */
 void nw_loop_break_later(double waittime);
 
+/* have fn called when the signal signum arrives, on the loop of the
+ * calling thread, in a turn of it like any other callback: so it may call
+ * any function (nw_svr_stop, nw_loop_break ...), not only those a signal
+ * handler may. the same signal arriving again before fn has run is told
+ * once. calling it again on the same thread replaces fn and privdata.
+ *
+ * a signal is watched by one thread at a time: -1 if another thread
+ * watches it, or if it cannot be caught (SIGKILL, SIGSTOP). an ev_signal
+ * of your own for the same signal on another loop makes libev abort.
+ *
+ * the threads of nw_hub, nw_exe and nw_job block all signals, they come
+ * to the threads of the application. while a signal is watched, the loop
+ * has something to wait for: nw_loop_run does not return by itself, so a
+ * main thread that only waits for SIGTERM can just run its loop.
+ * nw_loop_release stops what the thread watches */
+int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *privdata);
+
+/* stop watching signum, which has its default action again. on a thread
+ * that does not watch it, nothing happens */
+void nw_loop_signal_stop(int signum);
+
 # endif

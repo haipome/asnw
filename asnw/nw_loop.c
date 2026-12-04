@@ -9,6 +9,7 @@
 # include <libgen.h>
 # include <pthread.h>
 # include <stdbool.h>
+# include <signal.h>
 # include <time.h>
 
 # include "nw_loop.h"
@@ -106,6 +107,70 @@ void nw_loop_init(void)
     initialized = 1;
 }
 
+/* process wide: libev lets a signal be watched by one loop at a time and
+ * aborts on a second, so who has which one is kept here, under the lock.
+ * only the thread that has a signal touches its slot otherwise */
+struct signal_slot {
+    ev_signal watcher;
+    struct ev_loop *loop;
+    void (*fn)(int signum, void *privdata);
+    void *privdata;
+};
+static struct signal_slot signal_slots[NSIG];
+static pthread_mutex_t signal_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void on_signal(struct ev_loop *loop, ev_signal *watcher, int events)
+{
+    struct signal_slot *slot = watcher->data;
+    slot->fn(watcher->signum, slot->privdata);
+}
+
+int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *privdata)
+{
+    if (signum <= 0 || signum >= NSIG || signum == SIGKILL || signum == SIGSTOP)
+        return -1;
+    if (fn == NULL)
+        return -1;
+    nw_loop_init();
+
+    struct signal_slot *slot = &signal_slots[signum];
+    pthread_mutex_lock(&signal_lock);
+    if (slot->loop != NULL && slot->loop != nw_default_loop) {
+        pthread_mutex_unlock(&signal_lock);
+        return -1;
+    }
+    slot->fn = fn;
+    slot->privdata = privdata;
+    if (slot->loop == NULL) {
+        ev_signal_init(&slot->watcher, on_signal, signum);
+        slot->watcher.data = slot;
+        ev_signal_start(nw_default_loop, &slot->watcher);
+        slot->loop = nw_default_loop;
+    }
+    pthread_mutex_unlock(&signal_lock);
+    return 0;
+}
+
+/* under the lock */
+static void signal_slot_stop(struct signal_slot *slot)
+{
+    /* libev gives the signal its default action back */
+    ev_signal_stop(slot->loop, &slot->watcher);
+    slot->loop = NULL;
+    slot->fn = NULL;
+    slot->privdata = NULL;
+}
+
+void nw_loop_signal_stop(int signum)
+{
+    if (!initialized || signum <= 0 || signum >= NSIG)
+        return;
+    pthread_mutex_lock(&signal_lock);
+    if (signal_slots[signum].loop == nw_default_loop)
+        signal_slot_stop(&signal_slots[signum]);
+    pthread_mutex_unlock(&signal_lock);
+}
+
 # define NW_RELEASE_HOOK_MAX 8
 static __thread void (*release_hooks[NW_RELEASE_HOOK_MAX])(void);
 static __thread int release_hook_count;
@@ -132,6 +197,14 @@ void nw_loop_release(void)
 
     if (ev_is_active(&break_timer))
         ev_timer_stop(nw_default_loop, &break_timer);
+    /* or libev keeps them bound to a loop that is gone, and no loop could
+     * watch them again */
+    pthread_mutex_lock(&signal_lock);
+    for (int i = 1; i < NSIG; ++i) {
+        if (signal_slots[i].loop == nw_default_loop)
+            signal_slot_stop(&signal_slots[i]);
+    }
+    pthread_mutex_unlock(&signal_lock);
     ev_ref(nw_default_loop);
     ev_prepare_stop(nw_default_loop, &turn_prepare);
     ev_loop_destroy(nw_default_loop);

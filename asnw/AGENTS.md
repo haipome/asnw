@@ -32,7 +32,7 @@ it; do not guess a signature.
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
 | `nw_ses` | A session: one socket and its buffers | You receive it in callbacks; `nw_ses_send` and flow control live here |
-| `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release` | |
+| `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release`, `nw_loop_signal` | |
 | `nw_sock` | Addresses: `nw_sock_addr_parse("tcp@127.0.0.1:80")`, socket options | |
 | `nw_buf` | Buffer pool and object cache | Internal; a program rarely needs it |
 | `nw_dict` | Hash table with uint64 keys | Internal, usable on its own |
@@ -359,7 +359,10 @@ Things the code depends on that are easy to break:
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
 - Worker threads of the library block all signals; signals are for the
-  threads of the program.
+  threads of the program. `nw_loop_signal` watches one on the loop of the
+  calling thread, the callback runs in the loop; one thread per signal
+  (libev aborts on a second loop), and `nw_loop_release` gives the
+  thread's signals up, as libev would keep them bound to a dead loop.
 - Code that runs on a worker thread (`on_job` of `nw_job`, and the inside
   of `nw_dns` and `nw_req`) uses nothing of the library but what it was
   given. The thread of a `nw_exe` is not one of those: it is a loop thread,

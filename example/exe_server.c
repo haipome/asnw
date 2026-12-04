@@ -156,8 +156,10 @@ static void on_error_msg(nw_ses *ses, const char *msg)
     printf("error: %s, peer: %s\n", msg, nw_sock_human_addr(&ses->peer_addr));
 }
 
-static void on_signal(struct ev_loop *loop, ev_signal *watcher, int events)
+/* on this thread, in its loop: any function may be called here */
+static void on_signal(int signum, void *privdata)
 {
+    nw_hub_stop(hub);
     nw_loop_break();
 }
 
@@ -215,10 +217,8 @@ int main(int argc, char *argv[])
         exit(0);
     }
 
-    nw_loop_init();
-    ev_signal on_int;
-    ev_signal_init(&on_int, on_signal, SIGINT);
-    ev_signal_start(nw_default_loop, &on_int);
+    nw_loop_signal(SIGINT, on_signal, NULL);
+    nw_loop_signal(SIGTERM, on_signal, NULL);
 
     printf("exe server start, %u network threads, %d exes\n", hub->thread_count, exe_count);
     nw_loop_run();

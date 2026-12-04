@@ -48,7 +48,7 @@ What the others are made of:
 | Module | What it is | It is for |
 |--------|------------|-----------|
 | `nw_ses` | A session: one socket and its buffers. | You receive it in callbacks; sending and flow control live here. |
-| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`). | Every program runs it. |
+| `nw_loop` | The event loop (`nw_loop_run`, `nw_loop_break`), its clocks, signals (`nw_loop_signal`). | Every program runs it. |
 | `nw_sock` | Address parsing and socket option helpers. | Turning `tcp@127.0.0.1:80` into an address. |
 | `nw_buf` | Buffer pool, buffer list and a fixed size object cache. | Internal; a program rarely needs it. |
 | `nw_dict` | Hash table from integer keys to pointers. | Internal, usable on its own. |
@@ -394,7 +394,7 @@ An exe is one thread with a loop of its own and a queue. A worker of a hub calls
 
 The usual shape of a busy service uses all of it. A `nw_hub` (or a `nw_http`, a `nw_ws`, or the `rpc_svr` of `rpc/`, each with a `thread_count`) reads, parses and writes on its worker threads. Requests that must stay in order go from there to `nw_exe`s, chosen by key, and are answered from the thread of the exe by the id of the connection. What blocks goes to a `nw_job`. A service without global state needs none of this: it is run as several processes behind `reuse_port`, each of them a program with one thread.
 
-At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. `example/exe_server` is a small server built this way, and `rpc/README.md` shows the same with RPC.
+At the end the hub and the exes need each other, so neither can be released first: `nw_exe_stop` (an exe does what it has taken, and says no from then on), then release the hub, then the exes. What starts it is a signal: with `nw_loop_signal` the callback for SIGTERM runs in the loop of the main thread, stops accepting and breaks the loop, and the releases follow `nw_loop_run`. `example/exe_server` is a small server built this way, and `rpc/README.md` shows the same with RPC.
 
 ## Examples
 
