@@ -403,32 +403,20 @@ int main(void)
     expect_failure(raw, raw_size, 1002);                /* a new message inside a message */
     raw_size = make_frame(raw, true, 8, true, "x", 1);
     expect_failure(raw, raw_size, 1002);                /* a close code of one byte */
-    /* close codes that are never sent, and a reason that is not UTF-8 */
+    /* close codes that are never sent */
     raw_size = make_frame(raw, true, 8, true, "\x03\xed", 2);
     expect_failure(raw, raw_size, 1002);                /* 1005, for reporting only */
     raw_size = make_frame(raw, true, 8, true, "\x03\xe7", 2);
     expect_failure(raw, raw_size, 1002);                /* 999 */
     raw_size = make_frame(raw, true, 8, true, "\x13\x88", 2);
     expect_failure(raw, raw_size, 1002);                /* 5000 */
-    raw_size = make_frame(raw, true, 8, true, "\x03\xe8\xff", 3);
-    expect_failure(raw, raw_size, 1007);
-    /* text that is not UTF-8 */
-    raw_size = make_frame(raw, true, 1, true, "\xc0\x80", 2);
-    expect_failure(raw, raw_size, 1007);                /* in more bytes than needed */
-    raw_size = make_frame(raw, true, 1, true, "\xed\xa0\x80", 3);
-    expect_failure(raw, raw_size, 1007);                /* a surrogate */
-    raw_size = make_frame(raw, true, 1, true, "\xf4\x90\x80\x80", 4);
-    expect_failure(raw, raw_size, 1007);                /* above U+10FFFF */
-    raw_size = make_frame(raw, true, 1, true, "ab\xe2\x82", 4);
-    expect_failure(raw, raw_size, 1007);                /* ends inside a character */
-    raw_size = make_frame(raw, false, 1, true, "ok", 2);
-    raw_size += make_frame(raw + raw_size, false, 0, true, "\xff", 1);
-    expect_failure(raw, raw_size, 1007);                /* a bad frame, before the message ends */
-    raw_size = make_frame(raw, false, 1, true, "ab\xe2", 3);
-    raw_size += make_frame(raw + raw_size, true, 0, true, "\x82", 1);
-    expect_failure(raw, raw_size, 1007);                /* the message ends inside a character */
-    /* valid: characters of two, three and four bytes, one of them split
-     * over two frames; a close with a code of the application */
+    /* text is not checked to be UTF-8: it is passed on as it is */
+    c = ws_connect("/");
+    ws_send_text(c, "\xc0\x80\xff");
+    expect_text(c, "\xc0\x80\xff");
+    client_free(c);
+    /* characters of two, three and four bytes, one of them split over two
+     * frames; a close with a code of the application */
     c = ws_connect("/");
     ws_send_text(c, "h\xc3\xa9llo \xe2\x82\xac \xf0\x9f\x98\x80");
     expect_text(c, "h\xc3\xa9llo \xe2\x82\xac \xf0\x9f\x98\x80");

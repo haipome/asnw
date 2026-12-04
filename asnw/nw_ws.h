@@ -78,6 +78,9 @@
  *
  *   - TLS (wss): put a reverse proxy in front
  *   - compression (permessage-deflate): not negotiated, clients fall back
+ *   - checking that text messages are valid UTF-8, which RFC 6455 asks
+ *     for: the application checks what it reads anyway (a JSON parser
+ *     does), and a second pass here would only cost
  *   - messages bigger than max_message_size: the connection is closed with
  *     code 1009
  *   - plain http requests on the same port
@@ -168,9 +171,10 @@ typedef struct nw_ws_svr_type {
     /* must
      *
      * called for every message. binary tells a binary message from a text
-     * one. a text message is valid UTF-8: one that is not, even in one of
-     * its frames, fails the connection with 1007 before it gets here.
-     * data[size] is '\0', so a text message is a C string. data is only
+     * one. a text message is not checked to be valid UTF-8, that is left
+     * to the application (fail the connection with
+     * NW_WS_CLOSE_INVALID_DATA when it is not). data[size] is '\0', so a
+     * text message is a C string. data is only
      * valid during the call. the callback may send, and may close the
      * connection */
     void (*on_message)(nw_ses *ses, bool binary, void *data, size_t size);
