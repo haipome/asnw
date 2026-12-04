@@ -2,9 +2,10 @@
 
 asnw is an asynchronous network library in C on top of libev
 (github.com/haipome/asnw), for Linux, built with gcc or clang. This
-directory is the whole library. The only dependencies are libev and
-pthread. `make` in this directory builds `libasnw.a`: link with
-`-lasnw -lev -lpthread`, or compile the `.c` files into the program.
+directory is the whole library. The only dependencies are libev,
+pthread, and zlib for the compression of `nw_ws`. `make` in this
+directory builds `libasnw.a`: link with `-lasnw -lev -lpthread -lz`, or
+compile the `.c` files into the program.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -249,6 +250,11 @@ them again without a new reason:
   no retries. TLS is for a proxy or a forwarder in front.
 - **`nw_ws` does not check that a text message is valid UTF-8.** A program
   that passes the text of one client on to browsers checks it first.
+- **`nw_ws` compresses without context takeover, in both directions.** The
+  server answers so to every offer of permessage-deflate (RFC 7692 lets it
+  ask that of the client too): no connection keeps compression state, and
+  a broadcast is compressed once. A message that does not get smaller is
+  sent plain; the extension decides it per message.
 - **`nw_ses_send` takes one block, and per connection data comes from
   `on_privdata_alloc`.** A send of several parts and a `privdata_size`
   were left out: a second way to do one thing.
@@ -267,7 +273,8 @@ them again without a new reason:
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one
   timer that walks the connections.
 - **Plain C for Linux, kept simple.** GNU C11 (`void *` arithmetic, `%m`,
-  `__thread`), no C++, no new dependency, no configuration knob without a
+  `__thread`), no C++, no new dependency (zlib is the one taken, for
+  WebSocket compression), no configuration knob without a
   user for it. A fixed constant beats an option.
 
 ## Names

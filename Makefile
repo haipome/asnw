@@ -38,7 +38,7 @@ LDFLAGS_shrink := $(LDFLAGS_asan)
 
 CFLAGS  := $(CFLAGS_COMMON) $(CFLAGS_$(VARIANT))
 LDFLAGS := $(LDFLAGS_$(VARIANT))
-LDLIBS  := -lev -lpthread
+LDLIBS  := -lev -lpthread -lz
 
 LIB_SRC := $(wildcard asnw/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))

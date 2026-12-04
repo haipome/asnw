@@ -21,7 +21,7 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 
 ## Build
 
-From the top of the repository, `make` builds `build/debug/libutrpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lutrpc -lasnw -lev -lpthread` and add `asnw/` and `rpc/` to the include path.
+From the top of the repository, `make` builds `build/debug/libutrpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lutrpc -lasnw -lev -lpthread -lz` and add `asnw/` and `rpc/` to the include path.
 
 To take `rpc/` into a project of your own, the `makefile` in this directory builds `libutrpc.a` on its own, as the one in `asnw/` builds `libasnw.a`.
 

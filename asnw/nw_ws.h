@@ -74,6 +74,24 @@
  * nw_hub_svr(hub)->privdata its nw_ws_svr. (the privdata of the hub
  * itself is the server nw_ws_svr_create returned, not yours.)
  *
+ * compression
+ *
+ * with deflate set in the cfg, a client that offers permessage-deflate
+ * (RFC 7692; browsers do) gets it, the others go on as before. whether a
+ * message is compressed is decided for each message: a bit in its first
+ * frame says so. the server answers that neither side builds a message on
+ * the ones before it (no context takeover, in both directions): so a
+ * connection keeps no compression state, and a broadcast is compressed
+ * once for all. compressed messages are decompressed before on_message,
+ * which never sees the difference; max_message_size holds for the result.
+ *
+ * what is sent is compressed by the library when it is deflate_min_size
+ * bytes or more and gets smaller by it. with deflate_min_size 0 the
+ * library never compresses on its own: the application compresses what it
+ * wants, where it wants (in a nw_job, in a service of its own), with
+ * nw_ws_deflate or the same zlib settings, and sends that with
+ * nw_ws_send_deflated and friends.
+ *
  * what is the application's part
  *
  *   - checking that a text message is valid UTF-8, as RFC 6455 asks: the
@@ -85,7 +103,8 @@
  * what is not supported
  *
  *   - TLS (wss): put a reverse proxy in front
- *   - compression (permessage-deflate): not negotiated, clients fall back
+ *   - compression that takes over the context of the messages before:
+ *     the server always answers that neither side does
  *   - messages bigger than max_message_size: the connection is closed with
  *     code 1009
  *   - plain http requests on the same port
@@ -155,6 +174,21 @@ typedef struct nw_ws_svr_cfg {
     /* with threads: max bytes that may wait for one worker thread, see
      * nw_hub_cfg. 0 means no limit */
     size_t queue_limit;
+    /* optional, see "compression" above
+     *
+     * accept permessage-deflate from the clients that offer it. false, the
+     * default: the offer is declined, and clients send and get everything
+     * plain */
+    bool deflate;
+    /* the zlib level of what the library compresses, 1 (fastest) .. 9
+     * (smallest), 0 for the default of zlib (6) */
+    int deflate_level;
+    /* messages of this many bytes or more are compressed when sent to a
+     * client that agreed to it. 0: the library compresses nothing by
+     * itself, only nw_ws_send_deflated and friends send compressed
+     * messages. small messages hardly get smaller: some hundred bytes is a
+     * reasonable value */
+    uint32_t deflate_min_size;
 } nw_ws_svr_cfg;
 
 typedef struct nw_ws_svr_type {
@@ -238,6 +272,9 @@ struct nw_ws_svr {
     uint32_t max_message_size;
     double idle_timeout;
     double ping_interval;
+    bool deflate;
+    int deflate_level;
+    uint32_t deflate_min_size;
     char *protocol;
     char *origin;
     nw_cache *conn_cache;
@@ -305,6 +342,35 @@ int nw_ws_send_binary_id(nw_ws_svr *svr, uint64_t id, const void *data, size_t s
  * ran out or some thread could not be reached (the others still get it) */
 int nw_ws_broadcast_text(nw_ws_svr *svr, const char *message);
 int nw_ws_broadcast_binary(nw_ws_svr *svr, const void *data, size_t size);
+
+/*
+ * compression done by the application, see "compression" above.
+ *
+ * nw_ws_deflated: did this connection agree to compression.
+ *
+ * nw_ws_deflate: compress a message as the extension wants it (raw
+ * DEFLATE, a window of 15 bits, sync flushed, the final 00 00 ff ff left
+ * out). level as deflate_level in the cfg. it may be called on any
+ * thread, the server is not needed. return a block of *deflated_size
+ * bytes that the caller frees, NULL if compressing failed.
+ *
+ * nw_ws_send_deflated and friends: send a message compressed beforehand,
+ * with its plain form. a connection that agreed to compression gets the
+ * compressed one, the others the plain one, so a sender needs not know
+ * which it is. either may be NULL: a connection that can take neither is
+ * skipped (-1 for one connection). a client that asked for a window under
+ * 15 bits gets the plain one. plain is a message of plain_size bytes,
+ * text or binary, and needs no '\0'. otherwise as nw_ws_send_text,
+ * nw_ws_send_text_id and nw_ws_broadcast_text.
+ */
+bool nw_ws_deflated(nw_ses *ses);
+void *nw_ws_deflate(const void *data, size_t size, int level, size_t *deflated_size);
+int nw_ws_send_deflated(nw_ses *ses, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size);
+int nw_ws_send_deflated_id(nw_ws_svr *svr, uint64_t id, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size);
+int nw_ws_broadcast_deflated(nw_ws_svr *svr, bool binary, const void *plain, size_t plain_size,
+        const void *deflated, size_t deflated_size);
 
 /*
  * close a connection the websocket way: a close frame with code (one of

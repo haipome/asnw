@@ -6,7 +6,7 @@ You describe a server or a client with a config struct and a handful of callback
 
 It is designed for servers that run as long-lived processes: daemons that are started once and stay up, not programs that start, do one thing and exit.
 
-No dependency other than libev. One event loop per thread and no locks in the callbacks. For when one thread is not enough there are a thread pool for work that blocks, a server on several threads or in several processes, and threads that each own a part of the state: see [When one thread is not enough](#when-one-thread-is-not-enough).
+No dependency other than libev, and zlib for WebSocket compression. One event loop per thread and no locks in the callbacks. For when one thread is not enough there are a thread pool for work that blocks, a server on several threads or in several processes, and threads that each own a part of the state: see [When one thread is not enough](#when-one-thread-is-not-enough).
 
 There is no TLS anywhere in the library, by design. Put something that does it in front: a proxy or a load balancer (nginx ...) in front of a server, a local forwarder (stunnel, haproxy ...) between a client and a server that wants TLS.
 
@@ -58,12 +58,12 @@ What the others are made of:
 It needs Linux, gcc or clang (the code is GNU C11) and libev.
 
 ```
-sudo apt-get install build-essential libev-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
-The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread`.
+The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`.
 
 `asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project.
 
@@ -241,7 +241,8 @@ int main(void)
 - **Several threads.** Set `thread_count` in the cfg and the server runs on a `nw_hub`: the thread that created it accepts, the connections live on that many worker threads and their callbacks run there. Sending and closing by id and the broadcasts work from any thread. The callbacks stay as they are if they only use per connection data; data shared between connections is yours to lock. 0, the default, means no threads at all.
 - **Keeping connections alive.** With `ping_interval` set the server pings silent clients; one that stays silent for `idle_timeout` is closed.
 - **Text is passed on as it is.** Checking that a text message is valid UTF-8, as RFC 6455 asks, is the application's part: it checks what it reads anyway (a JSON parser does), and fails the connection with `NW_WS_CLOSE_INVALID_DATA` (1007) when it is not. `nw_ws_send_text` takes a C string: text with a `\0` in it goes as binary.
-- **Not supported:** TLS, compression (it is declined, clients fall back), plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
+- **Compression.** With `deflate` in the cfg, clients that offer permessage-deflate (browsers do) get it, the others go on plain. The server has both sides compress every message on its own (no context takeover), so a connection keeps no compression state and a broadcast is compressed once for all. `on_message` gets messages decompressed, `max_message_size` holding for the result. What is sent is compressed when it is `deflate_min_size` bytes or more and gets smaller by it. With `deflate_min_size` 0 the library compresses nothing by itself and the application does it where it likes, in a `nw_job` or a service of its own: `nw_ws_deflate` compresses as the extension wants it, and `nw_ws_send_deflated` / `_id` / `nw_ws_broadcast_deflated` take a message in both forms, each connection getting the one it agreed to.
+- **Not supported:** TLS, plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
 
 ## A command line
 

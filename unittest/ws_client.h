@@ -18,6 +18,8 @@ struct client {
 
 struct frame {
     bool fin;
+    /* the message is compressed (permessage-deflate) */
+    bool rsv1;
     int opcode;
     size_t size;
     uint8_t *data;
@@ -164,7 +166,7 @@ UT_UNUSED static bool ws_read(struct client *c, struct frame *frame, double time
             size_t header = 2;
             uint64_t size = c->buf[1] & 0x7f;
             CHECK_EQ(c->buf[1] & 0x80, 0);              /* a server never masks */
-            CHECK_EQ(c->buf[0] & 0x70, 0);
+            CHECK_EQ(c->buf[0] & 0x30, 0);
             bool ready = true;
             if (size == 126) {
                 header = 4;
@@ -180,6 +182,7 @@ UT_UNUSED static bool ws_read(struct client *c, struct frame *frame, double time
             }
             if (ready && c->len >= header + size) {
                 frame->fin = (c->buf[0] & 0x80) != 0;
+                frame->rsv1 = (c->buf[0] & 0x40) != 0;
                 frame->opcode = c->buf[0] & 0x0f;
                 frame->size = size;
                 free(last);
@@ -210,6 +213,7 @@ UT_UNUSED static void expect_text(struct client *c, const char *text)
     struct frame f;
     CHECK(ws_read(c, &f, 3.0));
     CHECK(f.fin);
+    CHECK(!f.rsv1);
     CHECK_EQ(f.opcode, 1);
     CHECK_EQ(f.size, strlen(text));
     CHECK(memcmp(f.data, text, f.size) == 0);
