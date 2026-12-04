@@ -240,7 +240,8 @@ int main(void)
 - **Pushing.** `nw_ws_broadcast_text` sends to everybody. To push to one client from outside its callbacks, keep `ses->id` and use `nw_ws_send_text_id(svr, id, ...)`.
 - **Several threads.** Set `thread_count` in the cfg and the server runs on a `nw_hub`: the thread that created it accepts, the connections live on that many worker threads and their callbacks run there. Sending and closing by id and the broadcasts work from any thread. The callbacks stay as they are if they only use per connection data; data shared between connections is yours to lock. 0, the default, means no threads at all.
 - **Keeping connections alive.** With `ping_interval` set the server pings silent clients; one that stays silent for `idle_timeout` is closed.
-- **Not supported:** TLS, compression (it is declined, clients fall back), UTF-8 validation of text messages (left to the application, which checks what it reads anyway), plain HTTP on the same port. `nw_ws_send_text` takes a C string: text with a `\0` in it goes as binary. A message has to fit in `max_message_size` (64K by default).
+- **Text is passed on as it is.** Checking that a text message is valid UTF-8, as RFC 6455 asks, is the application's part: it checks what it reads anyway (a JSON parser does), and fails the connection with `NW_WS_CLOSE_INVALID_DATA` (1007) when it is not. `nw_ws_send_text` takes a C string: text with a `\0` in it goes as binary.
+- **Not supported:** TLS, compression (it is declined, clients fall back), plain HTTP on the same port. A message has to fit in `max_message_size` (64K by default).
 
 ## A command line
 

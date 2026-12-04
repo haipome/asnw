@@ -74,13 +74,18 @@
  * nw_hub_svr(hub)->privdata its nw_ws_svr. (the privdata of the hub
  * itself is the server nw_ws_svr_create returned, not yours.)
  *
+ * what is the application's part
+ *
+ *   - checking that a text message is valid UTF-8, as RFC 6455 asks: the
+ *     library passes text on as it is, the application checks it as it
+ *     reads it anyway (a JSON parser does) and fails the connection with
+ *     NW_WS_CLOSE_INVALID_DATA (1007) when it is not. the two together
+ *     are the endpoint the RFC speaks of
+ *
  * what is not supported
  *
  *   - TLS (wss): put a reverse proxy in front
  *   - compression (permessage-deflate): not negotiated, clients fall back
- *   - checking that text messages are valid UTF-8, which RFC 6455 asks
- *     for: the application checks what it reads anyway (a JSON parser
- *     does), and a second pass here would only cost
  *   - messages bigger than max_message_size: the connection is closed with
  *     code 1009
  *   - plain http requests on the same port
@@ -171,12 +176,10 @@ typedef struct nw_ws_svr_type {
     /* must
      *
      * called for every message. binary tells a binary message from a text
-     * one. a text message is not checked to be valid UTF-8, that is left
-     * to the application (fail the connection with
-     * NW_WS_CLOSE_INVALID_DATA when it is not). data[size] is '\0', so a
-     * text message is a C string. data is only
-     * valid during the call. the callback may send, and may close the
-     * connection */
+     * one. text is passed on as it is: checking that it is UTF-8 is the
+     * application's part (see the top of this file). data[size] is '\0',
+     * so a text message is a C string. data is only valid during the
+     * call. the callback may send, and may close the connection */
     void (*on_message)(nw_ses *ses, bool binary, void *data, size_t size);
     /* optional
      *
