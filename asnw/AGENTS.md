@@ -368,7 +368,10 @@ Things the code depends on that are easy to break:
   functions of `nw_svr` in place of those of the program: nothing of the
   program sees it before `on_open`, and one that never opens is closed
   without `on_close` (`proxy_pending` in the session). Keep it out of
-  everything that counts, finds or walks the connections.
+  everything that counts, finds or walks the connections. A header is
+  believed only from a trusted peer (`proxy_trusted`, by the address of
+  the socket), never because of what the data looks like: a client that
+  came straight could otherwise tell any address.
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
 - Worker threads of the library block all signals; signals are for the

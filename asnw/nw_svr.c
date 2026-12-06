@@ -401,6 +401,7 @@ static void proxy_recv(nw_ses *ses, void *data, size_t size)
         return;
     }
     ses->proxy_pending = false;
+    ses->proxied = true;
     ses->deadline = 0;
     /* what came behind the header goes to decode_pkg of the server, in the
      * same turn: nw_ses reads ses->decode_pkg again for every message */
@@ -455,8 +456,10 @@ static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
     if (clt->id == 0)
         clt->id = svr->id_start++;
     /* behind a load balancer it waits for its header first, in proxy_dict
-     * only, where nothing of the application sees it */
-    bool proxy = svr->proxy_protocol && clt->sock_type == SOCK_STREAM;
+     * only, where nothing of the application sees it. with proxy_trusted,
+     * only the connections of a trusted proxy do; the others came straight */
+    bool proxy = svr->proxy_protocol && clt->sock_type == SOCK_STREAM &&
+        (svr->type.proxy_trusted == NULL || svr->type.proxy_trusted(clt));
     if (nw_dict_add(proxy ? svr->proxy_dict : svr->ses_dict, clt->id, clt) < 0) {
         /* nothing else knows this session yet, undo it. sockfd is closed
          * by the caller, as for every failure of this function */

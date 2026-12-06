@@ -1566,6 +1566,7 @@ static nw_ws_svr *ws_svr_new(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *pri
     raw_type.decode_pkg = decode_pkg;
     raw_type.on_recv_pkg = on_recv_pkg;
     raw_type.on_open = on_open;
+    raw_type.proxy_trusted = type->proxy_trusted;
     raw_type.on_close = on_close;
     raw_type.on_error_msg = on_error_msg;
     raw_type.on_timeout = on_timeout;

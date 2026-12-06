@@ -1031,6 +1031,7 @@ static nw_http_svr *http_svr_new(nw_http_svr_cfg *cfg, nw_http_svr_type *type, v
     raw_type.decode_pkg = decode_pkg;
     raw_type.on_recv_pkg = on_recv_pkg;
     raw_type.on_open = on_open;
+    raw_type.proxy_trusted = type->proxy_trusted;
     raw_type.on_close = on_close;
     raw_type.on_error_msg = on_error_msg;
     raw_type.on_timeout = on_timeout;

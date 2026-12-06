@@ -268,6 +268,10 @@ typedef struct nw_http_svr_type {
      * called on every worker thread before it ends, after its connections
      * were closed */
     void (*on_thread_stop)(nw_http_svr *svr, uint32_t index);
+    /* optional, with proxy_protocol in the cfg: is the peer of a new
+     * connection (ses->peer_addr, the address of the socket) a proxy to be
+     * believed. see proxy_trusted in nw_svr_type */
+    bool (*proxy_trusted)(nw_ses *ses);
 } nw_http_svr_type;
 
 /* the fields are for reading only */

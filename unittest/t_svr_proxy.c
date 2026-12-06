@@ -7,18 +7,23 @@
  * address of the socket; headers that are not valid, a client that sends
  * nothing or hangs up, a server released while connections wait: closed
  * with on_error_msg or silently, never with on_open or on_close, their
- * privdata freed. on_open may refuse by the address. Then nw_http on
- * threads and nw_ws, which pass the switch on.
+ * privdata freed. on_open may refuse by the address. With proxy_trusted,
+ * one port takes both: the connections of a trusted proxy (127.0.0.2 here)
+ * need a header, the others came straight and open at once, a header they
+ * send being only data. ses->proxied tells which. Then nw_http on threads
+ * and nw_ws, which pass the switch and the callback on.
  */
 # include "common.h"
 # include "nw_http.h"
 # include "nw_ws.h"
+# include "ut_rpc_svr.h"
 
 static nw_svr *svr;
 static int port;
 static int open_count, close_count, alloc_count, free_count;
 static char last_peer[NW_SOCK_HUMAN_ADDR_SIZE];
 static char last_error[256];
+static bool last_proxied;
 static int error_count;
 
 static void *on_privdata_alloc(void *s)
@@ -36,6 +41,7 @@ static void on_privdata_free(void *s, void *privdata)
 static void on_open(nw_ses *ses)
 {
     open_count++;
+    last_proxied = ses->proxied;
     nw_sock_human_addr_s(&ses->peer_addr, last_peer);
     /* refuse a client by its address */
     if (strcmp(nw_sock_ip(&ses->peer_addr), "198.51.100.66") == 0)
@@ -56,6 +62,30 @@ static void on_error_msg(nw_ses *ses, const char *msg)
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
     nw_ses_send(ses, data, size);
+}
+
+/* the proxy to be believed, on the workers too */
+static bool trust_local2(nw_ses *ses)
+{
+    char ip[NW_SOCK_IP_SIZE];
+    return strcmp(nw_sock_ip_s(&ses->peer_addr, ip), "127.0.0.2") == 0;
+}
+
+/* from 127.0.0.2, which is local too */
+static int dial_from(const char *src, int p)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(fd >= 0);
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    CHECK(inet_pton(AF_INET, src, &in.sin_addr) == 1);
+    CHECK(bind(fd, (struct sockaddr *)&in, sizeof(in)) == 0);
+    in.sin_port = htons(p);
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(connect(fd, (struct sockaddr *)&in, sizeof(in)) == 0);
+    ut_run_for(0.02);
+    return fd;
 }
 
 static int dial(int p)
@@ -172,6 +202,19 @@ static void on_ws_message(nw_ses *ses, bool binary, void *data, size_t size)
 {
 }
 
+/* rpc_svr: on_open sees what nw_svr says */
+static int rpc_opens;
+static bool rpc_proxied;
+static void on_rpc_open(nw_ses *ses)
+{
+    rpc_opens++;
+    rpc_proxied = ses->proxied;
+}
+
+static void on_rpc_pkg(nw_ses *ses, rpc_pkg *pkg)
+{
+}
+
 int main(void)
 {
     char buf[512];
@@ -208,6 +251,7 @@ int main(void)
     take(fd, buf, sizeof(buf));
     CHECK(strcmp(buf, "hello\n") == 0);
     CHECK(strcmp(last_peer, "203.0.113.7:51234") == 0);
+    CHECK(last_proxied);
     CHECK_EQ(svr->ses_count, 1);
     close(fd);
     ut_run_for(0.02);
@@ -231,6 +275,7 @@ int main(void)
     fd = dial(port);
     put(fd, h, v2_header(h, 0, 0, NULL, 0, 0));
     expect_open(fd, NULL);
+    CHECK(last_proxied);
     close(fd);
     /* LOCAL with addresses all the same: they are not the client's */
     uint8_t local4[12] = { 192, 0, 2, 44, 10, 0, 0, 1, 0, 1, 0, 80 };
@@ -372,7 +417,52 @@ int main(void)
     close(fd2);
 
     /*
-     * nw_http on two threads: the worker sees the client
+     * proxy_trusted: a proxy at 127.0.0.2, clients that come straight from
+     * anywhere else, on one port
+     */
+    type.proxy_trusted = trust_local2;
+    svr = nw_svr_create(&cfg, &type, NULL);
+    CHECK(svr != NULL);
+    CHECK_EQ(nw_svr_start(svr), 0);
+    port = ut_svr_port(svr, 0);
+    /* straight: open at once, before it sends anything */
+    opens = open_count;
+    fd = dial(port);
+    CHECK_EQ(open_count, opens + 1);
+    CHECK(!last_proxied);
+    expect_open(fd, NULL);
+    /* a header from it is data like any other: echoed, the address stays */
+    put(fd, v1, strlen(v1));
+    take(fd, buf, sizeof(buf));
+    CHECK(strcmp(buf, v1) == 0);
+    CHECK(strncmp(last_peer, "127.0.0.1:", 10) == 0);
+    CHECK_EQ(open_count, opens + 1);
+    close(fd);
+    /* from the proxy: the header first */
+    fd = dial_from("127.0.0.2", port);
+    CHECK_EQ(open_count, opens + 1);
+    put(fd, v1, strlen(v1));
+    take(fd, buf, sizeof(buf));
+    CHECK(strcmp(buf, "hello\n") == 0);
+    CHECK(strcmp(last_peer, "203.0.113.7:51234") == 0);
+    CHECK(last_proxied);
+    close(fd);
+    /* its health check: proxied, the address of the proxy */
+    fd = dial_from("127.0.0.2", port);
+    put(fd, h, v2_header(h, 0, 0, NULL, 0, 0));
+    expect_open(fd, "127.0.0.2:");
+    CHECK(last_proxied);
+    close(fd);
+    /* from the proxy without a header: refused */
+    fd = dial_from("127.0.0.2", port);
+    put(fd, "ping\n", 5);
+    expect_refused(fd, "decode");
+    nw_svr_release(svr);
+    CHECK_EQ(free_count, alloc_count);
+
+    /*
+     * nw_http on two threads: the worker sees the client; with
+     * proxy_trusted, one that came straight too
      */
     int other_port = ut_free_port(SOCK_STREAM);
     char other[64];
@@ -387,16 +477,24 @@ int main(void)
     nw_http_svr_type htype;
     memset(&htype, 0, sizeof(htype));
     htype.on_request = on_request;
+    htype.proxy_trusted = trust_local2;
     nw_http_svr *http = nw_http_svr_create(&hcfg, &htype, NULL);
     CHECK(http != NULL);
     CHECK_EQ(nw_http_svr_start(http), 0);
-    fd = dial(other_port);
+    fd = dial_from("127.0.0.2", other_port);
     buf[0] = '\0';
     const char *req = "PROXY TCP4 203.0.113.9 10.0.0.1 40000 80\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\n";
     put(fd, req, strlen(req));
     for (int i = 0; i < 100 && strstr(buf, "203.0.113.9:40000") == NULL; ++i)
         take(fd, buf, sizeof(buf));
     CHECK(strstr(buf, "203.0.113.9:40000") != NULL);
+    close(fd);
+    fd = dial(other_port);
+    buf[0] = '\0';
+    put(fd, "GET / HTTP/1.1\r\nHost: x\r\n\r\n", 27);
+    for (int i = 0; i < 100 && strstr(buf, "127.0.0.1:") == NULL; ++i)
+        take(fd, buf, sizeof(buf));
+    CHECK(strstr(buf, "127.0.0.1:") != NULL);
     close(fd);
     nw_http_svr_release(http);
 
@@ -412,10 +510,11 @@ int main(void)
     memset(&wtype, 0, sizeof(wtype));
     wtype.on_message = on_ws_message;
     wtype.on_upgrade = on_upgrade;
+    wtype.proxy_trusted = trust_local2;
     nw_ws_svr *ws = nw_ws_svr_create(&wcfg, &wtype, NULL);
     CHECK(ws != NULL);
     CHECK_EQ(nw_ws_svr_start(ws), 0);
-    fd = dial(other_port);
+    fd = dial_from("127.0.0.2", other_port);
     size = v2_header(h, 1, 0x11, a4, sizeof(a4), 0);
     const char *upgrade = "GET /chat HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
@@ -425,7 +524,43 @@ int main(void)
     CHECK(strncmp(buf, "HTTP/1.1 101", 12) == 0);
     CHECK(strcmp(ws_peer, "192.0.2.33:8080") == 0);
     close(fd);
+    /* straight, no header */
+    fd = dial(other_port);
+    put(fd, upgrade, strlen(upgrade));
+    take(fd, buf, sizeof(buf));
+    CHECK(strncmp(buf, "HTTP/1.1 101", 12) == 0);
+    CHECK(strncmp(ws_peer, "127.0.0.1:", 10) == 0);
+    close(fd);
     nw_ws_svr_release(ws);
+
+    /*
+     * rpc_svr: the switch and the callback get through
+     */
+    rpc_svr_cfg rcfg;
+    memset(&rcfg, 0, sizeof(rcfg));
+    rcfg.bind_count = 1;
+    rcfg.binds = &bind;
+    rcfg.max_pkg_size = 1024;
+    rcfg.proxy_protocol = true;
+    rpc_svr_type rtype;
+    memset(&rtype, 0, sizeof(rtype));
+    rtype.on_recv_pkg = on_rpc_pkg;
+    rtype.on_open = on_rpc_open;
+    rtype.proxy_trusted = trust_local2;
+    rpc_svr *rpc = rpc_svr_create(&rcfg, &rtype, NULL);
+    CHECK(rpc != NULL);
+    CHECK_EQ(rpc_svr_start(rpc), 0);
+    fd = dial(other_port);
+    CHECK_EQ(rpc_opens, 1);
+    CHECK(!rpc_proxied);
+    close(fd);
+    fd = dial_from("127.0.0.2", other_port);
+    CHECK_EQ(rpc_opens, 1);
+    put(fd, v1, strlen(v1) - 6);
+    CHECK_EQ(rpc_opens, 2);
+    CHECK(rpc_proxied);
+    close(fd);
+    rpc_svr_release(rpc);
 
     nw_loop_release();
     return 0;

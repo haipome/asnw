@@ -76,7 +76,11 @@
  *
  * the header is required on every connection, which is what keeps a
  * client from telling an address of its own: the port has to be one that
- * only the load balancer can reach.
+ * only the load balancer can reach. or, with proxy_trusted in the type, the
+ * address of the socket says which connections come from a proxy to be
+ * believed: those have to start with a header, and the others are clients
+ * that came straight, opened at once, whatever they send read as data. one
+ * port then takes both. ses->proxied tells which a connection is.
  *
  * nw_svr_close closes a connection at once, dropping what was not
  * sent yet. to say something last and be sure it arrives, send it and
@@ -202,6 +206,17 @@ typedef struct nw_svr_type {
      * hand it to another process (nw_ses_send_fd), or close it.
      * see example/listener_worker.c */
     int (*on_accept)(nw_ses *ses, int sockfd, nw_addr *peer_addr);
+    /* optional, with proxy_protocol in the cfg
+     *
+     * is the peer of a new stream connection (ses->peer_addr, the address
+     * of the socket) a proxy to be believed? true: the connection has to
+     * start with a PROXY header, and is closed without one. false: a client
+     * that came straight, opened at once with ses->proxied false; what it
+     * sends is never read as a header. without this callback every
+     * connection has to start with a header. only ses->peer_addr,
+     * ses->sock_type and ses->svr are to be read here. with threads it is
+     * called on the workers, several at the same time */
+    bool (*proxy_trusted)(nw_ses *ses);
     /* optional
      *
      * called when a connection has been added to the server and can be
