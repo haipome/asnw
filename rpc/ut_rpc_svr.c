@@ -110,6 +110,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reuse_port = cfg->reuse_port;
+    raw_cfg.proxy_protocol = cfg->proxy_protocol;
 
     if (cfg->thread_count == 0) {
         svr->raw_svr = nw_svr_create(&raw_cfg, &raw_type, svr);

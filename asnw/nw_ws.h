@@ -142,6 +142,10 @@ typedef struct nw_ws_svr_cfg {
     /* several servers, e.g. one per process, may listen on the same port
      * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
     bool reuse_port;
+    /* behind a load balancer that speaks the PROXY protocol: a connection
+     * opens once its header has come, with the address of the client in
+     * ses->peer_addr. see "behind a load balancer" in nw_svr.h */
+    bool proxy_protocol;
     /* seconds a connection may stay silent before it is closed. anything
      * the client sends counts, including the pong to our ping.
      * 0 for the default, 60 */

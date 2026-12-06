@@ -92,6 +92,9 @@ typedef struct nw_ses {
     size_t write_pending;
     bool read_paused;
     bool resume_decode;
+    /* a connection of a server with proxy_protocol that waits for its
+     * header, see nw_svr.h */
+    bool proxy_pending;
 
     /* event handlers, installed by nw_svr / nw_clt */
     int  (*on_accept)(struct nw_ses *ses, int sockfd, nw_addr *peer_addr);

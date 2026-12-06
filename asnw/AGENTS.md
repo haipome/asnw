@@ -20,7 +20,7 @@ it; do not guess a signature.
 
 | Module | What it is | Reach for it when |
 |---|---|---|
-| `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all | You write a server with a protocol of your own |
+| `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all; the PROXY protocol behind a load balancer | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
 | `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough, and the connections reach each other or share data (a service without global state runs as several processes instead, see "Several workers" below) |
 | `nw_http` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
@@ -363,6 +363,12 @@ Things the code depends on that are easy to break:
 - A session is closed before its close callback runs, never after.
 - One read per readable event for streams: the loop stops after a short
   read. Do not turn it back into "read until EAGAIN".
+- With `proxy_protocol` a connection waits for its PROXY protocol header
+  in `proxy_dict`, not in `ses_dict`, with the decode and receive
+  functions of `nw_svr` in place of those of the program: nothing of the
+  program sees it before `on_open`, and one that never opens is closed
+  without `on_close` (`proxy_pending` in the session). Keep it out of
+  everything that counts, finds or walks the connections.
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
 - Worker threads of the library block all signals; signals are for the

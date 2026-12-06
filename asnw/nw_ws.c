@@ -1559,6 +1559,7 @@ static nw_ws_svr *ws_svr_new(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *pri
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reuse_port = cfg->reuse_port;
+    raw_cfg.proxy_protocol = cfg->proxy_protocol;
 
     nw_svr_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
