@@ -107,7 +107,7 @@ int main(void)
 }
 ```
 
-The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `max_pkg_size`, `buf_limit`, `read_mem`, `write_mem` and `reuse_port` are passed on as well. `max_pkg_size` is required: it is the biggest packet a connection may send, and the size of the bufs of the server, of which a connection with unfinished input holds one. `heartbeat_timeout` is how long a connection may go without a heartbeat, see Heartbeats. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
+The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on several addresses of different types; `max_pkg_size`, `buf_limit`, `read_mem`, `write_mem`, `reuse_port` and `proxy_protocol` are passed on as well. `max_pkg_size` is required: it is the biggest packet a connection may send, and the size of the bufs of the server, of which a connection with unfinished input holds one. `heartbeat_timeout` is how long a connection may go without a heartbeat, see Heartbeats. `on_open` and `on_close` are optional and behave as in `nw_svr`. With `thread_count` the server runs on several threads: see "Several threads" below.
 
 The last argument of `rpc_svr_create` is a pointer of yours. In a callback `rpc_svr_of(ses)` is the server of the connection and `rpc_svr_of(ses)->privdata` that pointer.
 

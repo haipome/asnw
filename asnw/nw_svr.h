@@ -14,6 +14,10 @@
 # include "nw_sock.h"
 # include "nw_timer.h"
 
+/* seconds a connection of a server with proxy_protocol has to send its
+ * header in */
+# define NW_SVR_PROXY_TIMEOUT 5.0
+
 /*
  * nw_svr is a server: it listens on one or more addresses, which may be of
  * different types (tcp, udp, unix stream / dgram / seqpacket), and handles
@@ -53,6 +57,30 @@
  * accurate to about a second (the timer runs faster while a connection
  * has a timeout shorter than two seconds, and slows down again when that
  * one is gone), and nothing runs when no connection uses them.
+ *
+ * behind a load balancer
+ *
+ * with proxy_protocol set in the cfg, a connection does not open when it
+ * is accepted but when its PROXY protocol header has come: then
+ * ses->peer_addr is the address of the client the header tells, and
+ * on_open is called, where a client may be refused like any other (close
+ * it). until then nothing of the application sees it: it is not counted,
+ * not found, not walked, gets no broadcast, and on_privdata_alloc has run
+ * for it but no other callback. a connection whose header is not valid,
+ * or has not come after NW_SVR_PROXY_TIMEOUT seconds, is closed:
+ * on_error_msg says why, there is no on_open and no on_close. a header
+ * without an address (the LOCAL command of version 2, UNKNOWN of version
+ * 1, which load balancers use for their health checks) leaves the address
+ * of the socket. the address of the load balancer itself is that of the
+ * socket: nw_sock_peer_addr(ses->sockfd, &addr).
+ *
+ * the header is required on every connection, which is what keeps a
+ * client from telling an address of its own: the port has to be one that
+ * only the load balancer can reach. or, with proxy_trusted in the type, the
+ * address of the socket says which connections come from a proxy to be
+ * believed: those have to start with a header, and the others are clients
+ * that came straight, opened at once, whatever they send read as data. one
+ * port then takes both. ses->proxied tells which a connection is.
  *
  * nw_svr_close closes a connection at once, dropping what was not
  * sent yet. to say something last and be sure it arrives, send it and
@@ -131,6 +159,13 @@ typedef struct nw_svr_cfg {
      * off by default, so that a second server started by mistake fails to
      * bind instead of quietly taking a share of the clients */
     bool reuse_port;
+    /* optional
+     *
+     * the connections come through a load balancer that speaks the PROXY
+     * protocol (haproxy, nginx stream, AWS NLB ...): each of them starts
+     * with a header, version 1 or 2, that tells the address of the client.
+     * for the stream binds (tcp, unix). see "behind a load balancer" above */
+    bool proxy_protocol;
 } nw_svr_cfg;
 
 typedef struct nw_svr_type {
@@ -171,6 +206,17 @@ typedef struct nw_svr_type {
      * hand it to another process (nw_ses_send_fd), or close it.
      * see example/listener_worker.c */
     int (*on_accept)(nw_ses *ses, int sockfd, nw_addr *peer_addr);
+    /* optional, with proxy_protocol in the cfg
+     *
+     * is the peer of a new stream connection (ses->peer_addr, the address
+     * of the socket) a proxy to be believed? true: the connection has to
+     * start with a PROXY header, and is closed without one. false: a client
+     * that came straight, opened at once with ses->proxied false; what it
+     * sends is never read as a header. without this callback every
+     * connection has to start with a header. only ses->peer_addr,
+     * ses->sock_type and ses->svr are to be read here. with threads it is
+     * called on the workers, several at the same time */
+    bool (*proxy_trusted)(nw_ses *ses);
     /* optional
      *
      * called when a connection has been added to the server and can be
@@ -266,6 +312,10 @@ typedef struct nw_svr {
     nw_cache *ses_cache;
     /* the current connections by id, see nw_svr_get and nw_svr_next */
     nw_dict *ses_dict;
+    /* with proxy_protocol: the connections still waiting for their header,
+     * by id. none of them is in ses_dict */
+    bool proxy_protocol;
+    nw_dict *proxy_dict;
     /* number of current connections */
     uint32_t ses_count;
     uint32_t buf_limit;

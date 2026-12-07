@@ -7,6 +7,7 @@
 # include <stdio.h>
 # include <string.h>
 # include <unistd.h>
+# include <arpa/inet.h>
 
 # include "nw_svr.h"
 
@@ -24,6 +25,7 @@
 
 static void on_error(nw_ses *ses, const char *msg);
 static void on_timer(nw_timer *timer, void *privdata);
+static void proxy_error(nw_ses *ses, const char *msg);
 
 /* how often the connections have to be looked at for a timeout of
  * `period` seconds to be noticed in time */
@@ -62,6 +64,16 @@ static void on_timer(nw_timer *timer, void *privdata)
 
     nw_svr_iterator iter;
     nw_ses *ses;
+    /* connections waiting for their PROXY protocol header */
+    if (svr->proxy_dict) {
+        nw_dict_iter_init(&iter.iter, svr->proxy_dict);
+        while ((ses = nw_svr_next(&iter)) != NULL) {
+            if (now >= ses->deadline)
+                proxy_error(ses, "no header in time");
+            else if (NW_SVR_PROXY_TIMEOUT < shortest)
+                shortest = NW_SVR_PROXY_TIMEOUT;
+        }
+    }
     nw_svr_iter_init(&iter, svr);
     while ((ses = nw_svr_next(&iter)) != NULL) {
         if (ses->closing) {
@@ -201,12 +213,211 @@ static void svr_free(nw_svr *svr)
     }
     if (svr->ses_dict)
         nw_dict_release(svr->ses_dict);
+    if (svr->proxy_dict)
+        nw_dict_release(svr->proxy_dict);
     /* sessions hand their bufs back to the pool, so the pool goes last */
     if (svr->ses_cache)
         nw_cache_release(svr->ses_cache);
     if (svr->buf_pool)
         nw_buf_pool_release(svr->buf_pool);
     free(svr);
+}
+
+/* a connection that is in ses_dict and started: count it, give it its
+ * callbacks and timeout, tell the application */
+static void open_clt(nw_svr *svr, nw_ses *clt)
+{
+    clt->decode_pkg  = svr->type.decode_pkg;
+    clt->on_recv_pkg = svr->type.on_recv_pkg;
+    clt->on_error    = on_error;
+    clt->on_drain    = svr->type.on_drain;
+    svr->ses_count++;
+    clt->idle_timeout = svr->idle_timeout;
+    if (clt->idle_timeout > 0)
+        need_timer(svr, clt->idle_timeout);
+    if (svr->type.on_open)
+        svr->type.on_open(clt);
+}
+
+/*
+ * the PROXY protocol (www.haproxy.org/download/2.0/doc/proxy-protocol.txt):
+ * version 1 is a line of text, version 2 a binary header with a signature
+ * of its own. decode_pkg and on_recv_pkg of a connection that waits for
+ * it
+ */
+static const char proxy_v2_sig[12] = "\r\n\r\n\0\r\nQUIT\n";
+# define PROXY_V1_MAX 107
+
+static int proxy_decode(nw_ses *ses, void *data, size_t max)
+{
+    const uint8_t *p = data;
+    if (memcmp(p, proxy_v2_sig, max < 12 ? max : 12) == 0) {
+        if (max < 16)
+            return 0;
+        /* version 2, the command LOCAL or PROXY */
+        if ((p[12] >> 4) != 2 || (p[12] & 0x0f) > 1)
+            return -1;
+        size_t size = 16 + ((size_t)p[14] << 8 | p[15]);
+        return max < size ? 0 : (int)size;
+    }
+    if (memcmp(p, "PROXY ", max < 6 ? max : 6) == 0) {
+        size_t limit = max < PROXY_V1_MAX ? max : PROXY_V1_MAX;
+        for (size_t i = 0; i + 1 < limit; ++i) {
+            if (p[i] == '\r' && p[i + 1] == '\n')
+                return i + 2;
+        }
+        return max < PROXY_V1_MAX ? 0 : -1;
+    }
+    return -1;
+}
+
+static bool set_inet(nw_addr *addr, int family, const void *ip, uint16_t port)
+{
+    memset(addr, 0, sizeof(nw_addr));
+    addr->family = family;
+    if (family == AF_INET) {
+        addr->addrlen = sizeof(struct sockaddr_in);
+        addr->in.sin_family = AF_INET;
+        memcpy(&addr->in.sin_addr, ip, 4);
+        addr->in.sin_port = htons(port);
+    } else {
+        addr->addrlen = sizeof(struct sockaddr_in6);
+        addr->in6.sin6_family = AF_INET6;
+        memcpy(&addr->in6.sin6_addr, ip, 16);
+        addr->in6.sin6_port = htons(port);
+    }
+    return true;
+}
+
+/* a port of version 1: 0 .. 65535, digits only, no leading zero */
+static bool v1_port(const char *s, size_t size, uint16_t *port)
+{
+    if (size == 0 || size > 5 || (size > 1 && s[0] == '0'))
+        return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < size; ++i) {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        value = value * 10 + (s[i] - '0');
+    }
+    if (value > 65535)
+        return false;
+    *port = value;
+    return true;
+}
+
+/* the address of the client from a complete header. false if the header is
+ * not valid; true with addr->family 0 if it has no address to tell */
+static bool proxy_parse(const uint8_t *p, size_t size, nw_addr *addr)
+{
+    memset(addr, 0, sizeof(nw_addr));
+    if (size >= 16 && memcmp(p, proxy_v2_sig, 12) == 0) {
+        size_t len = size - 16;
+        const uint8_t *a = p + 16;
+        if ((p[12] & 0x0f) == 0)
+            return true;                    /* LOCAL */
+        switch (p[13]) {
+        case 0x11:                          /* TCP over IPv4 */
+            if (len < 12)
+                return false;
+            return set_inet(addr, AF_INET, a, (uint16_t)(a[8] << 8 | a[9]));
+        case 0x21:                          /* TCP over IPv6 */
+            if (len < 36)
+                return false;
+            return set_inet(addr, AF_INET6, a, (uint16_t)(a[32] << 8 | a[33]));
+        case 0x00:                          /* UNSPEC */
+            return true;
+        default:
+            /* udp, unix: not what a stream bind gets */
+            return false;
+        }
+    }
+
+    /* "PROXY TCP4 <src> <dst> <srcport> <dstport>\r\n", "PROXY UNKNOWN ..." */
+    char line[PROXY_V1_MAX + 1];
+    if (size < 8 || size > PROXY_V1_MAX)
+        return false;
+    memcpy(line, p, size - 2);
+    line[size - 2] = '\0';
+    if (strncmp(line, "PROXY UNKNOWN", 13) == 0 && (line[13] == '\0' || line[13] == ' '))
+        return true;
+    const char *fields[6];
+    size_t sizes[6];
+    int count = 0;
+    char *pos = line;
+    while (count < 6) {
+        char *space = strchr(pos, ' ');
+        fields[count] = pos;
+        sizes[count] = space ? (size_t)(space - pos) : strlen(pos);
+        count++;
+        if (space == NULL)
+            break;
+        pos = space + 1;
+    }
+    if (count != 6 || strchr(fields[5], ' ') != NULL)
+        return false;
+    int family;
+    if (sizes[1] == 4 && memcmp(fields[1], "TCP4", 4) == 0)
+        family = AF_INET;
+    else if (sizes[1] == 4 && memcmp(fields[1], "TCP6", 4) == 0)
+        family = AF_INET6;
+    else
+        return false;
+    char ip_text[INET6_ADDRSTRLEN];
+    if (sizes[2] == 0 || sizes[2] >= sizeof(ip_text))
+        return false;
+    memcpy(ip_text, fields[2], sizes[2]);
+    ip_text[sizes[2]] = '\0';
+    uint8_t ip[16];
+    uint8_t dst[16];
+    char dst_text[INET6_ADDRSTRLEN];
+    uint16_t port, dst_port;
+    if (sizes[3] == 0 || sizes[3] >= sizeof(dst_text))
+        return false;
+    memcpy(dst_text, fields[3], sizes[3]);
+    dst_text[sizes[3]] = '\0';
+    if (inet_pton(family, ip_text, ip) != 1 || inet_pton(family, dst_text, dst) != 1)
+        return false;
+    if (!v1_port(fields[4], sizes[4], &port) || !v1_port(fields[5], sizes[5], &dst_port))
+        return false;
+    return set_inet(addr, family, ip, port);
+}
+
+static void proxy_recv(nw_ses *ses, void *data, size_t size)
+{
+    nw_svr *svr = ses->svr;
+    nw_addr addr;
+    if (!proxy_parse(data, size, &addr)) {
+        proxy_error(ses, "bad header");
+        return;
+    }
+    if (addr.family != 0)
+        memcpy(&ses->peer_addr, &addr, sizeof(nw_addr));
+    nw_dict_del(svr->proxy_dict, ses->id);
+    if (nw_dict_add(svr->ses_dict, ses->id, ses) < 0) {
+        /* not in either dict: close it as a connection that never opened */
+        nw_dict_add(svr->proxy_dict, ses->id, ses);
+        proxy_error(ses, "out of memory");
+        return;
+    }
+    ses->proxy_pending = false;
+    ses->proxied = true;
+    ses->deadline = 0;
+    /* what came behind the header goes to decode_pkg of the server, in the
+     * same turn: nw_ses reads ses->decode_pkg again for every message */
+    open_clt(svr, ses);
+}
+
+/* a connection that never opened: say why, and close it without on_close */
+static void proxy_error(nw_ses *ses, const char *msg)
+{
+    nw_svr *svr = ses->svr;
+    if (svr->type.on_error_msg) {
+        char text[128];
+        snprintf(text, sizeof(text), "proxy protocol: %s", msg);
+        svr->type.on_error_msg(ses, text);
+    }
+    nw_svr_close(svr, ses);
 }
 
 static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
@@ -244,7 +455,12 @@ static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
     clt->id = svr->id_start++;
     if (clt->id == 0)
         clt->id = svr->id_start++;
-    if (nw_dict_add(svr->ses_dict, clt->id, clt) < 0) {
+    /* behind a load balancer it waits for its header first, in proxy_dict
+     * only, where nothing of the application sees it. with proxy_trusted,
+     * only the connections of a trusted proxy do; the others came straight */
+    bool proxy = svr->proxy_protocol && clt->sock_type == SOCK_STREAM &&
+        (svr->type.proxy_trusted == NULL || svr->type.proxy_trusted(clt));
+    if (nw_dict_add(proxy ? svr->proxy_dict : svr->ses_dict, clt->id, clt) < 0) {
         /* nothing else knows this session yet, undo it. sockfd is closed
          * by the caller, as for every failure of this function */
         clt->sockfd = -1;
@@ -254,24 +470,23 @@ static int svr_add_clt(nw_ses *ses, int sockfd, nw_addr *peer_addr)
             svr->type.on_privdata_free(svr, privdata);
         return -1;
     }
-
-    clt->decode_pkg  = svr->type.decode_pkg;
-    clt->on_recv_pkg = svr->type.on_recv_pkg;
     clt->on_recv_fd  = svr->type.on_recv_fd == NULL ? on_recv_fd : svr->type.on_recv_fd;
-    clt->on_error    = on_error;
     clt->on_close    = on_close;
-    clt->on_drain    = svr->type.on_drain;
-
-    svr->ses_count++;
     clt->active_time = nw_loop_monotonic();
-    clt->idle_timeout = svr->idle_timeout;
-    if (clt->idle_timeout > 0)
-        need_timer(svr, clt->idle_timeout);
+
+    if (proxy) {
+        clt->proxy_pending = true;
+        clt->decode_pkg  = proxy_decode;
+        clt->on_recv_pkg = proxy_recv;
+        clt->on_error    = proxy_error;
+        clt->deadline = clt->active_time + NW_SVR_PROXY_TIMEOUT;
+        clt->deadline_span = NW_SVR_PROXY_TIMEOUT;
+        need_timer(svr, NW_SVR_PROXY_TIMEOUT);
+        nw_ses_start(clt);
+        return 0;
+    }
     nw_ses_start(clt);
-
-    if (svr->type.on_open)
-        svr->type.on_open(clt);
-
+    open_clt(svr, clt);
     return 0;
 }
 
@@ -375,6 +590,14 @@ nw_svr *nw_svr_create(nw_svr_cfg *cfg, nw_svr_type *type, void *privdata)
         svr_free(svr);
         return NULL;
     }
+    if (cfg->proxy_protocol) {
+        svr->proxy_protocol = true;
+        svr->proxy_dict = nw_dict_create(0);
+        if (svr->proxy_dict == NULL) {
+            svr_free(svr);
+            return NULL;
+        }
+    }
     svr->idle_timeout = cfg->idle_timeout > 0 ? cfg->idle_timeout : 0;
     svr->buf_limit = cfg->buf_limit;
     svr->read_mem = cfg->read_mem;
@@ -459,6 +682,11 @@ void nw_svr_release(nw_svr *svr)
     nw_timer_stop(&svr->shrink_timer);
     nw_svr_iterator iter;
     nw_ses *curr;
+    if (svr->proxy_dict) {
+        nw_dict_iter_init(&iter.iter, svr->proxy_dict);
+        while ((curr = nw_svr_next(&iter)) != NULL)
+            nw_svr_close(svr, curr);
+    }
     nw_svr_iter_init(&iter, svr);
     while ((curr = nw_svr_next(&iter)) != NULL)
         nw_svr_close(svr, curr);
@@ -471,6 +699,20 @@ void nw_svr_close(nw_svr *svr, nw_ses *ses)
         return;
     if (ses->ses_type != NW_SES_TYPE_COMMON)
         return;
+
+    if (ses->proxy_pending) {
+        /* it never opened: no on_close, only its privdata to free */
+        if (nw_dict_del(svr->proxy_dict, ses->id) < 0)
+            return;
+        ses->proxy_pending = false;
+        ses->closing = true;
+        nw_ses_stop(ses);
+        if (ses->privdata && svr->type.on_privdata_free)
+            svr->type.on_privdata_free(svr, ses->privdata);
+        nw_ses_release(ses);
+        nw_cache_free(svr->ses_cache, ses);
+        return;
+    }
 
     /* take the connection out of the server BEFORE telling the application:
      * whatever on_close does (send on it, close it again, close others that

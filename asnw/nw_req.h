@@ -38,11 +38,12 @@
  * keeping connections for the next request, trying again.
  */
 
-/* threads making the requests, for each loop thread that uses nw_req.
- * that many requests are on their way at a time, the others wait for
- * their turn. the threads are started by the first request and stopped
- * by nw_loop_release */
-# define NW_REQ_THREADS 2
+/* threads making the requests, for each loop thread that uses nw_req,
+ * unless nw_req_set_threads says otherwise. that many requests are on
+ * their way at a time, the others wait for their turn. the threads are
+ * started by the first request and stopped by nw_loop_release */
+# define NW_REQ_DEFAULT_THREADS 2
+# define NW_REQ_MAX_THREADS 64
 /* a response bigger than this, head included, is refused, and so is the
  * body of a POST */
 # define NW_REQ_MAX_SIZE (16 * 1024 * 1024)
@@ -126,6 +127,18 @@ nw_req *nw_req_get(const char *url, double timeout, nw_req_callback callback, vo
  */
 nw_req *nw_req_post(const char *url, const char *content_type, const void *body, size_t size,
         double timeout, nw_req_callback callback, void *privdata);
+
+/*
+ * the number of request threads of the calling loop thread, 1 to
+ * NW_REQ_MAX_THREADS, in place of NW_REQ_DEFAULT_THREADS: more when slow
+ * servers could keep them all busy until their timeouts, and the other
+ * requests waiting. it is taken while the threads are not running: before
+ * the first request of the thread, or after nw_loop_release, which stops
+ * them; the next request starts that many, and the number stays for the
+ * thread until it is set again.
+ * return -1 if count is out of range or the threads are running.
+ */
+int nw_req_set_threads(uint32_t count);
 
 /* forget a request: its callback will not be called. not to be called
  * once the callback has been, nor from inside it. requests still on their

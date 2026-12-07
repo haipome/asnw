@@ -97,6 +97,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     raw_type.decode_pkg = rpc_decode;
     raw_type.on_close = type->on_close;
     raw_type.on_open = on_open;
+    raw_type.proxy_trusted = type->proxy_trusted;
     raw_type.on_error_msg = type->on_error_msg;
     raw_type.on_timeout = on_timeout;
     raw_type.on_recv_pkg = on_recv_pkg;
@@ -110,6 +111,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reuse_port = cfg->reuse_port;
+    raw_cfg.proxy_protocol = cfg->proxy_protocol;
 
     if (cfg->thread_count == 0) {
         svr->raw_svr = nw_svr_create(&raw_cfg, &raw_type, svr);

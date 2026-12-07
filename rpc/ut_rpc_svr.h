@@ -55,6 +55,10 @@ typedef struct rpc_svr_cfg {
     /* several servers, e.g. one per process, may listen on the same port
      * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
     bool reuse_port;
+    /* behind a load balancer that speaks the PROXY protocol: a connection
+     * opens once its header has come, with the address of the client in
+     * ses->peer_addr. see "behind a load balancer" in nw_svr.h */
+    bool proxy_protocol;
     /* optional
      *
      * seconds without a heartbeat after which a connection is closed: 0
@@ -105,6 +109,10 @@ typedef struct rpc_svr_type {
      * called on every worker thread before it ends, after its connections
      * were closed */
     void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
+    /* optional, with proxy_protocol in the cfg: is the peer of a new
+     * connection (ses->peer_addr, the address of the socket) a proxy to be
+     * believed. see proxy_trusted in nw_svr_type */
+    bool (*proxy_trusted)(nw_ses *ses);
 } rpc_svr_type;
 
 /* the fields are for reading only */

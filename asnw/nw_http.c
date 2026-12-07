@@ -1023,6 +1023,7 @@ static nw_http_svr *http_svr_new(nw_http_svr_cfg *cfg, nw_http_svr_type *type, v
     raw_cfg.read_mem = cfg->read_mem;
     raw_cfg.write_mem = cfg->write_mem;
     raw_cfg.reuse_port = cfg->reuse_port;
+    raw_cfg.proxy_protocol = cfg->proxy_protocol;
     raw_cfg.idle_timeout = svr->keep_alive_timeout;
 
     nw_svr_type raw_type;
@@ -1030,6 +1031,7 @@ static nw_http_svr *http_svr_new(nw_http_svr_cfg *cfg, nw_http_svr_type *type, v
     raw_type.decode_pkg = decode_pkg;
     raw_type.on_recv_pkg = on_recv_pkg;
     raw_type.on_open = on_open;
+    raw_type.proxy_trusted = type->proxy_trusted;
     raw_type.on_close = on_close;
     raw_type.on_error_msg = on_error_msg;
     raw_type.on_timeout = on_timeout;

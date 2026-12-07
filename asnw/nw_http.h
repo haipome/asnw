@@ -216,6 +216,10 @@ typedef struct nw_http_svr_cfg {
     /* several servers, e.g. one per process, may listen on the same port
      * if all of them set this (SO_REUSEPORT). see nw_svr_cfg */
     bool reuse_port;
+    /* behind a load balancer that speaks the PROXY protocol: a connection
+     * opens once its header has come, with the address of the client in
+     * ses->peer_addr. see "behind a load balancer" in nw_svr.h */
+    bool proxy_protocol;
     /* seconds an idle connection is kept open. 0 for the default, 60 */
     double keep_alive_timeout;
     /* seconds a client may take to send a whole request, counted from its
@@ -264,6 +268,10 @@ typedef struct nw_http_svr_type {
      * called on every worker thread before it ends, after its connections
      * were closed */
     void (*on_thread_stop)(nw_http_svr *svr, uint32_t index);
+    /* optional, with proxy_protocol in the cfg: is the peer of a new
+     * connection (ses->peer_addr, the address of the socket) a proxy to be
+     * believed. see proxy_trusted in nw_svr_type */
+    bool (*proxy_trusted)(nw_ses *ses);
 } nw_http_svr_type;
 
 /* the fields are for reading only */
