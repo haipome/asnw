@@ -59,6 +59,8 @@ struct nw_req {
 /* the request threads of the calling loop thread */
 static __thread nw_job *pool;
 static __thread int stopping;
+/* 0: NW_REQ_DEFAULT_THREADS */
+static __thread uint32_t thread_count;
 
 static int fail(struct nw_req *req, int error, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 static int fail(struct nw_req *req, int error, const char *fmt, ...)
@@ -500,7 +502,7 @@ static int pool_init(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    pool = nw_job_create(NW_REQ_THREADS, &type, NULL);
+    pool = nw_job_create(thread_count ? thread_count : NW_REQ_DEFAULT_THREADS, &type, NULL);
     if (pool == NULL)
         return -1;
     /* the threads go when the loop of this thread goes */
@@ -508,6 +510,14 @@ static int pool_init(void)
         pool_release();
         return -1;
     }
+    return 0;
+}
+
+int nw_req_set_threads(uint32_t count)
+{
+    if (count == 0 || count > NW_REQ_MAX_THREADS || pool)
+        return -1;
+    thread_count = count;
     return 0;
 }
 

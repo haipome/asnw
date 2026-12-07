@@ -12,6 +12,7 @@
 # include <errno.h>
 # include <fcntl.h>
 # include <signal.h>
+# include <dirent.h>
 
 # include "nw_svr.h"
 # include "nw_clt.h"
@@ -150,6 +151,29 @@ UT_UNUSED static int ut_svr_port(nw_svr *svr, int i)
     nw_addr addr;
     CHECK(nw_sock_local_addr(svr->binds[i].sockfd, &addr) == 0);
     return ntohs(addr.in.sin_port);
+}
+
+/* the threads of the process, as the kernel lists them */
+UT_UNUSED static int ut_thread_count(void)
+{
+    DIR *dir = opendir("/proc/self/task");
+    CHECK(dir != NULL);
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] != '.')
+            count++;
+    }
+    closedir(dir);
+    return count;
+}
+
+/* a thread that was joined may still be listed for a moment */
+UT_UNUSED static void ut_wait_thread_count(int want)
+{
+    for (int i = 0; i < 2000 && ut_thread_count() != want; ++i)
+        usleep(1000);
+    CHECK_EQ(ut_thread_count(), want);
 }
 
 /* a local tcp/udp port that nobody listens on */

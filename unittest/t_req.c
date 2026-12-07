@@ -341,8 +341,43 @@ static void *other_thread(void *arg)
     return NULL;
 }
 
+/* on a loop thread of its own, so that no request threads run yet: the
+ * number is taken before they start, and stays for the next ones */
+static void *setting_thread(void *arg)
+{
+    const char *url = "http://127.0.0.1:1/";
+    int base = ut_thread_count();
+    CHECK_EQ(nw_req_set_threads(0), -1);
+    CHECK_EQ(nw_req_set_threads(NW_REQ_MAX_THREADS + 1), -1);
+    CHECK_EQ(nw_req_set_threads(4), 0);
+    CHECK_EQ(ut_thread_count(), base);                      /* nothing started by it */
+    CHECK(nw_req_get(url, 1.0, NULL, NULL) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 4);
+    CHECK_EQ(nw_req_set_threads(3), -1);                    /* running */
+    nw_loop_release();
+    ut_wait_thread_count(base);
+
+    CHECK(nw_req_get(url, 1.0, NULL, NULL) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 4);                  /* the number stayed */
+    nw_loop_release();
+    ut_wait_thread_count(base);
+
+    CHECK_EQ(nw_req_set_threads(NW_REQ_MAX_THREADS), 0);    /* set again between two loops */
+    CHECK_EQ(nw_req_set_threads(1), 0);
+    CHECK(nw_req_post(url, NULL, "{}", 2, 1.0, NULL, NULL) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 1);
+    nw_loop_release();
+    ut_wait_thread_count(base);
+    return NULL;
+}
+
 int main(void)
 {
+    /* the number of request threads, first, while this thread has none */
+    pthread_t setter;
+    CHECK_EQ(pthread_create(&setter, NULL, setting_thread, NULL), 0);
+    CHECK_EQ(pthread_join(setter, NULL), 0);
+
     signal(SIGPIPE, SIG_IGN);
     struct result r;
     memset(&r, 0, sizeof(r));

@@ -76,9 +76,45 @@ static void *resolving_thread(void *arg)
     return NULL;
 }
 
+/* on a loop thread of its own, so that no resolver threads run yet: the
+ * number is taken before they start, and stays for the next ones */
+static void *setting_thread(void *arg)
+{
+    int base = ut_thread_count();
+    int unused = 0;
+    CHECK_EQ(nw_dns_set_threads(0), -1);
+    CHECK_EQ(nw_dns_set_threads(NW_DNS_MAX_THREADS + 1), -1);
+    CHECK_EQ(nw_dns_set_threads(5), 0);
+    CHECK_EQ(ut_thread_count(), base);                      /* nothing started by it */
+    CHECK(nw_dns_resolve("localhost", 1, on_thread_answer, &unused) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 5);
+    CHECK_EQ(nw_dns_set_threads(3), -1);                    /* running */
+    nw_loop_release();
+    ut_wait_thread_count(base);
+
+    CHECK(nw_dns_resolve("localhost", 1, on_thread_answer, &unused) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 5);                  /* the number stayed */
+    nw_loop_release();
+    ut_wait_thread_count(base);
+
+    CHECK_EQ(nw_dns_set_threads(NW_DNS_MAX_THREADS), 0);    /* set again between two loops */
+    CHECK_EQ(nw_dns_set_threads(1), 0);
+    CHECK(nw_dns_resolve("localhost", 1, on_thread_answer, &unused) != NULL);
+    CHECK_EQ(ut_thread_count(), base + 1);
+    nw_loop_release();
+    ut_wait_thread_count(base);
+    CHECK_EQ(unused, 0);                                    /* released before any answer was taken */
+    return NULL;
+}
+
 int main(void)
 {
     loop_thread = pthread_self();
+
+    /* the number of resolver threads, first, while this thread has none */
+    pthread_t setter;
+    CHECK_EQ(pthread_create(&setter, NULL, setting_thread, NULL), 0);
+    CHECK_EQ(pthread_join(setter, NULL), 0);
 
     /* a name from /etc/hosts */
     CHECK(nw_dns_resolve("localhost", 8080, on_answer, NULL) != NULL);

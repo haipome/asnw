@@ -266,8 +266,11 @@ them again without a new reason:
   thread. The queue takes no lock, but what makes it fast is that the
   thread does not sleep between tasks (`spin_timeout`), not the missing
   lock.
-- **`nw_dns` and `nw_req` start two threads for each loop thread that uses
-  them**, not one pool for all: loop threads share nothing.
+- **`nw_dns` and `nw_req` start threads of their own for each loop thread
+  that uses them**, not one pool for all: loop threads share nothing. Two
+  by default; `nw_dns_set_threads` / `nw_req_set_threads` set another
+  number for the thread before its pool starts, not a size that changes
+  while it runs.
 - **A struct is cast from the libev watcher that is its first member**
   (`nw_ses`, `nw_timer`): the convention of libev, no assert needed.
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one

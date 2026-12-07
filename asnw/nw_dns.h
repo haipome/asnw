@@ -17,7 +17,8 @@
  *
  * the system resolver blocks, sometimes for many seconds when a name
  * server does not answer. it is therefore run on a few threads of its own
- * (NW_DNS_THREADS per loop thread, started when first needed) and the
+ * (NW_DNS_DEFAULT_THREADS per loop thread unless nw_dns_set_threads says
+ * otherwise, started when first needed) and the
  * result comes back as a callback on the loop thread.
  *
  * nw_clt uses this for a server given by name, see nw_clt.h: you only
@@ -28,7 +29,8 @@
  * (nw_loop_release) waits for the lookups that are running.
  */
 
-# define NW_DNS_THREADS     2
+# define NW_DNS_DEFAULT_THREADS 2
+# define NW_DNS_MAX_THREADS     64
 /* longest host name, with the terminating 0 */
 # define NW_DNS_MAX_NAME    256
 /* a name with more addresses than this gets the first ones */
@@ -55,6 +57,19 @@ nw_dns_query *nw_dns_resolve(const char *name, uint16_t port, nw_dns_callback ca
 /* forget a query that has not been answered yet: its callback will not
  * be called. to be called on the thread that made the query */
 void nw_dns_cancel(nw_dns_query *query);
+
+/*
+ * the number of resolver threads of the calling loop thread, 1 to
+ * NW_DNS_MAX_THREADS, in place of NW_DNS_DEFAULT_THREADS: more when
+ * lookups that hang (a name server that does not answer) could keep them
+ * all busy, and the other lookups waiting, those of nw_clt included. it is
+ * taken while the threads are not running: before the first lookup of the
+ * thread, or after nw_loop_release, which stops them; the next lookup
+ * starts that many, and the number stays for the thread until it is set
+ * again.
+ * return -1 if count is out of range or the threads are running.
+ */
+int nw_dns_set_threads(uint32_t count);
 
 /* what an error given to the callback means, for your log */
 const char *nw_dns_strerror(int error);

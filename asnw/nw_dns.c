@@ -29,6 +29,8 @@ struct nw_dns_query {
 
 /* the resolver threads of the calling loop thread */
 static __thread nw_job *resolver;
+/* 0: NW_DNS_DEFAULT_THREADS */
+static __thread uint32_t thread_count;
 
 /* on a resolver thread */
 static void on_job(nw_job_entry *entry, void *privdata)
@@ -101,7 +103,7 @@ static int resolver_init(void)
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;
-    resolver = nw_job_create(NW_DNS_THREADS, &type, NULL);
+    resolver = nw_job_create(thread_count ? thread_count : NW_DNS_DEFAULT_THREADS, &type, NULL);
     if (resolver == NULL)
         return -1;
     /* the threads go when the loop of this thread goes */
@@ -109,6 +111,14 @@ static int resolver_init(void)
         resolver_release();
         return -1;
     }
+    return 0;
+}
+
+int nw_dns_set_threads(uint32_t count)
+{
+    if (count == 0 || count > NW_DNS_MAX_THREADS || resolver)
+        return -1;
+    thread_count = count;
     return 0;
 }
 
