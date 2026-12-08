@@ -7,6 +7,7 @@
 
 # include <stdint.h>
 # include <stddef.h>
+# include <stdbool.h>
 
 # include "nw_loop.h"
 # include "nw_buf.h"
