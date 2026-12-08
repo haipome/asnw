@@ -353,6 +353,7 @@ static void *setting_thread(void *arg)
     CHECK_EQ(ut_thread_count(), base);                      /* nothing started by it */
     CHECK(nw_req_get(url, 1.0, NULL, NULL) != NULL);
     CHECK_EQ(ut_thread_count(), base + 4);
+    CHECK_EQ(ut_named_thread_count("nw_req"), 4);           /* named, not after this thread */
     CHECK_EQ(nw_req_set_threads(3), -1);                    /* running */
     nw_loop_release();
     ut_wait_thread_count(base);

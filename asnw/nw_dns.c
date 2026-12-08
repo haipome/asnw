@@ -2,11 +2,16 @@
  * Name lookups: turn a host name into addresses without blocking the loop.
  */
 
+# ifndef _GNU_SOURCE
+# define _GNU_SOURCE     /* pthread_setname_np */
+# endif
+
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
 # include <errno.h>
 # include <netdb.h>
+# include <pthread.h>
 
 # include "nw_dns.h"
 # include "nw_job.h"
@@ -94,12 +99,21 @@ static void resolver_release(void)
     }
 }
 
+/* a name of their own in top -H, not the one of the loop thread that
+ * started them */
+static int on_thread_start(void *privdata)
+{
+    pthread_setname_np(pthread_self(), "nw_dns");
+    return 0;
+}
+
 static int resolver_init(void)
 {
     if (resolver)
         return 0;
     nw_job_type type;
     memset(&type, 0, sizeof(type));
+    type.on_thread_start = on_thread_start;
     type.on_job = on_job;
     type.on_finish = on_finish;
     type.on_cleanup = on_cleanup;

@@ -88,6 +88,7 @@ static void *setting_thread(void *arg)
     CHECK_EQ(ut_thread_count(), base);                      /* nothing started by it */
     CHECK(nw_dns_resolve("localhost", 1, on_thread_answer, &unused) != NULL);
     CHECK_EQ(ut_thread_count(), base + 5);
+    CHECK_EQ(ut_named_thread_count("nw_dns"), 5);           /* named, not after this thread */
     CHECK_EQ(nw_dns_set_threads(3), -1);                    /* running */
     nw_loop_release();
     ut_wait_thread_count(base);

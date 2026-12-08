@@ -18,7 +18,7 @@
  * the system resolver blocks, sometimes for many seconds when a name
  * server does not answer. it is therefore run on a few threads of its own
  * (NW_DNS_DEFAULT_THREADS per loop thread unless nw_dns_set_threads says
- * otherwise, started when first needed) and the
+ * otherwise, started when first needed, named "nw_dns" in top -H) and the
  * result comes back as a callback on the loop thread.
  *
  * nw_clt uses this for a server given by name, see nw_clt.h: you only

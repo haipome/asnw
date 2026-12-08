@@ -168,6 +168,32 @@ UT_UNUSED static int ut_thread_count(void)
     return count;
 }
 
+/* the threads of the process with this name (pthread_setname_np) */
+UT_UNUSED static int ut_named_thread_count(const char *name)
+{
+    DIR *dir = opendir("/proc/self/task");
+    CHECK(dir != NULL);
+    int count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (entry->d_name[0] == '.')
+            continue;
+        char path[64], comm[32] = "";
+        snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
+        FILE *fp = fopen(path, "r");
+        if (fp == NULL)
+            continue;       /* it ended meanwhile */
+        if (fgets(comm, sizeof(comm), fp)) {
+            comm[strcspn(comm, "\n")] = '\0';
+            if (strcmp(comm, name) == 0)
+                count++;
+        }
+        fclose(fp);
+    }
+    closedir(dir);
+    return count;
+}
+
 /* a thread that was joined may still be listed for a moment */
 UT_UNUSED static void ut_wait_thread_count(int want)
 {

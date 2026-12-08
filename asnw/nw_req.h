@@ -41,7 +41,8 @@
 /* threads making the requests, for each loop thread that uses nw_req,
  * unless nw_req_set_threads says otherwise. that many requests are on
  * their way at a time, the others wait for their turn. the threads are
- * started by the first request and stopped by nw_loop_release */
+ * started by the first request, named "nw_req" in top -H, and stopped by
+ * nw_loop_release */
 # define NW_REQ_DEFAULT_THREADS 2
 # define NW_REQ_MAX_THREADS 64
 /* a response bigger than this, head included, is refused, and so is the
