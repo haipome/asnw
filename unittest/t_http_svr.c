@@ -375,6 +375,12 @@ int main(void)
     expect_refused("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 400);
     expect_refused("POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\na", 400);
     expect_refused("POST / HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: gzip\r\n\r\n", 501);
+    /* a bare CR in a chunk extension or a trailer line: a line ending to
+     * some parsers (regression: let through) */
+    expect_refused("POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "4;x\ry\r\nbody\r\n0\r\n\r\n", 400);
+    expect_refused("POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n"
+            "4\r\nbody\r\n0\r\nX-A: 1\r2\r\n\r\n", 400);
     expect_refused("GET / HTTP/3.0\r\nHost: test\r\n\r\n", 505);
     /* too big for max_request_size (4096): refused as soon as it is known,
      * the body is not waited for */

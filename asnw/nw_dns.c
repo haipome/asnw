@@ -107,10 +107,34 @@ static int on_thread_start(void *privdata)
     return 0;
 }
 
+/* in the child of a fork, on the thread that forked: the resolver threads
+ * did not come along. forget them, so that the next lookup starts threads
+ * of its own and nw_loop_release does not wait for ones that are not
+ * there. their memory stays, and lookups that were on their way are not
+ * answered */
+static nw_job *left_by_fork;
+
+static void on_fork_child(void)
+{
+    /* kept where it can be found, not lost: freeing it would wait for the
+     * threads */
+    if (resolver)
+        left_by_fork = resolver;
+    resolver = NULL;
+}
+
+static pthread_once_t fork_once = PTHREAD_ONCE_INIT;
+
+static void watch_fork(void)
+{
+    pthread_atfork(NULL, NULL, on_fork_child);
+}
+
 static int resolver_init(void)
 {
     if (resolver)
         return 0;
+    pthread_once(&fork_once, watch_fork);
     nw_job_type type;
     memset(&type, 0, sizeof(type));
     type.on_thread_start = on_thread_start;

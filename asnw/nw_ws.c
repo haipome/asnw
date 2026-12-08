@@ -335,11 +335,11 @@ static ssize_t deflate_message(const void *data, size_t size, int level, int bit
 }
 
 /*
- * decompress one message. data has 4 bytes of room behind it, for the end
- * that the extension leaves out. the result is in the buffer of the
- * thread, '\0' terminated: *out is valid until the next message is
- * decompressed on this thread. return its size; -1 if data is not valid,
- * -2 if the result is bigger than limit, -3 if memory ran out
+ * decompress one message. the result is in the buffer of the thread, '\0'
+ * terminated: *out is valid until the next message is decompressed on
+ * this thread. return its size; -1 if data is not valid (a message cut
+ * short included), -2 if the result is bigger than limit, -3 if memory
+ * ran out
  */
 static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t **out)
 {
@@ -355,9 +355,8 @@ static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t
             return -3;
         ctx->inflater_ready = true;
     }
-    memcpy(data + size, "\x00\x00\xff\xff", 4);
     zs->next_in = data;
-    zs->avail_in = (uInt)(size + 4);
+    zs->avail_in = (uInt)size;
 
     size_t have = 0;
     int ret;
@@ -383,6 +382,13 @@ static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t
         if (have > limit)
             return -2;
     } while (ret != Z_STREAM_END && zs->avail_out == 0);
+
+    /* the data has to end where the sync flush did, right before the
+     * 00 00 ff ff the extension leaves out: inflate then waits for the
+     * length of that empty stored block (what inflateSyncPoint tells). a
+     * message cut short, or with bytes of more blocks, ends elsewhere */
+    if (size > 0 && ret != Z_STREAM_END && (zs->avail_in != 0 || inflateSyncPoint(zs) != 1))
+        return -1;
 
     ctx->inflate_buf[have] = '\0';
     *out = ctx->inflate_buf;

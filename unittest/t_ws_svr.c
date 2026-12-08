@@ -242,8 +242,10 @@ int main(void)
             exit(1);
         }
         CHECK(strstr(head, "\r\nConnection: close\r\n") != NULL);
-        if (status == 426)
+        if (status == 426) {
             CHECK(strstr(head, "\r\nSec-WebSocket-Version: 13\r\n") != NULL);
+            CHECK(strncmp(head, "HTTP/1.1 426 Upgrade Required\r\n", 31) == 0);
+        }
         CHECK(client_closed(c, 3.0));
         client_free(c);
     }

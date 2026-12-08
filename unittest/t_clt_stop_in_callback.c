@@ -12,7 +12,7 @@
 static nw_clt *clt;
 static int connect_ok, connect_fail, close_count, error_count;
 /* what the callbacks do */
-static bool stop_on_fail, stop_on_error, stop_on_connect;
+static bool stop_on_fail, stop_on_error, stop_on_connect, start_on_close;
 static int restarts_left;
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
@@ -39,6 +39,10 @@ static void on_connect(nw_ses *ses, bool result)
 static void on_close(nw_ses *ses)
 {
     close_count++;
+    if (start_on_close) {
+        start_on_close = false;
+        CHECK_EQ(nw_clt_start(clt), 0);
+    }
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -161,6 +165,23 @@ int main(void)
     CHECK_EQ(connect_ok, 1);
     CHECK_EQ(close_count, 1);
     quiet();
+    stop_on_connect = false;
+    nw_clt_release(clt);
+
+    /* stopped from outside, and started again from the on_close that stop
+     * calls: that start stands (regression: the stop closed the new
+     * attempt right after, and the client went quiet for good) */
+    connect_ok = connect_fail = close_count = error_count = 0;
+    clt = ut_clt(cfg, &ct, 1024, 0.05, NULL);
+    CHECK_EQ(nw_clt_start(clt), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(connect_ok, 1);
+    start_on_close = true;
+    CHECK_EQ(nw_clt_stop(clt), 0);
+    CHECK_EQ(close_count, 1);
+    ut_run_for(0.1);
+    CHECK_EQ(connect_ok, 2);
+    CHECK(nw_clt_connected(clt));
     nw_clt_release(clt);
 
     close(lfd);

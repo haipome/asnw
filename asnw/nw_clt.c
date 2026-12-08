@@ -152,6 +152,18 @@ static void on_failed_at_once(nw_timer *timer, void *privdata)
     server_failed(clt, msg);
 }
 
+/* nw_clt_start could not even begin: no socket or no lookup to be had (out
+ * of fds, of memory ...). a failed attempt like any other, told from the
+ * loop and tried again, so that a start never leaves the client idle */
+static void on_start_failed(nw_timer *timer, void *privdata)
+{
+    nw_clt *clt = privdata;
+    char msg[100];
+    errno = clt->failed_errno;
+    snprintf(msg, sizeof(msg), "connect error: %m");
+    server_failed(clt, msg);
+}
+
 static void on_recv_fd(nw_ses *ses, int fd)
 {
     close(fd);
@@ -425,7 +437,13 @@ int nw_clt_start(nw_clt *clt)
     clt_close(clt);
     clt->addr_failed = 0;
     clt->resolved_count = 0;
-    return try_next(clt);
+    if (try_next(clt) < 0) {
+        clt->failed_errno = errno;
+        nw_timer_stop(&clt->timer);
+        nw_timer_set(&clt->timer, 0, false, on_start_failed, clt);
+        nw_timer_start(&clt->timer);
+    }
+    return 0;
 }
 
 /* give the next server its turn: the next address of the name that is
@@ -515,10 +533,14 @@ static int connect_to_peer(nw_clt *clt)
 
 int nw_clt_stop(nw_clt *clt)
 {
-    clt->generation++;
+    uint32_t generation = ++clt->generation;
     /* from inside on_close: it is being told already */
-    if (!clt->in_on_close)
+    if (!clt->in_on_close) {
         call_on_close(clt);
+        /* started again from on_close: that start stands */
+        if (generation != clt->generation)
+            return 0;
+    }
     clt->resolved_count = 0;
     return clt_close(clt);
 }

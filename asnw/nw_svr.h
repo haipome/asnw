@@ -177,7 +177,8 @@ typedef struct nw_svr_type {
      * return > 0: the size of the first full message, on_recv_pkg is then
      *             called with exactly that many bytes,
      * return = 0: the data does not hold a full message yet,
-     * return < 0: broken data.
+     * return < 0: broken data. so is more than max: a length header
+     *             believed before the message was all there.
      *
      * a stream has no message boundaries, so this is where your framing
      * lives (a length header, a delimiter ...). it is called again for the

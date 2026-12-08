@@ -347,6 +347,13 @@ static void *worker_main(void *arg)
     nw_svr_iter_init(&iter, worker->svr);
     while ((ses = nw_svr_next(&iter)) != NULL)
         nw_svr_close(worker->svr, ses);
+    /* and the ones that still wait for their PROXY header: on_privdata_free
+     * may use what on_thread_stop tears down */
+    if (worker->svr->proxy_dict) {
+        nw_dict_iter_init(&iter.iter, worker->svr->proxy_dict);
+        while ((ses = nw_svr_next(&iter)) != NULL)
+            nw_svr_close(worker->svr, ses);
+    }
     if (hub->type.on_thread_stop)
         hub->type.on_thread_stop(hub, worker->index);
 

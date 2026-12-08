@@ -122,6 +122,19 @@ static int frame_headers(nw_http_frame *f, const char *data, size_t limit)
     return 0;
 }
 
+/* chunk extensions and trailer lines are skipped, not trusted: a bare CR
+ * or a NUL in them may end a line for the proxy in front, which would then
+ * see other chunks than we do */
+static bool has_control(const char *data, size_t from, size_t to)
+{
+    for (size_t i = from; i < to; ++i) {
+        unsigned char c = data[i];
+        if ((c < 0x20 && c != '\t') || c == 0x7f)
+            return true;
+    }
+    return false;
+}
+
 /*
  * return the size of the request at data if it is complete within max
  * bytes, 0 if more data is needed, or -status if it has to be refused.
@@ -197,6 +210,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
         }
         if (digits == 0)
             return -400;
+        if (has_control(data, pos + digits, line_end - 1))
+            return -400;
 
         if (size == 0) {
             /* skip the trailer lines up to the empty one */
@@ -207,6 +222,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
                     return 0;
                 size_t trailer_end = nl - data;
                 if (trailer_end == cur || data[trailer_end - 1] != '\r')
+                    return -400;
+                if (has_control(data, cur, trailer_end - 1))
                     return -400;
                 if (trailer_end == cur + 1)
                     return (int)(trailer_end + 1);
@@ -497,6 +514,7 @@ const char *nw_http_status_text(int status)
     case 414: return "URI Too Long";
     case 415: return "Unsupported Media Type";
     case 422: return "Unprocessable Content";
+    case 426: return "Upgrade Required";
     case 429: return "Too Many Requests";
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";

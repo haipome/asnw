@@ -217,7 +217,10 @@ open. The one exception is a parent that ends at once, as in `daemon()`:
 the thread that forked is the one left in the child, and its loop gets an
 epoll of its own there (`nw_loop` calls `ev_loop_fork` from a
 `pthread_atfork` handler; `EVFLAG_FORKCHECK` is not used, it costs a
-`getpid` per turn of the loop).
+`getpid` per turn of the loop). Threads still do not come along: `nw_dns`
+and `nw_req` forget theirs in the child (their own `pthread_atfork`) and
+start new ones when asked, but a hub, exe or job pool of the program is
+gone, so those are created after the fork.
 
 ## Decisions that are not bugs
 

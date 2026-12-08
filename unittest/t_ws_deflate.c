@@ -334,6 +334,37 @@ int main(void)
     client_send(c, raw, raw_size);
     expect_close(c, 1007);
     client_free(c);
+    /* cut short: the first part of a good message, which zlib decodes
+     * without a word (regression: what it gave was passed on as the
+     * message). and the whole of it, with the 00 00 ff ff left in and a
+     * block begun after it that does not end */
+    {
+        static const char text[] = "the quick brown fox jumps over the lazy dog, "
+            "the quick brown fox jumps over the lazy dog once more";
+        uint8_t z[256];
+        size_t n = client_deflate(text, sizeof(text) - 1, z, sizeof(z), 15);
+        CHECK(n > 12);
+        c = connect_with(OFFER, head, sizeof(head));
+        raw_size = make_frame(raw, true, 1, true, z, n - 6);
+        raw[0] |= 0x40;
+        client_send(c, raw, raw_size);
+        expect_close(c, 1007);
+        client_free(c);
+        memcpy(z + n, "\x00\x00\xff\xff\x03", 5);
+        c = connect_with(OFFER, head, sizeof(head));
+        raw_size = make_frame(raw, true, 1, true, z, n + 5);
+        raw[0] |= 0x40;
+        client_send(c, raw, raw_size);
+        expect_close(c, 1007);
+        client_free(c);
+        /* the same, as it should be, still goes through */
+        c = connect_with(OFFER, head, sizeof(head));
+        raw_size = make_frame(raw, true, 1, true, z, n);
+        raw[0] |= 0x40;
+        client_send(c, raw, raw_size);
+        expect_message(c, false, text, sizeof(text) - 1, 15);
+        client_free(c);
+    }
     /* a bomb: 1M of zeros in about 1K, over max_message_size (64K) */
     char *zeros = calloc(1, 1024 * 1024);
     c = connect_with(OFFER, head, sizeof(head));

@@ -51,8 +51,13 @@ static void on_timeout(struct ev_loop *loop, ev_timer *ev, int events)
      * id (del, mod, add it again) can no longer touch the entry being
      * timed out */
     nw_dict_del(state->dict, entry->id);
+    state->in_timeout = true;
     state->type.on_timeout(entry);
+    state->in_timeout = false;
     state_release(state, entry);
+    /* released from the callback: now that the state is not used here */
+    if (state->release_wanted)
+        nw_state_release(state);
 }
 
 static uint32_t get_available_id(nw_state *state)
@@ -131,6 +136,11 @@ size_t nw_state_count(nw_state *state)
 
 void nw_state_release(nw_state *state)
 {
+    /* from inside on_timeout, which still uses the state when it returns */
+    if (state->in_timeout) {
+        state->release_wanted = true;
+        return;
+    }
     nw_dict_iterator iter;
     nw_dict_entry *item;
     nw_dict_iter_init(&iter, state->dict);

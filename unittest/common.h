@@ -178,7 +178,7 @@ UT_UNUSED static int ut_named_thread_count(const char *name)
     while ((entry = readdir(dir)) != NULL) {
         if (entry->d_name[0] == '.')
             continue;
-        char path[64], comm[32] = "";
+        char path[300], comm[32] = "";
         snprintf(path, sizeof(path), "/proc/self/task/%s/comm", entry->d_name);
         FILE *fp = fopen(path, "r");
         if (fp == NULL)

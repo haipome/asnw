@@ -63,6 +63,9 @@ typedef struct nw_state {
     /* id -> nw_state_entry */
     nw_dict *dict;
     uint32_t id_start;
+    /* on_timeout is running; nw_state_release was called from it */
+    bool in_timeout;
+    bool release_wanted;
 } nw_state;
 
 /* lives on the stack of the caller, see nw_state_iter_init */
@@ -97,7 +100,8 @@ int nw_state_del(nw_state *state, uint32_t id);
 size_t nw_state_count(nw_state *state);
 
 /* free the table and every entry left in it (on_release is called for
- * each, on_timeout is not) */
+ * each, on_timeout is not). called from on_timeout, it is done when that
+ * returns; the table is not to be used any more meanwhile */
 void nw_state_release(nw_state *state);
 
 /*

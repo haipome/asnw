@@ -26,16 +26,24 @@ static char last_error[256];
 static bool last_proxied;
 static int error_count;
 
+/* atomic: on the worker of a hub too, read on the main thread */
 static void *on_privdata_alloc(void *s)
 {
-    alloc_count++;
+    __atomic_add_fetch(&alloc_count, 1, __ATOMIC_SEQ_CST);
     return malloc(8);
 }
 
 static void on_privdata_free(void *s, void *privdata)
 {
-    free_count++;
+    __atomic_add_fetch(&free_count, 1, __ATOMIC_SEQ_CST);
     free(privdata);
+}
+
+/* how many privdata were freed when the worker ended */
+static int free_at_stop = -1;
+static void on_hub_thread_stop(nw_hub *hub, uint32_t index)
+{
+    free_at_stop = __atomic_load_n(&free_count, __ATOMIC_SEQ_CST);
 }
 
 static void on_open(nw_ses *ses)
@@ -561,6 +569,39 @@ int main(void)
     CHECK(rpc_proxied);
     close(fd);
     rpc_svr_release(rpc);
+
+    /*
+     * a hub released while a connection waits for its header: its privdata
+     * is freed before on_thread_stop, which may have torn down what
+     * on_privdata_free uses (regression: after it)
+     */
+    nw_hub_cfg hubcfg;
+    memset(&hubcfg, 0, sizeof(hubcfg));
+    hubcfg.svr.bind_count = 1;
+    hubcfg.svr.binds = &bind;
+    hubcfg.svr.max_pkg_size = 1024;
+    hubcfg.svr.proxy_protocol = true;
+    hubcfg.thread_count = 1;
+    nw_hub_type hubtype;
+    memset(&hubtype, 0, sizeof(hubtype));
+    hubtype.svr.decode_pkg = ut_line_decode;
+    hubtype.svr.on_recv_pkg = on_recv_pkg;
+    hubtype.svr.on_privdata_alloc = on_privdata_alloc;
+    hubtype.svr.on_privdata_free = on_privdata_free;
+    hubtype.on_thread_stop = on_hub_thread_stop;
+    nw_hub *hub = nw_hub_create(&hubcfg, &hubtype, NULL);
+    CHECK(hub != NULL);
+    CHECK_EQ(nw_hub_start(hub), 0);
+    __atomic_store_n(&alloc_count, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&free_count, 0, __ATOMIC_SEQ_CST);
+    fd = dial(other_port);
+    for (int i = 0; i < 100 && __atomic_load_n(&alloc_count, __ATOMIC_SEQ_CST) == 0; ++i)
+        ut_run_for(0.01);
+    CHECK_EQ(__atomic_load_n(&alloc_count, __ATOMIC_SEQ_CST), 1);
+    nw_hub_release(hub);
+    CHECK_EQ(free_count, 1);
+    CHECK_EQ(free_at_stop, 1);
+    close(fd);
 
     nw_loop_release();
     return 0;

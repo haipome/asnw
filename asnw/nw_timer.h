@@ -30,7 +30,8 @@ typedef struct nw_timer {
 /*
  * prepare a timer: callback(timer, privdata) is called interval seconds
  * after nw_timer_start. with repeated, it is called every interval seconds
- * until nw_timer_stop; without, once.
+ * until nw_timer_stop; without, once. a repeated timer of interval 0 is
+ * called once, as libev has nothing to repeat it by.
  *
  * this only fills in the timer, nw_timer_start arms it. the timer must not
  * be started at this point: stop it before setting it again.

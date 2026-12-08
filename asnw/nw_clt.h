@@ -221,11 +221,11 @@ nw_clt *nw_clt_create(nw_clt_cfg *cfg, nw_clt_type *type, void *privdata);
  * connection, without a call to on_close, and starts over. the first
  * start begins with the first server; a later one goes on with the server
  * whose turn is next, like the client itself does.
- * return 0 once the client is under way: also when the first attempt
- * failed on the spot, since it goes on by itself (no callback is called
- * from inside nw_clt_start for a failure). return -1 if no socket could
- * be created or bound, or the lookup of a name could not be started;
- * nothing is retried then */
+ * it returns 0: the client is under way. an attempt that fails on the
+ * spot, even one that could not get a socket or start a lookup (out of
+ * fds, of memory), is told from the loop like any failed attempt and the
+ * client goes on by itself; no callback is called from inside
+ * nw_clt_start */
 int nw_clt_start(nw_clt *clt);
 
 /* close the connection and stay closed: on_close is called, pending data

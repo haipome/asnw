@@ -37,8 +37,35 @@ static void retry_on_timeout(nw_state_entry *entry)
     }
 }
 
+/* a table released from its own on_timeout: done when the callback
+ * returns (regression: freed at once, and the code after the callback
+ * used it) */
+static nw_state *self_state;
+static int self_releases;
+
+static void self_on_timeout(nw_state_entry *entry)
+{
+    nw_state_release(self_state);
+}
+
+static void self_on_release(nw_state_entry *entry)
+{
+    self_releases++;
+}
+
 int main(void)
 {
+    nw_state_type self_type;
+    memset(&self_type, 0, sizeof(self_type));
+    self_type.on_timeout = self_on_timeout;
+    self_type.on_release = self_on_release;
+    self_state = nw_state_create(&self_type, 0);
+    CHECK(self_state != NULL);
+    CHECK(nw_state_add(self_state, 0.01, 1) != NULL);
+    CHECK(nw_state_add(self_state, 10.0, 2) != NULL);
+    ut_run_for(0.1);
+    CHECK_EQ(self_releases, 2);         /* the one timed out, and the other */
+
     nw_state_type type;
     memset(&type, 0, sizeof(type));
     CHECK(nw_state_create(&type, sizeof(struct data)) == NULL);     /* on_timeout is required */
