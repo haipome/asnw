@@ -676,7 +676,6 @@ int nw_svr_stop(nw_svr *svr)
 void nw_svr_release(nw_svr *svr)
 {
     nw_svr_stop(svr);
-    nw_timer_stop(&svr->timer);
     /* undo the unref of nw_svr_create */
     ev_ref(svr->shrink_timer.loop);
     nw_timer_stop(&svr->shrink_timer);
@@ -690,6 +689,9 @@ void nw_svr_release(nw_svr *svr)
     nw_svr_iter_init(&iter, svr);
     while ((curr = nw_svr_next(&iter)) != NULL)
         nw_svr_close(svr, curr);
+    /* last: an on_close above may have started it again, with a shutdown
+     * or a timeout set on a connection that was still open */
+    nw_timer_stop(&svr->timer);
     svr_free(svr);
 }
 
