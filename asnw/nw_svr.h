@@ -185,10 +185,14 @@ typedef struct nw_svr_type {
      * rest of the data, and again when more arrives. 0 waits for more data;
      * < 0 closes the connection.
      *
-     * for dgram and seqpacket every packet is one message, max is the
-     * packet size and you normally return it after checking the content.
-     * a packet for which 0 is returned is dropped; < 0 closes a seqpacket
-     * connection and is only reported (on_error_msg) for dgram.
+     * for dgram and seqpacket a packet is a boundary that can't be crossed:
+     * a message is never completed by the next packet. most protocols put
+     * one message in a packet: max is the packet size, and you return it
+     * after checking the content. a packet may hold several (statsd puts
+     * several lines in one): it is called again for the rest of the
+     * packet, as on a stream. what is left at the end, 0 returned, is
+     * dropped and reported (on_error_msg). 0 at the end and < 0 close a
+     * seqpacket connection, and are only reported for dgram.
      *
      * a message whose size it returns goes to on_recv_pkg at once and
      * exactly once, and is never decoded again: decode_pkg may rewrite

@@ -298,7 +298,39 @@ static void read_stream(nw_ses *ses)
     }
 }
 
-/* every datagram is a message, or nothing */
+/*
+ * the messages of one datagram or seqpacket packet, as many as it holds
+ * (statsd puts several lines in one). a packet can't be completed later:
+ * what is left at its end, not a full message, is dropped and said so. a
+ * pause of reading takes effect at the next packet; a shutdown drops the
+ * rest of this one, as on a stream. return false if a callback closed the
+ * session
+ */
+static bool deliver_packet(nw_ses *ses, size_t size)
+{
+    size_t pos = 0;
+    while (pos < size) {
+        int ret = decode(ses, ses->read_buf->data + pos, size - pos);
+        if (ret < 0)
+            return ses->read_buf != NULL;
+        if (ret == 0) {
+            char errmsg[100];
+            snprintf(errmsg, sizeof(errmsg), "%zu bytes at the end of a packet dropped: not a full message",
+                    size - pos);
+            ses->on_error(ses, errmsg);
+            return ses->read_buf != NULL;
+        }
+        ses->on_recv_pkg(ses, ses->read_buf->data + pos, ret);
+        if (!ses->read_buf)
+            return false;
+        if (ses->closing)
+            return true;
+        pos += ret;
+    }
+    return true;
+}
+
+/* every datagram is a message, several, or nothing */
 static void read_dgram(nw_ses *ses)
 {
     while (true) {
@@ -344,19 +376,7 @@ static void read_dgram(nw_ses *ses)
                 return;
             continue;
         }
-        int pkg_size = ret;
-        ret = decode(ses, ses->read_buf->data, pkg_size);
-        if (ret < 0) {
-            if (!ses->read_buf)
-                return;
-            continue;
-        }
-        if (ret == 0) {
-            /* not a full message: a datagram can't be completed later, drop it */
-            continue;
-        }
-        ses->on_recv_pkg(ses, ses->read_buf->data, ret);
-        if (!ses->read_buf)
+        if (!deliver_packet(ses, ret))
             return;
     }
     nw_buf_free(ses->pool, ses->read_buf);
@@ -443,16 +463,8 @@ static void read_packet(nw_ses *ses)
                 ses->on_error(ses, "packet larger than max_pkg_size");
                 return;
             }
-            int pkg_size = ret;
-            ret = decode(ses, ses->read_buf->data, pkg_size);
-            if (ret < 0)
-                return;
-            if (ret == 0) {
-                /* not a full message: a packet can't be completed later, drop it */
-                continue;
-            }
-            ses->on_recv_pkg(ses, ses->read_buf->data, ret);
-            if (!ses->read_buf)
+            /* broken data closes the connection, as on a stream */
+            if (!deliver_packet(ses, ret) || ses->closing)
                 return;
         }
     }

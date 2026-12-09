@@ -315,7 +315,7 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 
 ### Servers
 
-**Messages.** On stream connections `decode_pkg` finds message boundaries, and a message can be at most `max_pkg_size` bytes. On datagram and seqpacket sockets every packet is one message; a packet for which `decode_pkg` returns 0 is dropped.
+**Messages.** On stream connections `decode_pkg` finds message boundaries, and a message can be at most `max_pkg_size` bytes. On datagram and seqpacket sockets a message never crosses a packet: a packet holds one message, or several that `decode_pkg` finds one after the other, and what is left at its end that is not a full message is dropped and reported.
 
 **Session lifetime.** A `nw_ses *` is valid until its connection closes, and the memory is reused for later connections. Across asynchronous work (a job, a state, a timer) keep `ses->id` instead of the pointer, and get the connection back with `nw_svr_get(svr, id)`, which returns NULL if the client is gone; `nw_svr_send(svr, id, ...)` does both steps, `nw_svr_close_id(svr, id)` closes by id. Ids are never 0 and never reused.
 
