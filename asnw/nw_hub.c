@@ -20,6 +20,7 @@ enum {
     EVENT_CLOSE,
     EVENT_SHUTDOWN,
     EVENT_BROADCAST,
+    EVENT_BROADCAST_RAW,
     EVENT_RUN,
     EVENT_DONE,
     EVENT_EXIT,
@@ -29,8 +30,6 @@ enum {
 /* data is aligned as malloc aligns: on_send may cast it to a struct */
 struct shared_data {
     int refs;
-    /* written as it is, not given to on_send */
-    bool raw;
     size_t size;
     _Alignas(max_align_t) char data[];
 };
@@ -56,7 +55,7 @@ struct event {
     uint32_t bind_index;
     /* EVENT_SEND, EVENT_SEND_RAW, EVENT_CLOSE, EVENT_SHUTDOWN */
     uint64_t id;
-    /* EVENT_BROADCAST */
+    /* EVENT_BROADCAST, EVENT_BROADCAST_RAW */
     struct shared_data *shared;
     /* EVENT_RUN, EVENT_DONE */
     struct run *run;
@@ -239,7 +238,8 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             nw_svr_shutdown(svr, ses);
         break;
     case EVENT_BROADCAST:
-        broadcast_here(worker->hub, svr, event->shared->raw, event->shared->data, event->shared->size);
+    case EVENT_BROADCAST_RAW:
+        broadcast_here(worker->hub, svr, event->type == EVENT_BROADCAST_RAW, event->shared->data, event->shared->size);
         break;
     case EVENT_RUN:
         event->run->on_job(worker->hub, event->run->privdata);
@@ -689,12 +689,11 @@ static int broadcast(nw_hub *hub, bool raw, const void *data, size_t size)
             }
             /* one reference is ours until the loop is done */
             shared->refs = 1;
-            shared->raw = raw;
             shared->size = size;
             if (size > 0)
                 memcpy(shared->data, data, size);
         }
-        struct event *event = event_new(EVENT_BROADCAST, 0);
+        struct event *event = event_new(raw ? EVENT_BROADCAST_RAW : EVENT_BROADCAST, 0);
         if (event == NULL) {
             ret = -1;
             continue;
