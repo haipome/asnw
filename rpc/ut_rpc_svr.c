@@ -4,6 +4,7 @@
 
 # include <stdlib.h>
 # include <string.h>
+# include <stddef.h>
 
 # include "ut_rpc_svr.h"
 
@@ -51,6 +52,46 @@ static void on_timeout(nw_ses *ses)
     nw_svr_close(ses->svr, ses);
 }
 
+/* with threads and an on_hub_send, what goes through the hub starts with
+ * a tag that tells it apart: packets to write as they are, or data of the
+ * program for on_hub_send. the tag takes the room of the strictest
+ * alignment, so that the data behind it stays aligned as the hub keeps it,
+ * and on_hub_send can cast it to a struct */
+enum { HUB_PACKET, HUB_DATA };
+# define HUB_TAG_SIZE ((size_t)_Alignof(max_align_t))
+
+static void hub_on_send(nw_ses *ses, const void *data, size_t size)
+{
+    const char *bytes = data;
+    if (size < HUB_TAG_SIZE)
+        return;
+    if (bytes[0] == HUB_DATA)
+        rpc_svr_of(ses)->on_hub_send(ses, bytes + HUB_TAG_SIZE, size - HUB_TAG_SIZE);
+    else
+        nw_ses_send(ses, bytes + HUB_TAG_SIZE, size - HUB_TAG_SIZE);
+}
+
+/* to the worker of a connection, behind the tag when the hub has one */
+static int hub_send(rpc_svr *svr, uint64_t id, char tag, const void *data, size_t size)
+{
+    if (svr->on_hub_send == NULL)
+        return nw_hub_send(svr->hub, id, data, size);
+    _Alignas(max_align_t) char small[4096];
+    char *buf = small;
+    if (size + HUB_TAG_SIZE > sizeof(small)) {
+        buf = malloc(size + HUB_TAG_SIZE);
+        if (buf == NULL)
+            return -1;
+    }
+    memset(buf, 0, HUB_TAG_SIZE);
+    buf[0] = tag;
+    memcpy(buf + HUB_TAG_SIZE, data, size);
+    int ret = nw_hub_send(svr->hub, id, buf, size + HUB_TAG_SIZE);
+    if (buf != small)
+        free(buf);
+    return ret;
+}
+
 static int on_thread_start(nw_hub *hub, uint32_t index)
 {
     rpc_svr *svr = hub->privdata;
@@ -91,6 +132,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     svr->on_open = type->on_open;
     svr->on_thread_start = type->on_thread_start;
     svr->on_thread_stop = type->on_thread_stop;
+    svr->on_hub_send = type->on_hub_send;
 
     nw_svr_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
@@ -130,6 +172,8 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
             hub_type.on_thread_start = on_thread_start;
         if (type->on_thread_stop)
             hub_type.on_thread_stop = on_thread_stop;
+        if (type->on_hub_send)
+            hub_type.on_send = hub_on_send;
         svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);
     }
     if (svr->raw_svr == NULL && svr->hub == NULL) {
@@ -183,8 +227,21 @@ int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg)
 int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)
 {
     if (svr->hub)
-        return nw_hub_send(svr->hub, id, data, size);
+        return hub_send(svr, id, HUB_PACKET, data, size);
     return nw_svr_send(svr->raw_svr, id, data, size);
+}
+
+int rpc_hub_send(rpc_svr *svr, uint64_t id, const void *data, size_t size)
+{
+    if (svr->on_hub_send == NULL)
+        return -1;
+    if (svr->hub)
+        return hub_send(svr, id, HUB_DATA, data, size);
+    nw_ses *ses = nw_svr_get(svr->raw_svr, id);
+    if (ses == NULL)
+        return -1;
+    svr->on_hub_send(ses, data, size);
+    return 0;
 }
 
 int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
@@ -195,12 +252,19 @@ int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
     /* in memory of its own, not in the buffer of rpc_pack: a send that
      * fails closes its connection on the spot, and on_close may send or
      * broadcast before the others had their copy */
-    char small[4096];
-    char *data = small;
-    if (size > sizeof(small)) {
-        data = malloc(size);
-        if (data == NULL)
+    _Alignas(max_align_t) char small[4096];
+    char *buf = small;
+    /* room for the tag in front, see hub_on_send */
+    size_t tag = svr->hub && svr->on_hub_send ? HUB_TAG_SIZE : 0;
+    if (size + tag > sizeof(small)) {
+        buf = malloc(size + tag);
+        if (buf == NULL)
             return -1;
+    }
+    char *data = buf + tag;
+    if (tag) {
+        memset(buf, 0, tag);
+        buf[0] = HUB_PACKET;
     }
     rpc_pack_head(pkg, data);
     if (pkg->ext_size)
@@ -210,11 +274,11 @@ int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
 
     int ret = 0;
     if (svr->hub) {
-        ret = nw_hub_broadcast(svr->hub, data, size);
+        ret = nw_hub_broadcast(svr->hub, buf, size + tag);
     } else {
         nw_svr_broadcast(svr->raw_svr, data, size);
     }
-    if (data != small)
-        free(data);
+    if (buf != small)
+        free(buf);
     return ret;
 }

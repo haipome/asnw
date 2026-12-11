@@ -242,6 +242,8 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 
 `rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads.
 
+A thread that should not put replies together itself, such as a matching engine behind the workers, hands its results over as they are: `rpc_hub_send(svr, id, &result, sizeof(result))` copies them to the worker of the connection, where `on_hub_send(ses, data, size)` of the type turns them into packets and sends them with `rpc_send`. The data is yours, of one kind or several that `on_hub_send` tells apart; it arrives aligned as malloc aligns, so it can be cast to a struct. Without threads `on_hub_send` is called at once. `rpc_svr_send` and the broadcasts still send their packets as they are next to it.
+
 What a worker thread needs for itself, such as a `rpc_clt` to another service or a `nw_job`, is created in `on_thread_start(svr, index)` of the type, which is called on every worker before it gets a connection, and given up in `on_thread_stop`. An object of asnw belongs to the thread that created it, so this is the only place for them.
 
 With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr` of a connection is `ses->svr`. At the end the server and the exe need each other: `nw_exe_stop`, then `rpc_svr_release`, then `nw_exe_release`. Stream and seqpacket addresses only, as for any hub. `queue_limit` in the cfg is the one of the hub: how many bytes may wait for one worker.

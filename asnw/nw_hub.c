@@ -3,6 +3,7 @@
  */
 
 # include <stdlib.h>
+# include <stddef.h>
 # include <string.h>
 # include <unistd.h>
 # include <signal.h>
@@ -24,10 +25,11 @@ enum {
 };
 
 /* data of a broadcast, one copy shared by all the workers */
+/* data is aligned as malloc aligns: on_send may cast it to a struct */
 struct shared_data {
     int refs;
     size_t size;
-    char data[];
+    _Alignas(max_align_t) char data[];
 };
 
 /* one nw_hub_run: every worker is sent an EVENT_RUN that points here, and
@@ -55,9 +57,10 @@ struct event {
     struct shared_data *shared;
     /* EVENT_RUN, EVENT_DONE */
     struct run *run;
-    /* EVENT_SEND: the data. EVENT_ADD_FD: the peer address */
+    /* EVENT_SEND: the data, aligned as malloc aligns (see shared_data).
+     * EVENT_ADD_FD: the peer address */
     size_t size;
-    char data[];
+    _Alignas(max_align_t) char data[];
 };
 
 enum {

@@ -113,6 +113,14 @@ typedef struct rpc_svr_type {
      * connection (ses->peer_addr, the address of the socket) a proxy to be
      * believed. see proxy_trusted in nw_svr_type */
     bool (*proxy_trusted)(nw_ses *ses);
+    /* optional: what rpc_hub_send brings for a connection, on the thread
+     * of that connection, to be made into replies there (rpc_send). with
+     * threads, the work of putting replies together is then done on the
+     * workers and not on the thread that sends: a matching engine behind
+     * the hub hands over its results as they are, the workers make the
+     * packets. data is yours, of one kind or several told apart as you
+     * like; it is only valid during the call. ses may be closed in it */
+    void (*on_hub_send)(nw_ses *ses, const void *data, size_t size);
 } rpc_svr_type;
 
 /* the fields are for reading only */
@@ -130,6 +138,7 @@ struct rpc_svr {
     void (*on_open)(nw_ses *ses);
     int (*on_thread_start)(rpc_svr *svr, uint32_t index);
     void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
+    void (*on_hub_send)(nw_ses *ses, const void *data, size_t size);
 };
 
 /* create a server. privdata is yours and is kept in svr->privdata.
@@ -166,6 +175,15 @@ int rpc_svr_send(rpc_svr *svr, uint64_t id, rpc_pkg *pkg);
  * checked: bytes that are not whole packets break the connection for the
  * peer. threads and return value as for rpc_svr_send */
 int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size);
+/* hand data of yours to a connection by id, for on_hub_send to make
+ * replies of on the thread of the connection. with threads it may be
+ * called from any thread: data is copied and queued for the worker of the
+ * connection, and 0 means that it is on its way there, not that the
+ * connection still exists. without threads it is for the thread of the
+ * server, and on_hub_send is called at once. return 0, or -1 if the
+ * server has no on_hub_send, the connection is gone (where that can be
+ * known), or there is no room to queue it */
+int rpc_hub_send(rpc_svr *svr, uint64_t id, const void *data, size_t size);
 /* send a packet to every connection of the server, see rpc_send for pkg.
  * it is put together once, and the same bytes go to every connection. a
  * connection that can't take it is closed (on_error_msg and on_close are
