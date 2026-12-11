@@ -191,6 +191,10 @@ void nw_hub_release(nw_hub *hub);
  * memory). 0 then does not say the connection still exists: if it is gone
  * by the time the worker gets to it, the data is dropped silently */
 int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size);
+/* the same, but the bytes are sent as they are even in a hub with an
+ * on_send: a layer that has messages of its own for on_send and packets
+ * ready to go (ut_rpc) keeps the two apart this way */
+int nw_hub_send_raw(nw_hub *hub, uint64_t id, const void *data, size_t size);
 
 /* close a connection by id, see nw_svr_close. nothing happens if it is
  * gone. return 0, or -1 if the request could not be queued */
@@ -206,6 +210,8 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id);
  * failed send. return 0, or -1 if some worker could not be reached
  * (queue_limit, out of memory); the others still get it */
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
+/* the same, sent as it is past an on_send, see nw_hub_send_raw */
+int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size);
 
 /*
  * the next one is for the hub thread only.

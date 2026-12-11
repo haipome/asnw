@@ -16,6 +16,7 @@
 enum {
     EVENT_ADD_FD,
     EVENT_SEND,
+    EVENT_SEND_RAW,
     EVENT_CLOSE,
     EVENT_SHUTDOWN,
     EVENT_BROADCAST,
@@ -28,6 +29,8 @@ enum {
 /* data is aligned as malloc aligns: on_send may cast it to a struct */
 struct shared_data {
     int refs;
+    /* written as it is, not given to on_send */
+    bool raw;
     size_t size;
     _Alignas(max_align_t) char data[];
 };
@@ -51,13 +54,14 @@ struct event {
     /* EVENT_ADD_FD */
     int fd;
     uint32_t bind_index;
-    /* EVENT_SEND, EVENT_CLOSE, EVENT_SHUTDOWN */
+    /* EVENT_SEND, EVENT_SEND_RAW, EVENT_CLOSE, EVENT_SHUTDOWN */
     uint64_t id;
     /* EVENT_BROADCAST */
     struct shared_data *shared;
     /* EVENT_RUN, EVENT_DONE */
     struct run *run;
-    /* EVENT_SEND: the data, aligned as malloc aligns (see shared_data).
+    /* EVENT_SEND, EVENT_SEND_RAW: the data, aligned as malloc aligns (see
+     * shared_data).
      * EVENT_ADD_FD: the peer address */
     size_t size;
     _Alignas(max_align_t) char data[];
@@ -131,7 +135,7 @@ static size_t event_cost(struct event *event)
 {
     if (event->shared)
         return event->shared->size;
-    if (event->type == EVENT_SEND)
+    if (event->type == EVENT_SEND || event->type == EVENT_SEND_RAW)
         return event->size;
     return 0;
 }
@@ -173,17 +177,17 @@ static struct event *worker_take(struct nw_hub_worker *worker)
 }
 
 /* on the worker of a connection: what was sent to it through the hub. a
- * layer above (on_send) takes it as a message of its own; otherwise it is
- * the bytes to send */
-static int send_here(nw_hub *hub, nw_ses *ses, const void *data, size_t size)
+ * layer above (on_send) takes it as a message of its own; otherwise, or
+ * when it was sent raw, it is the bytes to send */
+static int send_here(nw_hub *hub, nw_ses *ses, bool raw, const void *data, size_t size)
 {
-    if (hub->type.on_send == NULL)
+    if (raw || hub->type.on_send == NULL)
         return nw_ses_send(ses, data, size);
     hub->type.on_send(ses, data, size);
     return 0;
 }
 
-static void broadcast_here(nw_hub *hub, nw_svr *svr, const void *data, size_t size)
+static void broadcast_here(nw_hub *hub, nw_svr *svr, bool raw, const void *data, size_t size)
 {
     nw_svr_iterator iter;
     nw_ses *ses;
@@ -191,7 +195,7 @@ static void broadcast_here(nw_hub *hub, nw_svr *svr, const void *data, size_t si
     /* a connection may be closed by what is done with it, which the
      * iterator allows */
     while ((ses = nw_svr_next(&iter)) != NULL)
-        send_here(hub, ses, data, size);
+        send_here(hub, ses, raw, data, size);
 }
 
 /* on the hub thread: one more worker has done the job of a nw_hub_run.
@@ -219,9 +223,10 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             event->fd = -1;
         break;
     case EVENT_SEND:
+    case EVENT_SEND_RAW:
         ses = nw_svr_get(svr, event->id);
         if (ses)
-            send_here(worker->hub, ses, event->data, event->size);
+            send_here(worker->hub, ses, event->type == EVENT_SEND_RAW, event->data, event->size);
         break;
     case EVENT_CLOSE:
         ses = nw_svr_get(svr, event->id);
@@ -234,7 +239,7 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
             nw_svr_shutdown(svr, ses);
         break;
     case EVENT_BROADCAST:
-        broadcast_here(worker->hub, svr, event->shared->data, event->shared->size);
+        broadcast_here(worker->hub, svr, event->shared->raw, event->shared->data, event->shared->size);
         break;
     case EVENT_RUN:
         event->run->on_job(worker->hub, event->run->privdata);
@@ -592,7 +597,7 @@ static struct nw_hub_worker *worker_of(nw_hub *hub, uint64_t id, bool *local)
     return worker;
 }
 
-int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
+static int send_by_id(nw_hub *hub, uint64_t id, bool raw, const void *data, size_t size)
 {
     bool local;
     struct nw_hub_worker *worker = worker_of(hub, id, &local);
@@ -602,10 +607,10 @@ int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
         nw_ses *ses = nw_svr_get(worker->svr, id);
         if (ses == NULL)
             return -1;
-        return send_here(hub, ses, data, size);
+        return send_here(hub, ses, raw, data, size);
     }
 
-    struct event *event = event_new(EVENT_SEND, size);
+    struct event *event = event_new(raw ? EVENT_SEND_RAW : EVENT_SEND, size);
     if (event == NULL)
         return -1;
     event->id = id;
@@ -616,6 +621,16 @@ int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
         return -1;
     }
     return 0;
+}
+
+int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size)
+{
+    return send_by_id(hub, id, false, data, size);
+}
+
+int nw_hub_send_raw(nw_hub *hub, uint64_t id, const void *data, size_t size)
+{
+    return send_by_id(hub, id, true, data, size);
 }
 
 static int close_by_id(nw_hub *hub, uint64_t id, int type)
@@ -657,7 +672,7 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id)
     return close_by_id(hub, id, EVENT_SHUTDOWN);
 }
 
-int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
+static int broadcast(nw_hub *hub, bool raw, const void *data, size_t size)
 {
     int ret = 0;
     struct shared_data *shared = NULL;
@@ -674,6 +689,7 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
             }
             /* one reference is ours until the loop is done */
             shared->refs = 1;
+            shared->raw = raw;
             shared->size = size;
             if (size > 0)
                 memcpy(shared->data, data, size);
@@ -695,8 +711,18 @@ int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
 
     /* the connections of this thread, if it is a worker of this hub */
     if (current && current->hub == hub)
-        broadcast_here(hub, current->svr, data, size);
+        broadcast_here(hub, current->svr, raw, data, size);
     return ret;
+}
+
+int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
+{
+    return broadcast(hub, false, data, size);
+}
+
+int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size)
+{
+    return broadcast(hub, true, data, size);
 }
 
 int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata)

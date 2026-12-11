@@ -10,6 +10,8 @@
  * - the bytes themselves never reach a client: only what the hook sends
  * - an id that is gone: nothing is called
  * - the hook may close the connection, in a broadcast too
+ * - nw_hub_send_raw and nw_hub_broadcast_raw go past the hook: their
+ *   bytes are sent as they are
  */
 # include <pthread.h>
 # include "common.h"
@@ -70,6 +72,11 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
             ADD(wrong);
     } else if (sscanf(text, "peer %llu", &peer) == 1) {
         CHECK_EQ(nw_hub_send(hub, peer, "say peer", 8), 0);
+    } else if (strcmp(text, "rawself") == 0) {
+        int before = hooks_here;
+        CHECK_EQ(nw_hub_send_raw(hub, ses->id, "raw self\n", 9), 0);
+        if (hooks_here != before)
+            ADD(wrong);
     } else if (strcmp(text, "all") == 0) {
         CHECK_EQ(nw_hub_broadcast(hub, "say all", 7), 0);
     } else if (strcmp(text, "gone") == 0) {
@@ -88,7 +95,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 struct client {
     nw_clt *clt;
     uint64_t id;
-    int hub, self, peer, all, closed;
+    int hub, self, peer, all, closed, raw_one, raw_all, raw_self;
 };
 
 static struct client clients[CLIENTS];
@@ -122,6 +129,12 @@ static void clt_on_recv_pkg(nw_ses *ses, void *data, size_t size)
         c->peer++;
     } else if (strcmp(text, "said all") == 0) {
         c->all++;
+    } else if (strcmp(text, "raw one") == 0) {
+        c->raw_one++;
+    } else if (strcmp(text, "raw all") == 0) {
+        c->raw_all++;
+    } else if (strcmp(text, "raw self") == 0) {
+        c->raw_self++;
     } else {
         /* "say ..." as it was given to nw_hub_send would end here */
         fprintf(stderr, "unexpected: %s\n", text);
@@ -228,6 +241,15 @@ int main(void)
     WAIT(SUM(all) == 2 * CLIENTS);
     for (int i = 0; i < CLIENTS; ++i)
         CHECK_EQ(clients[i].all, 2);
+    CHECK_EQ(GET(hooks), 4 * CLIENTS + 2);
+
+    /* raw: past the hook, as they are, by id, to all, and on the own
+     * worker */
+    for (int i = 0; i < CLIENTS; ++i)
+        CHECK_EQ(nw_hub_send_raw(hub, clients[i].id, "raw one\n", 8), 0);
+    CHECK_EQ(nw_hub_broadcast_raw(hub, "raw all\n", 8), 0);
+    CHECK_EQ(nw_ses_send(&clients[2].clt->ses, "rawself\n", 8), 0);
+    WAIT(SUM(raw_one) == CLIENTS && SUM(raw_all) == CLIENTS && clients[2].raw_self == 1);
     CHECK_EQ(GET(hooks), 4 * CLIENTS + 2);
 
     /* nobody has this id: queued from here, refused on its own worker,
