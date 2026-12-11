@@ -122,9 +122,10 @@ typedef struct nw_hub_type {
      * where the state of the connection (ses->privdata) may be looked at,
      * so it can check it before it sends, and do more than send.
      * nw_hub_broadcast calls it once for every connection. what came from
-     * another thread is a copy aligned as malloc aligns, so it may be cast
-     * to a struct; sent on the worker itself it is the sender's data as it
-     * was. ses may be closed in it */
+     * another thread is a copy aligned to 8 bytes, so it may be cast to a
+     * struct of ordinary members (not one that needs 16: long double,
+     * __int128, vectors); sent on the worker itself it is the sender's data
+     * as it was. ses may be closed in it */
     void (*on_send)(nw_ses *ses, const void *data, size_t size);
 } nw_hub_type;
 
