@@ -152,6 +152,11 @@ int rpc_clt_send(rpc_clt *clt, rpc_pkg *pkg)
     return rpc_send(&clt->raw_clt->ses, pkg);
 }
 
+int rpc_clt_send_raw(rpc_clt *clt, const void *data, size_t size)
+{
+    return nw_ses_send(&clt->raw_clt->ses, data, size);
+}
+
 void rpc_clt_release(rpc_clt *clt)
 {
     nw_timer_stop(&clt->timer);

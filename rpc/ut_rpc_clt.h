@@ -119,6 +119,13 @@ int rpc_clt_start(rpc_clt *clt);
 int rpc_clt_stop(rpc_clt *clt);
 /* send a packet, see rpc_send. check rpc_clt_connected first */
 int rpc_clt_send(rpc_clt *clt, rpc_pkg *pkg);
+/* the same for packets put together already: data is size bytes as they
+ * go over the wire, one whole packet or several, made with rpc_pack or
+ * with rpc_pack_head in front of ext and body (no copy of the body, one
+ * write for many packets). nothing is checked: bytes that are not whole
+ * packets break the connection for the server. check rpc_clt_connected
+ * first. return as nw_ses_send */
+int rpc_clt_send_raw(rpc_clt *clt, const void *data, size_t size);
 /* close and free the client. don't call it from one of its callbacks */
 void rpc_clt_release(rpc_clt *clt);
 /* is the connection established? */

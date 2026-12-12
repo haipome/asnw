@@ -240,7 +240,7 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 }
 ```
 
-`rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads.
+`rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads. A client does the same with `rpc_clt_send_raw(clt, buf, size)`. Several packets put together one after the other in one buffer go out with one call, and one write: the peer takes them apart.
 
 A thread that should not put replies together itself, such as a matching engine behind the workers, hands its results over as they are: `rpc_hub_send(svr, id, &result, sizeof(result))` copies them to the worker of the connection, where `on_hub_send(ses, data, size)` of the type turns them into packets and sends them with `rpc_send`. The data is yours, of one kind or several that `on_hub_send` tells apart; with threads it arrives aligned to 8 bytes, so it can be cast to a struct of ordinary members. Without threads `on_hub_send` is called at once. `rpc_svr_send` and the broadcasts still send their packets as they are next to it.
 
