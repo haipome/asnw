@@ -521,9 +521,8 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
     worker_set_open(hub->inbox, true);
 
     /* signals are for the threads of the application, not for the workers */
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, &old);
+    sigset_t old;
+    nw_loop_block_signals(&old);
     bool failed = false;
     for (uint32_t i = 0; i < hub->thread_count; ++i) {
         struct nw_hub_worker *worker = &hub->workers[i];
