@@ -1,6 +1,6 @@
 # asnw: notes for AI agents
 
-asnw is an asynchronous network library in C on top of libev
+asnw is an asynchronous network and threading library in C on top of libev
 (github.com/haipome/asnw), for Linux, built with gcc or clang. This
 directory is the whole library. The only dependencies are libev,
 pthread, and zlib for the compression of `nw_ws`. `make` in this
@@ -101,7 +101,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    there, inside `nw_loop_run`. Never touch an object of another thread.
    The functions that may be called from any thread say so in their
    header: `nw_job_add`, `nw_exe_add`, `nw_hub_send` / `close` / `shutdown` /
-   `broadcast` / `run`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
+   `broadcast` / `post`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
    functions.
 
 2. **Never block in a callback.** No sleep, no blocking read, no database
@@ -117,7 +117,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 4. **What a callback is given is only valid inside the callback.** The
    `data` of `on_recv_pkg`, a `nw_http_request` and everything it points to
    (parsed in place), a `nw_req_response`, a `nw_job_entry`, the `data` of
-   `on_task`. Copy what you keep.
+   `on_task`, `on_send` and `on_post`. Copy what you keep.
 
 5. **`decode_pkg` only tells where a message ends.** It must not send,
    close, or keep state about the connection. A message it accepts goes to
@@ -162,11 +162,11 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 
 ## Several workers
 
-`nw_hub` (or `thread_count` in the cfg of `nw_http` / `nw_ws`) gives each
-connection to one of N worker threads, where all its callbacks run. The
-callbacks stay as they are if they only use per connection data; data
-shared between connections is then used by several threads and is the
-program's to lock, or to keep once per thread (set up in
+`nw_hub` (or `thread_count` in the cfg of `nw_http`, `nw_ws`, `rpc_svr`)
+gives each connection to one of N worker threads, where all its callbacks
+run. The callbacks stay as they are if they only use per connection data;
+data shared between connections is then used by several threads and is
+the program's to lock, or to keep once per thread (set up in
 `on_thread_start`). To reach a connection of another thread, use its id.
 
 The hub thread has none of the connections. To learn something about
@@ -179,10 +179,22 @@ in for itself, read it in `on_finish` and free it in `on_cleanup`. As in a
 `nw_job`, `on_cleanup` is the one that is always called: releasing the hub
 skips `on_finish`. Both may be NULL.
 
-A layer with a protocol of its own (`nw_ws`, `nw_http`) sets `on_send` in
-the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
-given to it on the worker of the connection, in place of being sent as it
-is.
+To push to the connections that want something (those that subscribed),
+from any thread: `nw_hub_post(hub, data, size)` copies the data once and
+calls `on_post(hub, index, data, size)` of the type once on every worker.
+Each worker keeps its own index of who wants what, filled in by its
+callbacks, and sends to them; work that is the same for all of them
+(compressing a WebSocket message) is done once, before posting or once per
+worker. `nw_hub_broadcast` is for what every connection gets. `nw_ws`,
+`nw_http` and `ut_rpc` pass it on as `on_hub_post` of their types.
+
+A layer with a protocol of its own (`nw_ws`, `nw_http`, `ut_rpc`) sets
+`on_send` in the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast`
+bring is then given to it on the worker of the connection, in place of
+being sent as it is. `ut_rpc` hands it on as `on_hub_send`, for what
+`rpc_hub_send` brings: a thread behind the hub (an exe) sends its plain
+results, and the worker puts the reply together. `nw_hub_send_raw` and
+`nw_hub_broadcast_raw` go past `on_send`, for bytes ready to go out.
 
 `nw_exe` is for work that needs several cpus but where requests for the
 same thing have to be done in order (the orders of one user in a matching
@@ -251,6 +263,18 @@ them again without a new reason:
 - **No TLS, no HTTP/2, no general HTTP client.** `nw_req` is GET and POST
   over plain HTTP inside a trusted network: no https, no request headers,
   no retries. TLS is for a proxy or a forwarder in front.
+- **No WebSocket client.** `nw_ws` is a server only. A feed that is only
+  offered over wss is read by a small process of another language, which
+  passes it on to the program over a connection the program accepts.
+- **`nw_ses_send` writes at once; sends are not delayed to batch them.**
+  A message that the socket takes goes out without being copied or kept.
+  Holding messages until the end of the turn would keep each one in a buf
+  (up to `max_pkg_size`) to save some system calls. A program with several
+  messages at once puts them into one buffer and sends that
+  (`rpc_svr_send_raw` takes several packets).
+- **The library names only the threads it keeps for itself** (`nw_dns`,
+  `nw_req`). The workers of a hub, a job pool or an exe are the program's
+  to name, in their `on_thread_start`.
 - **`nw_ws` does not check that a text message is valid UTF-8.** A program
   that passes the text of one client on to browsers checks it first.
 - **`nw_ws` compresses without context takeover, in both directions.** The
@@ -322,7 +346,7 @@ Words that mean one thing each:
 | `pkg` | One message of the application on a `nw_svr` or `nw_clt` | `decode_pkg`, `on_recv_pkg` |
 | `name` | The name of a server to connect to | `NW_SOCK_MAX_NAME` |
 | `ses` | A connection, in the names of a server | `ses_count` |
-| `post` | The HTTP method | `nw_req_post` |
+| `post` | The HTTP method; on a hub, data handed to every worker | `nw_req_post`, `nw_hub_post` |
 | `run` | To have a function called on the worker threads | `nw_hub_run` |
 | `task` | What a `nw_exe` is given to do: bytes of the program, copied | `nw_exe_add`, `on_task` |
 
@@ -380,11 +404,14 @@ Things the code depends on that are easy to break:
   came straight could otherwise tell any address.
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
-- Worker threads of the library block all signals; signals are for the
-  threads of the program. `nw_loop_signal` watches one on the loop of the
-  calling thread, the callback runs in the loop; one thread per signal
-  (libev aborts on a second loop), and `nw_loop_release` gives the
-  thread's signals up, as libev would keep them bound to a dead loop.
+- Worker threads of the library block the signals; signals are for the
+  threads of the program. The signals of a fault (SIGSEGV, SIGBUS, SIGFPE,
+  SIGILL, SIGABRT, SIGTRAP, SIGSYS) stay open, so that a crash handler of
+  the program runs on the worker that crashed (`nw_loop_block_signals`).
+  `nw_loop_signal` watches one on the loop of the calling thread, the
+  callback runs in the loop; one thread per signal (libev aborts on a
+  second loop), and `nw_loop_release` gives the thread's signals up, as
+  libev would keep them bound to a dead loop.
 - Code that runs on a worker thread (`on_job` of `nw_job`, and the inside
   of `nw_dns` and `nw_req`) uses nothing of the library but what it was
   given. The thread of a `nw_exe` is not one of those: it is a loop thread,

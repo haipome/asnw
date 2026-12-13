@@ -1,4 +1,6 @@
 /* passing a file descriptor over a unix seqpacket connection */
+/* for pipe2 */
+# define _GNU_SOURCE
 # include "common.h"
 
 static char got[64];

@@ -66,8 +66,8 @@ typedef struct nw_addr {
  */
 char *nw_sock_human_addr(nw_addr *addr);
 
-/* same, written to dest, which must hold at least NW_SOCK_HUMAN_ADDR_SIZE bytes.
- * returns dest */
+/* same, written to dest, which must hold at least NW_SOCK_HUMAN_ADDR_SIZE
+ * bytes. returns dest */
 char *nw_sock_human_addr_s(nw_addr *addr, char *dest);
 
 /* the ip of an ipv4 / ipv6 address without the port, an empty string for a
@@ -122,7 +122,8 @@ int nw_sock_addr_parse(const char *str, nw_addr *addr, int *sock_type);
 /* get the address of the other end of a connected socket */
 int nw_sock_peer_addr(int sockfd, nw_addr *addr);
 
-/* get the local address of a socket, e.g. the port picked for a bind to port 0 */
+/* get the local address of a socket, e.g. the port picked for a bind to
+ * port 0 */
 int nw_sock_local_addr(int sockfd, nw_addr *addr);
 
 /* fetch and clear the pending error of a socket (SO_ERROR): 0 if there is

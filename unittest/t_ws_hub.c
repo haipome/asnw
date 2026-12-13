@@ -1,8 +1,10 @@
 /*
  * nw_ws on several threads (thread_count in the cfg): connections spread
  * over the workers, callbacks on the worker of the connection, and the
- * functions by id and the broadcasts working from any thread. The main
- * thread accepts and runs the test clients. Run under ThreadSanitizer.
+ * functions by id and the broadcasts working from any thread, and
+ * nw_hub_post handed to on_hub_post once on every worker, which sends to
+ * the connections of its thread that subscribed. The main thread accepts
+ * and runs the test clients. Run under ThreadSanitizer.
  */
 # include <pthread.h>
 # include <sys/socket.h>
@@ -21,6 +23,10 @@ static nw_ws_svr *front;
 static int marker;
 static int opens, closes, wrong, allocs, frees, thread_starts, thread_stops;
 static int fail_start_at = -1;
+/* by worker index, each row only touched by its worker */
+static uint64_t subs[THREADS][CLIENTS];
+static int sub_count[THREADS];
+static int posts;
 
 # define ADD(var) __atomic_fetch_add(&(var), 1, __ATOMIC_SEQ_CST)
 # define GET(var) __atomic_load_n(&(var), __ATOMIC_SEQ_CST)
@@ -60,6 +66,13 @@ static void on_close(nw_ses *ses)
 {
     check_thread(ses);
     ADD(closes);
+    int index = nw_hub_index(nw_ws_svr_of(ses)->hub);
+    for (int i = 0; i < sub_count[index]; ++i) {
+        if (subs[index][i] == ses->id) {
+            subs[index][i] = subs[index][--sub_count[index]];
+            break;
+        }
+    }
 }
 
 static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
@@ -81,6 +94,23 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
         CHECK_EQ(nw_ws_send_text_id(svr, id, text + used), 0);
     } else if (sscanf(text, "kick %llu", &id) == 1) {
         CHECK_EQ(nw_ws_close_id(svr, id, NW_WS_CLOSE_POLICY, "kicked"), 0);
+    } else if (strcmp(text, "sub") == 0) {
+        int index = nw_hub_index(svr->hub);
+        subs[index][sub_count[index]++] = ses->id;
+        CHECK_EQ(nw_ws_send_text(ses, "subbed"), 0);
+    }
+}
+
+/* on every worker, with the server of that worker */
+static void on_hub_post(nw_ws_svr *svr, uint32_t index, const void *data, size_t size)
+{
+    if (svr->front != front || nw_hub_index(svr->hub) != (int)index || svr->raw_svr != nw_hub_svr(svr->hub))
+        ADD(wrong);
+    ADD(posts);
+    for (int i = 0; i < sub_count[index]; ++i) {
+        nw_ses *ses = nw_svr_get(svr->raw_svr, subs[index][i]);
+        if (ses == NULL || nw_ws_send_binary(ses, data, size) != 0)
+            ADD(wrong);
     }
 }
 
@@ -120,6 +150,7 @@ static nw_ws_svr *create(uint32_t threads)
     type.on_privdata_free = on_privdata_free;
     type.on_thread_start = on_thread_start;
     type.on_thread_stop = on_thread_stop;
+    type.on_hub_post = on_hub_post;
     nw_ws_svr *svr = nw_ws_svr_create(&cfg, &type, &marker);
     if (svr == NULL)
         return NULL;
@@ -235,6 +266,25 @@ int main(void)
     ws_send_text(far->c, "all from a worker");
     for (int i = 0; i < CLIENTS; ++i)
         expect_text(members[i].c, "from a worker");
+
+    /* a post: on_hub_post once on every worker, which sends to its own
+     * subscribers, a and far (on two threads); near, on the thread of a,
+     * gets nothing, which the rounds below would see */
+    ws_send_text(a->c, "sub");
+    expect_text(a->c, "subbed");
+    ws_send_text(far->c, "sub");
+    expect_text(far->c, "subbed");
+    CHECK_EQ(nw_hub_post(front->hub, "posted", 6), 0);
+    struct member *subscribed[] = { a, far };
+    for (int i = 0; i < 2; ++i) {
+        CHECK(ws_read(subscribed[i]->c, &f, 5.0));
+        CHECK_EQ(f.opcode, 2);
+        CHECK_EQ(f.size, 6);
+        CHECK(memcmp(f.data, "posted", 6) == 0);
+    }
+    for (int i = 0; i < 500 && GET(posts) < THREADS; ++i)
+        ut_run_for(0.01);
+    CHECK_EQ(GET(posts), THREADS);
 
     /* ids that are not, or no longer */
     CHECK_EQ(nw_ws_send_text_id(front, 0, "x"), -1);

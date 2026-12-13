@@ -216,6 +216,27 @@ int main(void)
     ut_run_for(0.1);
     CHECK_EQ(pushes, 2);
 
+    /* and from the client: three packets put together in one buffer, sent
+     * with one call, taken one by one by the server */
+    char three[3 * (RPC_PKG_HEAD_SIZE + 1)];
+    rpc_pkg one;
+    memset(&one, 0, sizeof(one));
+    one.command = 400;
+    one.pkg_type = RPC_PKG_TYPE_REQUEST;
+    one.body_size = 1;
+    for (int i = 0; i < 3; ++i) {
+        char *at = three + i * (RPC_PKG_HEAD_SIZE + 1);
+        at[RPC_PKG_HEAD_SIZE] = 'a' + i;
+        one.body = at + RPC_PKG_HEAD_SIZE;
+        one.sequence = i;
+        CHECK_EQ(rpc_pack_head(&one, at), 0);
+    }
+    int chatter = svr_chatter, errors = svr_errors;
+    CHECK_EQ(rpc_clt_send_raw(clt, three, sizeof(three)), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(svr_chatter, chatter + 3);
+    CHECK_EQ(svr_errors, errors);
+
     /* without a checksum: request, reply and the heartbeats in between
      * are sent with a crc32 of 0 and taken as they are */
     rpc_set_checksum(false);

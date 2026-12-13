@@ -97,9 +97,9 @@ typedef struct nw_req nw_req;
  * address or an ipv6 address in brackets.
  *
  * timeout, in seconds, is for the whole request, the wait for a free
- * thread included; 0 means NW_REQ_DEFAULT_TIMEOUT. one thing may outlast it: the
- * lookup of a name cannot be interrupted, so with a dns server that does
- * not answer the error comes when the system resolver gives up.
+ * thread included; 0 means NW_REQ_DEFAULT_TIMEOUT. one thing may outlast
+ * it: the lookup of a name cannot be interrupted, so with a dns server
+ * that does not answer the error comes when the system resolver gives up.
  *
  * return NULL if the url is not one of the above (https for instance) or
  * if out of memory: then the callback is not called. the return value is

@@ -30,7 +30,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         return;
     }
 
-    rpc_svr_of(ses)->on_recv_pkg(ses, &pkg);
+    rpc_svr_of(ses)->type.on_recv_pkg(ses, &pkg);
 }
 
 static void on_open(nw_ses *ses)
@@ -38,29 +38,35 @@ static void on_open(nw_ses *ses)
     rpc_svr *svr = rpc_svr_of(ses);
     /* the first heartbeat has to come within heartbeat_timeout */
     nw_svr_set_deadline(ses->svr, ses, svr->heartbeat_timeout);
-    if (svr->on_open)
-        svr->on_open(ses);
+    if (svr->type.on_open)
+        svr->type.on_open(ses);
 }
 
 /* no heartbeat for heartbeat_timeout: the deadline set above passed */
 static void on_timeout(nw_ses *ses)
 {
     rpc_svr *svr = rpc_svr_of(ses);
-    if (svr->on_error_msg)
-        svr->on_error_msg(ses, "heartbeat timeout");
+    if (svr->type.on_error_msg)
+        svr->type.on_error_msg(ses, "heartbeat timeout");
     nw_svr_close(ses->svr, ses);
 }
 
 static int on_thread_start(nw_hub *hub, uint32_t index)
 {
     rpc_svr *svr = hub->privdata;
-    return svr->on_thread_start(svr, index);
+    return svr->type.on_thread_start(svr, index);
 }
 
 static void on_thread_stop(nw_hub *hub, uint32_t index)
 {
     rpc_svr *svr = hub->privdata;
-    svr->on_thread_stop(svr, index);
+    svr->type.on_thread_stop(svr, index);
+}
+
+static void on_hub_post(nw_hub *hub, uint32_t index, const void *data, size_t size)
+{
+    rpc_svr *svr = hub->privdata;
+    svr->type.on_hub_post(svr, index, data, size);
 }
 
 rpc_svr *rpc_svr_of(nw_ses *ses)
@@ -86,12 +92,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     /* before any thread is started that reads them */
     svr->privdata = privdata;
     svr->heartbeat_timeout = cfg->heartbeat_timeout ? cfg->heartbeat_timeout : RPC_HEARTBEAT_TIMEOUT;
-    svr->on_error_msg = type->on_error_msg;
-    svr->on_recv_pkg = type->on_recv_pkg;
-    svr->on_open = type->on_open;
-    svr->on_thread_start = type->on_thread_start;
-    svr->on_thread_stop = type->on_thread_stop;
-    svr->on_hub_send = type->on_hub_send;
+    svr->type = *type;
 
     nw_svr_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
@@ -131,6 +132,8 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
             hub_type.on_thread_start = on_thread_start;
         if (type->on_thread_stop)
             hub_type.on_thread_stop = on_thread_stop;
+        if (type->on_hub_post)
+            hub_type.on_post = on_hub_post;
         /* what rpc_hub_send brings: rpc's own packets go raw */
         hub_type.on_send = type->on_hub_send;
         svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);
@@ -192,14 +195,14 @@ int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size)
 
 int rpc_hub_send(rpc_svr *svr, uint64_t id, const void *data, size_t size)
 {
-    if (svr->on_hub_send == NULL)
+    if (svr->type.on_hub_send == NULL)
         return -1;
     if (svr->hub)
         return nw_hub_send(svr->hub, id, data, size);
     nw_ses *ses = nw_svr_get(svr->raw_svr, id);
     if (ses == NULL)
         return -1;
-    svr->on_hub_send(ses, data, size);
+    svr->type.on_hub_send(ses, data, size);
     return 0;
 }
 

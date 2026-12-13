@@ -193,8 +193,9 @@ void nw_ses_resume_read(nw_ses *ses);
  * internal, used by nw_svr and nw_clt
  */
 
-/* fill in a session. sockfd is set to -1, the caller sets sockfd, sock_type,
- * the addresses and the handlers afterwards. return 0, or -1 if out of memory */
+/* fill in a session. sockfd is set to -1, the caller sets sockfd,
+ * sock_type, the addresses and the handlers afterwards. return 0, or -1 if
+ * out of memory */
 int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t buf_limit, int ses_type);
 /* bind to addr. for a unix address a stale socket file at the path is
  * removed first and the new one is made accessible to everybody (0777) */

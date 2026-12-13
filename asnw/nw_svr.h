@@ -58,6 +58,15 @@
  * has a timeout shorter than two seconds, and slows down again when that
  * one is gone), and nothing runs when no connection uses them.
  *
+ * nw_svr_close closes a connection at once, dropping what was not
+ * sent yet. to say something last and be sure it arrives, send it and
+ * call nw_svr_shutdown.
+ *
+ * a peer that has finished sending and still reads (a tcp client that
+ * calls shutdown(SHUT_WR) after its request) gets what was already queued
+ * for it, then the connection is closed. an answer produced later, by a
+ * job for instance, finds it closed.
+ *
  * behind a load balancer
  *
  * with proxy_protocol set in the cfg, a connection does not open when it
@@ -81,15 +90,6 @@
  * believed: those have to start with a header, and the others are clients
  * that came straight, opened at once, whatever they send read as data. one
  * port then takes both. ses->proxied tells which a connection is.
- *
- * nw_svr_close closes a connection at once, dropping what was not
- * sent yet. to say something last and be sure it arrives, send it and
- * call nw_svr_shutdown.
- *
- * a peer that has finished sending and still reads (a tcp client that
- * calls shutdown(SHUT_WR) after its request) gets what was already queued
- * for it, then the connection is closed. an answer produced later, by a
- * job for instance, finds it closed.
  *
  * memory
  *
@@ -302,12 +302,12 @@ typedef struct nw_svr_type {
     void (*on_privdata_free)(void *svr, void *privdata);
 } nw_svr_type;
 
-/* the fields are for reading only */
 /* lives on the stack of the caller, see nw_svr_iter_init */
 typedef struct nw_svr_iterator {
     nw_dict_iterator iter;
 } nw_svr_iterator;
 
+/* the fields are for reading only */
 typedef struct nw_svr {
     /* the listening / bound sessions, one per bind, in cfg order */
     uint32_t bind_count;

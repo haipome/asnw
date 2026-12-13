@@ -101,10 +101,7 @@ typedef struct rpc_clt {
     double last_heartbeat;
     /* between rpc_clt_start and rpc_clt_stop */
     bool started;
-    void (*on_recv_pkg)(nw_ses *ses, rpc_pkg *pkg);
-    void (*on_connect)(nw_ses *ses, bool result);
-    void (*on_close)(nw_ses *ses);
-    void (*on_error_msg)(nw_ses *ses, const char *msg);
+    rpc_clt_type type;
 } rpc_clt;
 
 /* create a client. privdata is yours and is kept in clt->privdata. return
@@ -112,13 +109,21 @@ typedef struct rpc_clt {
  * is less than RPC_PKG_HEAD_SIZE, heartbeat_timeout is not 0 and less
  * than RPC_HEARTBEAT_MIN_TIMEOUT, or memory ran out */
 rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata);
-/* begin to connect and start the heartbeat. return 0 or -1, see nw_clt_start */
+/* begin to connect and start the heartbeat. returns 0: an attempt that
+ * fails is told later, as for nw_clt_start */
 int rpc_clt_start(rpc_clt *clt);
 /* close the connection and stay closed until rpc_clt_start. it may be
  * called from the callbacks, on_close among them */
 int rpc_clt_stop(rpc_clt *clt);
 /* send a packet, see rpc_send. check rpc_clt_connected first */
 int rpc_clt_send(rpc_clt *clt, rpc_pkg *pkg);
+/* the same for packets put together already: data is size bytes as they
+ * go over the wire, one whole packet or several, made with rpc_pack or
+ * with rpc_pack_head in front of ext and body (no copy of the body, one
+ * write for many packets). nothing is checked: bytes that are not whole
+ * packets break the connection for the server. check rpc_clt_connected
+ * first. return as nw_ses_send */
+int rpc_clt_send_raw(rpc_clt *clt, const void *data, size_t size);
 /* close and free the client. don't call it from one of its callbacks */
 void rpc_clt_release(rpc_clt *clt);
 /* is the connection established? */

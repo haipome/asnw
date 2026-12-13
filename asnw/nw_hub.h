@@ -45,6 +45,12 @@
  * the request is queued for that worker (the data is copied) and carried
  * out a moment later.
  *
+ * nw_hub_post, also for any thread, hands data to every worker rather than
+ * to every connection: on_post is called once on each worker, which then
+ * picks the connections that want it. it is for a message that goes to
+ * some connections only (those that subscribed to it): each worker keeps
+ * an index of its own connections, which only its own thread touches.
+ *
  * the hub thread has none of the connections. to learn something about
  * them (how many, who, what they have done) it asks the workers:
  * nw_hub_run has a function of yours run on every one of them, and then
@@ -69,10 +75,10 @@ typedef struct nw_hub_cfg {
     nw_svr_cfg svr;
     /* number of worker threads, 1 to NW_HUB_MAX_THREADS */
     uint32_t thread_count;
-    /* max bytes of data, sent with nw_hub_send and nw_hub_broadcast (and
-     * their _raw forms) from other threads, that may wait for one worker;
-     * beyond it they fail. a worker that is stuck in a callback can then
-     * not pile up memory without end. 0 means no limit.
+    /* max bytes of data, sent with nw_hub_send, nw_hub_broadcast (and
+     * their _raw forms) and nw_hub_post from other threads, that may wait
+     * for one worker; beyond it they fail. a worker that is stuck in a
+     * callback can then not pile up memory without end. 0 means no limit.
      * what carries no data is not counted and never refused for it: a
      * new connection, nw_hub_close, nw_hub_shutdown, nw_hub_run */
     size_t queue_limit;
@@ -129,6 +135,18 @@ typedef struct nw_hub_type {
      * __int128, vectors); sent on the worker itself it is the sender's data
      * as it was. ses may be closed in it */
     void (*on_send)(nw_ses *ses, const void *data, size_t size);
+    /* optional, needed for nw_hub_post
+     *
+     * called once on every worker thread for what nw_hub_post brings,
+     * index as in on_thread_start. no connection comes with it: the worker
+     * finds the ones that want the data in state of its own (who
+     * subscribed to what, kept by its callbacks), or with nw_hub_svr and
+     * nw_svr_get, and sends to them. so work that is the same for all of
+     * them, such as putting a message together, is done once per worker,
+     * not once per connection. data is as for on_send: a copy aligned to 8
+     * bytes when it came from another thread, the sender's data as it was
+     * on the worker itself. it is only valid during the call */
+    void (*on_post)(nw_hub *hub, uint32_t index, const void *data, size_t size);
 } nw_hub_type;
 
 /* the fields are for reading only */
@@ -179,7 +197,7 @@ int nw_hub_stop(nw_hub *hub);
 void nw_hub_release(nw_hub *hub);
 
 /*
- * the next six may be called from any thread. requests made by one
+ * the next seven may be called from any thread. requests made by one
  * thread for one connection, or for the connections of one worker, are
  * carried out in the order they were made.
  */
@@ -215,6 +233,14 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id);
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
 /* the same, sent as it is past an on_send, see nw_hub_send_raw */
 int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size);
+
+/* hand data to every worker thread, for on_post to be called with it once
+ * on each. copied once and shared, as for nw_hub_broadcast; on the calling
+ * thread, if it is a worker of this hub, on_post is called at once.
+ * nothing comes back. return 0, or -1 if the hub has no on_post (nothing
+ * is done then) or some worker could not be reached (queue_limit, out of
+ * memory): the others still get it */
+int nw_hub_post(nw_hub *hub, const void *data, size_t size);
 
 /*
  * the next one is for the hub thread only.

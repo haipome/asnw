@@ -21,9 +21,9 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 
 ## Build
 
-From the top of the repository, `make` builds `build/debug/libutrpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lutrpc -lasnw -lev -lpthread -lz` and add `asnw/` and `rpc/` to the include path.
+From the top of the repository, `make` builds `build/debug/librpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lrpc -lasnw -lev -lpthread -lz` and add `asnw/` and `rpc/` to the include path.
 
-To take `rpc/` into a project of your own, the `makefile` in this directory builds `libutrpc.a` on its own, as the one in `asnw/` builds `libasnw.a`.
+To take `rpc/` into a project of your own, the `makefile` in this directory builds `librpc.a` on its own, as the one in `asnw/` builds `libasnw.a`.
 
 Try it, an echo server on two ports and a client that pings it once a second:
 
@@ -240,9 +240,11 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 }
 ```
 
-`rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads.
+`rpc_svr_send` copies ext and body next to a header before it sends them. A reply that is written into a buffer of yours, with `RPC_PKG_HEAD_SIZE` bytes of room in front, needs no such copy: `rpc_pack_head(&reply, buf)` writes the header there, and `rpc_svr_send_raw(svr, id, buf, size)` sends the bytes as they are, with or without threads. A client does the same with `rpc_clt_send_raw(clt, buf, size)`. Several packets put together one after the other in one buffer go out with one call, and one write: the peer takes them apart.
 
 A thread that should not put replies together itself, such as a matching engine behind the workers, hands its results over as they are: `rpc_hub_send(svr, id, &result, sizeof(result))` copies them to the worker of the connection, where `on_hub_send(ses, data, size)` of the type turns them into packets and sends them with `rpc_send`. The data is yours, of one kind or several that `on_hub_send` tells apart; with threads it arrives aligned to 8 bytes, so it can be cast to a struct of ordinary members. Without threads `on_hub_send` is called at once. `rpc_svr_send` and the broadcasts still send their packets as they are next to it.
+
+For data that goes to some connections of every worker, such as what they subscribed to, `nw_hub_post(svr->hub, data, size)` has `on_hub_post(svr, index, data, size)` called once on every worker, which finds those connections itself; see `nw_hub_post` in `nw_hub.h`.
 
 What a worker thread needs for itself, such as a `rpc_clt` to another service or a `nw_job`, is created in `on_thread_start(svr, index)` of the type, which is called on every worker before it gets a connection, and given up in `on_thread_stop`. An object of asnw belongs to the thread that created it, so this is the only place for them.
 
@@ -276,4 +278,4 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.

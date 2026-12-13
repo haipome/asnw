@@ -102,6 +102,18 @@ static int svr_on_thread_start(rpc_svr *s, uint32_t index)
     return fail_start && index == THREADS - 1 ? -1 : 0;
 }
 
+/* what nw_hub_post brings, once on every worker, with the server */
+static int posts;
+
+static void svr_on_hub_post(rpc_svr *s, uint32_t index, const void *data, size_t size)
+{
+    if (s != svr || s->privdata != &thread_starts || nw_hub_index(s->hub) != (int)index)
+        ADD(wrong);
+    if (size != 7 || memcmp(data, "posted", 7) != 0)
+        ADD(wrong);
+    ADD(posts);
+}
+
 static void svr_on_thread_stop(rpc_svr *s, uint32_t index)
 {
     if (index >= THREADS)
@@ -249,6 +261,7 @@ int main(void)
     st.on_close = svr_on_close;
     st.on_thread_start = svr_on_thread_start;
     st.on_thread_stop = svr_on_thread_stop;
+    st.on_hub_post = svr_on_hub_post;
     /* a worker that can't start: no server */
     fail_start = true;
     CHECK(rpc_svr_create(&cfg, &st, &thread_starts) == NULL);
@@ -335,6 +348,10 @@ int main(void)
     CHECK_EQ(rpc_svr_close(svr, clients[1].id), 0);
     WAIT(clients[1].closes == 1 && GET(svr_closes) == 2);
     CHECK_EQ(SUM(closes), 2);
+
+    /* a post reaches svr_on_hub_post once on every worker */
+    CHECK_EQ(nw_hub_post(svr->hub, "posted", 7), 0);
+    WAIT(GET(posts) == THREADS);
 
     /* the exe answers through the server and the server adds to the exe:
      * stop the exe, release the server, release the exe */

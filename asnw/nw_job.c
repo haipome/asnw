@@ -161,9 +161,8 @@ nw_job *nw_job_create(uint32_t thread_count, nw_job_type *type, void *privdata)
     ev_async_start(job->loop, &job->wakeup);
 
     /* signals are for the threads of the application, not for the workers */
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, &old);
+    sigset_t old;
+    nw_loop_block_signals(&old);
     bool failed = false;
     for (uint32_t i = 0; i < job->thread_count; ++i) {
         struct thread_arg *arg = malloc(sizeof(struct thread_arg));

@@ -1106,6 +1106,12 @@ static void on_thread_stop(nw_hub *hub, uint32_t index)
     svr->type.on_thread_stop(svr, index);
 }
 
+static void on_hub_post(nw_hub *hub, uint32_t index, const void *data, size_t size)
+{
+    nw_http_svr *svr = nw_hub_svr(hub)->privdata;
+    svr->type.on_hub_post(svr, index, data, size);
+}
+
 nw_http_svr *nw_http_svr_create(nw_http_svr_cfg *cfg, nw_http_svr_type *type, void *privdata)
 {
     if (type->on_request == NULL)
@@ -1135,6 +1141,8 @@ nw_http_svr *nw_http_svr_create(nw_http_svr_cfg *cfg, nw_http_svr_type *type, vo
         hub_type.on_thread_start = on_thread_start;
     if (type->on_thread_stop)
         hub_type.on_thread_stop = on_thread_stop;
+    if (type->on_hub_post)
+        hub_type.on_post = on_hub_post;
 
     svr->creating_cfg = cfg;
     svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);

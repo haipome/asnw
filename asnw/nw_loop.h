@@ -5,6 +5,8 @@
 # ifndef _NW_LOOP_H_
 # define _NW_LOOP_H_
 
+# include <signal.h>
+
 # include "ev.h"
 
 /*
@@ -48,6 +50,15 @@ void nw_loop_run(void);
  * another thread, tell that thread */
 void nw_loop_break(void);
 
+/* internal: before a thread of the library is made, block the signals that
+ * are for the threads of the application, which the new thread inherits.
+ * the signals of a fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP,
+ * SIGSYS) stay open, even if the calling thread blocks them: they go to the
+ * thread that faults, and one that is blocked there ends the process at
+ * once, past any handler of a crash. give *old to
+ * pthread_sigmask(SIG_SETMASK, old, NULL) after */
+void nw_loop_block_signals(sigset_t *old);
+
 /* internal: have fn called when the loop of the calling thread is
  * released, before it is destroyed. for what a module keeps per thread
  * (nw_dns: its resolver threads). return 0, or -1 if there is no room */
@@ -87,11 +98,13 @@ void nw_loop_break_later(double waittime);
  * watches it, or if it cannot be caught (SIGKILL, SIGSTOP). an ev_signal
  * of your own for the same signal on another loop makes libev abort.
  *
- * the threads of nw_hub, nw_exe and nw_job block all signals, they come
- * to the threads of the application. while a signal is watched, the loop
- * has something to wait for: nw_loop_run does not return by itself, so a
- * main thread that only waits for SIGTERM can just run its loop.
- * nw_loop_release stops what the thread watches */
+ * the threads of nw_hub, nw_exe and nw_job block the signals, they come
+ * to the threads of the application; but not those of a fault (SIGSEGV
+ * and the like, see nw_loop_block_signals), which go to the thread that
+ * faults and must reach a handler of a crash there. while a signal is
+ * watched, the loop has something to wait for: nw_loop_run does not
+ * return by itself, so a main thread that only waits for SIGTERM can just
+ * run its loop. nw_loop_release stops what the thread watches */
 int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *privdata);
 
 /* stop watching signum, which has its default action again. on a thread

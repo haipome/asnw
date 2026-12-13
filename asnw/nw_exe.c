@@ -260,9 +260,8 @@ nw_exe *nw_exe_create(nw_exe_cfg *cfg, nw_exe_type *type, void *privdata)
     exe->active = &exe->bufs[0];
 
     /* signals are for the threads of the application */
-    sigset_t all, old;
-    sigfillset(&all);
-    pthread_sigmask(SIG_BLOCK, &all, &old);
+    sigset_t old;
+    nw_loop_block_signals(&old);
     int ret = pthread_create(&exe->thread, NULL, thread_main, exe);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
     if (ret != 0) {
