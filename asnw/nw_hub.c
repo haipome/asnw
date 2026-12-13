@@ -20,14 +20,15 @@ enum {
     EVENT_SHUTDOWN,
     EVENT_BROADCAST,
     EVENT_BROADCAST_RAW,
+    EVENT_POST,
     EVENT_RUN,
     EVENT_DONE,
     EVENT_EXIT,
 };
 
-/* data of a broadcast, one copy shared by all the workers */
-/* data is aligned to 8 bytes, behind a size_t: on_send may cast it to a
- * struct */
+/* data of a broadcast or a post, one copy shared by all the workers */
+/* data is aligned to 8 bytes, behind a size_t: on_send and on_post may
+ * cast it to a struct */
 struct shared_data {
     int refs;
     size_t size;
@@ -55,7 +56,7 @@ struct event {
     uint32_t bind_index;
     /* EVENT_SEND, EVENT_SEND_RAW, EVENT_CLOSE, EVENT_SHUTDOWN */
     uint64_t id;
-    /* EVENT_BROADCAST, EVENT_BROADCAST_RAW */
+    /* EVENT_BROADCAST, EVENT_BROADCAST_RAW, EVENT_POST */
     struct shared_data *shared;
     /* EVENT_RUN, EVENT_DONE */
     struct run *run;
@@ -140,7 +141,7 @@ static size_t event_cost(struct event *event)
 
 /* hand a request to a worker. return -1 if its queue is full or it is
  * ending, the event is then still the caller's */
-static int worker_post(struct nw_hub_worker *worker, struct event *event)
+static int worker_queue(struct nw_hub_worker *worker, struct event *event)
 {
     size_t cost = event_cost(event);
     size_t limit = worker->hub->queue_limit;
@@ -240,6 +241,9 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
     case EVENT_BROADCAST_RAW:
         broadcast_here(worker->hub, svr, event->type == EVENT_BROADCAST_RAW, event->shared->data, event->shared->size);
         break;
+    case EVENT_POST:
+        worker->hub->type.on_post(worker->hub, worker->index, event->shared->data, event->shared->size);
+        break;
     case EVENT_RUN:
         event->run->on_job(worker->hub, event->run->privdata);
         /* the event that brought the job goes back to say that it is
@@ -248,7 +252,7 @@ static void worker_handle(struct nw_hub_worker *worker, struct event *event)
          * for as long as there are workers. so it always arrives */
         event->type = EVENT_DONE;
         event->next = NULL;
-        if (worker_post(worker->hub->inbox, event) == 0)
+        if (worker_queue(worker->hub->inbox, event) == 0)
             return;
         break;
     case EVENT_DONE:
@@ -382,7 +386,7 @@ static int on_accept(nw_ses *ses, int sockfd, nw_addr *peer_addr)
     memcpy(event->data, peer_addr, sizeof(nw_addr));
 
     struct nw_hub_worker *worker = &hub->workers[hub->turn++ % hub->thread_count];
-    if (worker_post(worker, event) < 0) {
+    if (worker_queue(worker, event) < 0) {
         /* the caller closes sockfd */
         event->fd = -1;
         event_drop(event);
@@ -409,7 +413,7 @@ static void hub_free(nw_hub *hub)
             /* this one has to get through */
             while ((event = event_new(EVENT_EXIT, 0)) == NULL)
                 usleep(1000);
-            if (worker_post(worker, event) < 0)
+            if (worker_queue(worker, event) < 0)
                 event_drop(event);
         }
         for (uint32_t i = 0; i < hub->thread_count; ++i) {
@@ -614,7 +618,7 @@ static int send_by_id(nw_hub *hub, uint64_t id, bool raw, const void *data, size
     event->id = id;
     if (size > 0)
         memcpy(event->data, data, size);
-    if (worker_post(worker, event) < 0) {
+    if (worker_queue(worker, event) < 0) {
         event_drop(event);
         return -1;
     }
@@ -653,7 +657,7 @@ static int close_by_id(nw_hub *hub, uint64_t id, int type)
     if (event == NULL)
         return -1;
     event->id = id;
-    if (worker_post(worker, event) < 0) {
+    if (worker_queue(worker, event) < 0) {
         event_drop(event);
         return -1;
     }
@@ -670,7 +674,9 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id)
     return close_by_id(hub, id, EVENT_SHUTDOWN);
 }
 
-static int broadcast(nw_hub *hub, bool raw, const void *data, size_t size)
+/* the same data for every worker: a broadcast (type EVENT_BROADCAST or
+ * EVENT_BROADCAST_RAW) or a post (EVENT_POST) */
+static int to_every_worker(nw_hub *hub, int type, const void *data, size_t size)
 {
     int ret = 0;
     struct shared_data *shared = NULL;
@@ -691,14 +697,14 @@ static int broadcast(nw_hub *hub, bool raw, const void *data, size_t size)
             if (size > 0)
                 memcpy(shared->data, data, size);
         }
-        struct event *event = event_new(raw ? EVENT_BROADCAST_RAW : EVENT_BROADCAST, 0);
+        struct event *event = event_new(type, 0);
         if (event == NULL) {
             ret = -1;
             continue;
         }
         __atomic_add_fetch(&shared->refs, 1, __ATOMIC_SEQ_CST);
         event->shared = shared;
-        if (worker_post(worker, event) < 0) {
+        if (worker_queue(worker, event) < 0) {
             event_drop(event);
             ret = -1;
         }
@@ -706,20 +712,32 @@ static int broadcast(nw_hub *hub, bool raw, const void *data, size_t size)
     if (shared)
         shared_unref(shared);
 
-    /* the connections of this thread, if it is a worker of this hub */
-    if (current && current->hub == hub)
-        broadcast_here(hub, current->svr, raw, data, size);
+    /* this thread itself, if it is a worker of this hub */
+    if (current && current->hub == hub) {
+        if (type == EVENT_POST) {
+            hub->type.on_post(hub, current->index, data, size);
+        } else {
+            broadcast_here(hub, current->svr, type == EVENT_BROADCAST_RAW, data, size);
+        }
+    }
     return ret;
 }
 
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size)
 {
-    return broadcast(hub, false, data, size);
+    return to_every_worker(hub, EVENT_BROADCAST, data, size);
 }
 
 int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size)
 {
-    return broadcast(hub, true, data, size);
+    return to_every_worker(hub, EVENT_BROADCAST_RAW, data, size);
+}
+
+int nw_hub_post(nw_hub *hub, const void *data, size_t size)
+{
+    if (hub->type.on_post == NULL)
+        return -1;
+    return to_every_worker(hub, EVENT_POST, data, size);
 }
 
 int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, nw_hub_callback on_cleanup, void *privdata)
@@ -766,7 +784,7 @@ int nw_hub_run(nw_hub *hub, nw_hub_callback on_job, nw_hub_callback on_finish, n
         /* a job is not held back by queue_limit, and the workers are
          * there until the hub is released: this can't fail. if it did,
          * that worker would not be waited for */
-        if (worker_post(&hub->workers[i], event) < 0) {
+        if (worker_queue(&hub->workers[i], event) < 0) {
             event_drop(event);
             run->waiting--;
         }

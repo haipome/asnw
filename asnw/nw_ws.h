@@ -74,6 +74,12 @@
  * nw_hub_svr(hub)->privdata its nw_ws_svr. (the privdata of the hub
  * itself is the server nw_ws_svr_create returned, not yours.)
  *
+ * to push a message to some of the connections only, those that
+ * subscribed to it, call nw_hub_post on the hub field from any thread:
+ * on_hub_post is then called once on every worker, which sends it to the
+ * connections of its own thread that want it. see nw_hub_post in
+ * nw_hub.h.
+ *
  * compression
  *
  * with deflate set in the cfg, a client that offers permessage-deflate
@@ -261,6 +267,14 @@ typedef struct nw_ws_svr_type {
      * called on every worker thread before it ends, after its connections
      * were closed */
     void (*on_thread_stop)(nw_ws_svr *svr, uint32_t index);
+    /* optional, with threads only
+     *
+     * called once on every worker thread for what nw_hub_post (on the hub
+     * field of the server) brings, see on_post in nw_hub_type. svr is the
+     * server of that thread, index as in on_thread_start. a message
+     * compressed once beforehand (nw_ws_deflate) goes to each connection
+     * with nw_ws_send_deflated */
+    void (*on_hub_post)(nw_ws_svr *svr, uint32_t index, const void *data, size_t size);
     /* optional, with proxy_protocol in the cfg: is the peer of a new
      * connection (ses->peer_addr, the address of the socket) a proxy to be
      * believed. see proxy_trusted in nw_svr_type */

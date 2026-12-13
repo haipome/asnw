@@ -195,6 +195,11 @@ typedef struct nw_http_svr nw_http_svr;
  * to answer later without leaving the thread, give every worker what it
  * needs in on_thread_start: a nw_job created there hands its results back
  * on that thread, where nw_http_reply_id acts at once.
+ *
+ * to hand something to every worker (new settings, an event that requests
+ * held open wait for), call nw_hub_post on the hub field from any thread:
+ * on_hub_post is then called once on every worker. see nw_hub_post in
+ * nw_hub.h.
  */
 
 typedef struct nw_http_svr_cfg {
@@ -268,6 +273,12 @@ typedef struct nw_http_svr_type {
      * called on every worker thread before it ends, after its connections
      * were closed */
     void (*on_thread_stop)(nw_http_svr *svr, uint32_t index);
+    /* optional, with threads only
+     *
+     * called once on every worker thread for what nw_hub_post (on the hub
+     * field of the server) brings, see on_post in nw_hub_type. svr is the
+     * server of that thread, index as in on_thread_start */
+    void (*on_hub_post)(nw_http_svr *svr, uint32_t index, const void *data, size_t size);
     /* optional, with proxy_protocol in the cfg: is the peer of a new
      * connection (ses->peer_addr, the address of the socket) a proxy to be
      * believed. see proxy_trusted in nw_svr_type */

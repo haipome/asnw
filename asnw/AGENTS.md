@@ -101,7 +101,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    there, inside `nw_loop_run`. Never touch an object of another thread.
    The functions that may be called from any thread say so in their
    header: `nw_job_add`, `nw_exe_add`, `nw_hub_send` / `close` / `shutdown` /
-   `broadcast` / `run`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
+   `broadcast` / `post`, `nw_http_reply_id`, the `nw_ws_*_id` and broadcast
    functions.
 
 2. **Never block in a callback.** No sleep, no blocking read, no database
@@ -178,6 +178,15 @@ is, nothing is copied: give it a place for every worker, which each fills
 in for itself, read it in `on_finish` and free it in `on_cleanup`. As in a
 `nw_job`, `on_cleanup` is the one that is always called: releasing the hub
 skips `on_finish`. Both may be NULL.
+
+To push to the connections that want something (those that subscribed),
+from any thread: `nw_hub_post(hub, data, size)` copies the data once and
+calls `on_post(hub, index, data, size)` of the type once on every worker.
+Each worker keeps its own index of who wants what, filled in by its
+callbacks, and sends to them; work that is the same for all of them
+(compressing a WebSocket message) is done once, before posting or once per
+worker. `nw_hub_broadcast` is for what every connection gets. `nw_ws`,
+`nw_http` and `ut_rpc` pass it on as `on_hub_post` of their types.
 
 A layer with a protocol of its own (`nw_ws`, `nw_http`) sets `on_send` in
 the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast` bring is then
@@ -322,7 +331,7 @@ Words that mean one thing each:
 | `pkg` | One message of the application on a `nw_svr` or `nw_clt` | `decode_pkg`, `on_recv_pkg` |
 | `name` | The name of a server to connect to | `NW_SOCK_MAX_NAME` |
 | `ses` | A connection, in the names of a server | `ses_count` |
-| `post` | The HTTP method | `nw_req_post` |
+| `post` | The HTTP method; on a hub, data handed to every worker | `nw_req_post`, `nw_hub_post` |
 | `run` | To have a function called on the worker threads | `nw_hub_run` |
 | `task` | What a `nw_exe` is given to do: bytes of the program, copied | `nw_exe_add`, `on_task` |
 

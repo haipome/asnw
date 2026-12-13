@@ -154,6 +154,18 @@ static int on_thread_start(nw_http_svr *svr, uint32_t index)
     return job ? 0 : -1;
 }
 
+/* what nw_hub_post brings, once on every worker */
+static int posts;
+
+static void on_hub_post(nw_http_svr *svr, uint32_t index, const void *data, size_t size)
+{
+    if (nw_hub_index(svr->hub) != (int)index || svr->raw_svr != nw_hub_svr(svr->hub))
+        ADD(wrong);
+    if (size != 7 || memcmp(data, "posted", 7) != 0)
+        ADD(wrong);
+    ADD(posts);
+}
+
 static void on_thread_stop(nw_http_svr *svr, uint32_t index)
 {
     ADD(thread_stops);
@@ -180,6 +192,7 @@ static nw_http_svr *create(uint32_t threads)
     type.on_close = on_close;
     type.on_thread_start = on_thread_start;
     type.on_thread_stop = on_thread_stop;
+    type.on_hub_post = on_hub_post;
     nw_http_svr *svr = nw_http_svr_create(&cfg, &type, &marker);
     if (svr == NULL)
         return NULL;
@@ -365,6 +378,12 @@ int main(void)
     CHECK(client_read(clients[3], &rsp, false, 10.0));
     CHECK_EQ(rsp.status, 400);
     CHECK(client_closed(clients[3], 5.0));
+
+    /* a post reaches on_hub_post once on every worker */
+    CHECK_EQ(nw_hub_post(front->hub, "posted", 7), 0);
+    for (int i = 0; i < 500 && GET(posts) < THREADS; ++i)
+        ut_run_for(0.01);
+    CHECK_EQ(GET(posts), THREADS);
 
     /* release closes the rest, on their threads */
     for (int i = 0; i < 500 && GET(closes) < 2; ++i)

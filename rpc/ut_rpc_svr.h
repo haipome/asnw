@@ -121,6 +121,14 @@ typedef struct rpc_svr_type {
      * packets. data is yours, of one kind or several told apart as you
      * like; it is only valid during the call. ses may be closed in it */
     void (*on_hub_send)(nw_ses *ses, const void *data, size_t size);
+    /* optional, with threads only
+     *
+     * called once on every worker thread for what nw_hub_post (on
+     * svr->hub) brings, see on_post in nw_hub_type: data for some of the
+     * connections of that thread, which the worker finds in state of its
+     * own and makes the packets for. svr is the server, index as in
+     * on_thread_start */
+    void (*on_hub_post)(rpc_svr *svr, uint32_t index, const void *data, size_t size);
 } rpc_svr_type;
 
 /* the fields are for reading only */
@@ -139,6 +147,7 @@ struct rpc_svr {
     int (*on_thread_start)(rpc_svr *svr, uint32_t index);
     void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
     void (*on_hub_send)(nw_ses *ses, const void *data, size_t size);
+    void (*on_hub_post)(rpc_svr *svr, uint32_t index, const void *data, size_t size);
 };
 
 /* create a server. privdata is yours and is kept in svr->privdata.

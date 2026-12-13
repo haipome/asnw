@@ -63,6 +63,12 @@ static void on_thread_stop(nw_hub *hub, uint32_t index)
     svr->on_thread_stop(svr, index);
 }
 
+static void on_hub_post(nw_hub *hub, uint32_t index, const void *data, size_t size)
+{
+    rpc_svr *svr = hub->privdata;
+    svr->on_hub_post(svr, index, data, size);
+}
+
 rpc_svr *rpc_svr_of(nw_ses *ses)
 {
     /* the nw_svr of every thread has the rpc_svr as its privdata */
@@ -92,6 +98,7 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
     svr->on_thread_start = type->on_thread_start;
     svr->on_thread_stop = type->on_thread_stop;
     svr->on_hub_send = type->on_hub_send;
+    svr->on_hub_post = type->on_hub_post;
 
     nw_svr_type raw_type;
     memset(&raw_type, 0, sizeof(raw_type));
@@ -131,6 +138,8 @@ rpc_svr *rpc_svr_create(rpc_svr_cfg *cfg, rpc_svr_type *type, void *privdata)
             hub_type.on_thread_start = on_thread_start;
         if (type->on_thread_stop)
             hub_type.on_thread_stop = on_thread_stop;
+        if (type->on_hub_post)
+            hub_type.on_post = on_hub_post;
         /* what rpc_hub_send brings: rpc's own packets go raw */
         hub_type.on_send = type->on_hub_send;
         svr->hub = nw_hub_create(&hub_cfg, &hub_type, svr);
