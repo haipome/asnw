@@ -229,8 +229,9 @@ typedef struct nw_ws_svr_type {
      *
      * called once when a connection is closed, whatever the reason, if
      * on_open was called for it (or would have been, when it is not set):
-     * a connection whose 101 could not be sent gets neither. nw_ws_privdata is still valid. the
-     * connection itself is already out of the server: sending to it
+     * a connection whose 101 could not be sent gets neither.
+     * nw_ws_privdata is still valid. the connection itself is already out
+     * of the server: sending to it
      * returns -1 and a broadcast does not include it, so "tell the others
      * that this one left" is simply a broadcast from here */
     void (*on_close)(nw_ses *ses);

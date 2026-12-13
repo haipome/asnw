@@ -116,11 +116,14 @@ typedef struct nw_clt_cfg {
 typedef struct nw_clt_type {
     /* must
      *
-     * tell where a message ends, same contract as nw_svr_type.decode_pkg:
+     * tell where a message ends, as nw_svr_type.decode_pkg does (see
+     * there, also for a packet that holds several messages):
      *
      * return > 0: the size of the first full message in data,
-     * return = 0: no full message yet (stream: wait for more data;
-     *             dgram, seqpacket: the packet is dropped),
+     * return = 0: no full message yet. stream: wait for more data. dgram,
+     *             seqpacket: what is left of the packet is dropped and
+     *             reported, and a seqpacket connection is closed and
+     *             connected again,
      * return < 0: broken data (stream, seqpacket: the connection is closed
      *             and connected again; dgram: only reported). */
     int (*decode_pkg)(nw_ses *ses, void *data, size_t max);
