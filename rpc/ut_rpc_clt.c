@@ -19,7 +19,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         clt->last_heartbeat = nw_loop_monotonic();
         return;
     }
-    clt->on_recv_pkg(ses, &pkg);
+    clt->type.on_recv_pkg(ses, &pkg);
 }
 
 static void on_connect(nw_ses *ses, bool result)
@@ -27,8 +27,8 @@ static void on_connect(nw_ses *ses, bool result)
     rpc_clt *clt= ses->privdata;
     if (result)
         clt->last_heartbeat = nw_loop_monotonic();
-    if (clt->on_connect) {
-        clt->on_connect(ses, result);
+    if (clt->type.on_connect) {
+        clt->type.on_connect(ses, result);
     }
 }
 
@@ -37,8 +37,8 @@ static void on_close(nw_ses *ses)
     rpc_clt *clt= ses->privdata;
     /* still connected here means that a connection is ending, not an
      * attempt that failed: that one was reported by on_connect */
-    if (clt->on_close && nw_clt_connected(clt->raw_clt))
-        clt->on_close(ses);
+    if (clt->type.on_close && nw_clt_connected(clt->raw_clt))
+        clt->type.on_close(ses);
 }
 
 static void on_timer(nw_timer *timer, void *privdata)
@@ -53,8 +53,8 @@ static void on_timer(nw_timer *timer, void *privdata)
     if (now - clt->last_heartbeat > clt->heartbeat_timeout) {
         /* this server answers no more: on to the next one, unless
          * on_close, which is called from within, stopped the client */
-        if (clt->on_error_msg)
-            clt->on_error_msg(&clt->raw_clt->ses, "heartbeat timeout");
+        if (clt->type.on_error_msg)
+            clt->type.on_error_msg(&clt->raw_clt->ses, "heartbeat timeout");
         nw_clt_stop(clt->raw_clt);
         if (clt->started)
             nw_clt_start(clt->raw_clt);
@@ -119,10 +119,7 @@ rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata)
     }
 
     nw_timer_set(&clt->timer, RPC_HEARTBEAT_INTERVAL, true, on_timer, clt);
-    clt->on_recv_pkg = type->on_recv_pkg;
-    clt->on_connect = type->on_connect;
-    clt->on_close = type->on_close;
-    clt->on_error_msg = type->on_error_msg;
+    clt->type = *type;
     clt->heartbeat_timeout = cfg->heartbeat_timeout ? cfg->heartbeat_timeout : RPC_HEARTBEAT_TIMEOUT;
 
     return clt;

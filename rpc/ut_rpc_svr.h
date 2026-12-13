@@ -141,13 +141,7 @@ struct rpc_svr {
     /* the privdata given to rpc_svr_create */
     void *privdata;
     double heartbeat_timeout;
-    void (*on_error_msg)(nw_ses *ses, const char *msg);
-    void (*on_recv_pkg)(nw_ses *ses, rpc_pkg *pkg);
-    void (*on_open)(nw_ses *ses);
-    int (*on_thread_start)(rpc_svr *svr, uint32_t index);
-    void (*on_thread_stop)(rpc_svr *svr, uint32_t index);
-    void (*on_hub_send)(nw_ses *ses, const void *data, size_t size);
-    void (*on_hub_post)(rpc_svr *svr, uint32_t index, const void *data, size_t size);
+    rpc_svr_type type;
 };
 
 /* create a server. privdata is yours and is kept in svr->privdata.

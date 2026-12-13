@@ -101,10 +101,7 @@ typedef struct rpc_clt {
     double last_heartbeat;
     /* between rpc_clt_start and rpc_clt_stop */
     bool started;
-    void (*on_recv_pkg)(nw_ses *ses, rpc_pkg *pkg);
-    void (*on_connect)(nw_ses *ses, bool result);
-    void (*on_close)(nw_ses *ses);
-    void (*on_error_msg)(nw_ses *ses, const char *msg);
+    rpc_clt_type type;
 } rpc_clt;
 
 /* create a client. privdata is yours and is kept in clt->privdata. return
