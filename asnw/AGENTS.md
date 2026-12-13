@@ -1,6 +1,6 @@
 # asnw: notes for AI agents
 
-asnw is an asynchronous network library in C on top of libev
+asnw is an asynchronous network and threading library in C on top of libev
 (github.com/haipome/asnw), for Linux, built with gcc or clang. This
 directory is the whole library. The only dependencies are libev,
 pthread, and zlib for the compression of `nw_ws`. `make` in this

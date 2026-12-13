@@ -1,6 +1,6 @@
 # asnw
 
-A small asynchronous network library for Linux, written in C on top of [libev](http://software.schmorp.de/pkg/libev.html).
+An asynchronous network and threading library for Linux, written in C on top of [libev](http://software.schmorp.de/pkg/libev.html).
 
 You describe a server or a client with a config struct and a handful of callbacks; asnw does the sockets, buffering, message framing, reconnecting and timers. One API covers five transports: TCP, UDP, and unix stream / datagram / seqpacket sockets (including file descriptor passing). An HTTP/1.1 server and a WebSocket server are included.
 
