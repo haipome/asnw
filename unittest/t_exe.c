@@ -13,8 +13,9 @@
  * - spin_timeout: tasks that keep coming don't keep the timers of the
  *   thread waiting
  * - queue_size: what fits and what does not, room again once tasks are
- *   done, and nw_exe_pending all along. read from another thread while
- *   tasks go round, it is never below what waits
+ *   done, and nw_exe_pending all along, tasks and bytes: queue_size minus
+ *   the bytes is the room left. read from another thread while tasks go
+ *   round, the tasks are never below what waits
  * - nw_exe_stop: what was taken before is done before it returns, also
  *   with other threads adding all the while; nw_exe_add returns -1 from
  *   then on; a second stop does nothing. nw_exe_release without a stop
@@ -27,6 +28,21 @@
 # include <stdint.h>
 # include "common.h"
 # include "nw_exe.h"
+
+/* the two numbers of nw_exe_pending, one at a time */
+static uint32_t pending_tasks(nw_exe *exe)
+{
+    uint32_t tasks;
+    nw_exe_pending(exe, &tasks, NULL);
+    return tasks;
+}
+
+static size_t pending_size(nw_exe *exe)
+{
+    size_t size;
+    nw_exe_pending(exe, NULL, &size);
+    return size;
+}
 
 # define ADD(var) __atomic_fetch_add(&(var), 1, __ATOMIC_SEQ_CST)
 # define GET(var) __atomic_load_n(&(var), __ATOMIC_SEQ_CST)
@@ -157,7 +173,7 @@ static nw_exe *counter_new(struct counter *c, double spin_timeout, uint32_t queu
     nw_exe *exe = nw_exe_create(&cfg, &type, c);
     CHECK(exe != NULL);
     CHECK_EQ(GET(c->started), 1);
-    CHECK_EQ(nw_exe_pending(exe), 0);
+    CHECK_EQ(pending_tasks(exe), 0);
     return exe;
 }
 
@@ -208,7 +224,7 @@ static void test_tasks(double spin_timeout)
     for (int seq = 1; seq <= 20; ++seq) {
         CHECK_EQ(add_task(exe, 0, seq, seq * 13 - 13), 0);
         WAIT(GET(c.done) == seq);
-        CHECK_EQ(nw_exe_pending(exe), 0);
+        CHECK_EQ(pending_tasks(exe), 0);
         usleep(2000);
     }
     CHECK_EQ(GET(c.stopped), 0);    /* the stop in on_task was not one */
@@ -226,7 +242,7 @@ static void test_tasks(double spin_timeout)
     for (int i = 0; i < PRODUCERS; ++i)
         pthread_join(producers[i].thread, NULL);
     WAIT(GET(c.done) == 20 + PRODUCERS * TASKS);
-    CHECK_EQ(nw_exe_pending(exe), 0);
+    CHECK_EQ(pending_tasks(exe), 0);
     for (int i = 0; i < PRODUCERS; ++i)
         CHECK_EQ(c.last[i], producers[i].added);
     /* the timer of the thread went on all the while */
@@ -365,20 +381,27 @@ static void test_queue_size(void)
     /* the first is taken and held in on_task: it does not wait any more */
     CHECK_EQ(add_task(exe, 0, 1, 0), 0);
     WAIT(GET(c.entered) == 1);
-    CHECK_EQ(nw_exe_pending(exe), 0);
+    CHECK_EQ(pending_tasks(exe), 0);
+    CHECK_EQ(pending_size(exe), 0);
     uint32_t added = 1;
     for (int i = 0; i < 40; ++i) {
         if (add_task(exe, 0, added + 1, 0) == 0)
             added++;
-        CHECK_EQ(nw_exe_pending(exe), added - 1);
+        CHECK_EQ(pending_tasks(exe), added - 1);
+        CHECK_EQ(pending_size(exe), 16 * (added - 1));
     }
     CHECK_EQ(added, 1 + 16);
     /* no room for the smallest thing */
     CHECK_EQ(nw_exe_add(exe, NULL, 0), -1);
-    CHECK_EQ(nw_exe_pending(exe), 16);
+    uint32_t tasks = 0;
+    size_t size = 0;
+    nw_exe_pending(exe, &tasks, &size);
+    CHECK_EQ(tasks, 16);
+    CHECK_EQ(size, 256);
     SET(c.hold, 0);
     WAIT(GET(c.done) == (int)added);
-    CHECK_EQ(nw_exe_pending(exe), 0);
+    CHECK_EQ(pending_tasks(exe), 0);
+    CHECK_EQ(pending_size(exe), 0);
 
     /* room again: one that fills the queue alone, and none beside it */
     CHECK_EQ(add_task(exe, 0, added + 1, 256 - 8 - sizeof(struct task) + 1), -1);
@@ -391,9 +414,26 @@ static void test_queue_size(void)
     for (int i = 0; i < 16; ++i)
         CHECK_EQ(add_task(exe, 0, ++added, 0), 0);
     CHECK_EQ(add_task(exe, 0, added + 1, 0), -1);
-    CHECK_EQ(nw_exe_pending(exe), 16);
+    CHECK_EQ(pending_tasks(exe), 16);
     SET(c.hold, 0);
     WAIT(GET(c.done) == (int)added);
+
+    /* the room left is queue_size minus the bytes: a task of 9 bytes takes
+     * 24; after ten of them 16 are left, too little for one more of those
+     * and enough for one of 8 */
+    SET(c.hold, 1);
+    CHECK_EQ(add_task(exe, 0, ++added, 0), 0);
+    WAIT(GET(c.entered) == (int)added);
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(add_task(exe, 0, ++added, 1), 0);
+    CHECK_EQ(pending_size(exe), 10 * 24);
+    CHECK_EQ(add_task(exe, 0, added + 1, 1), -1);
+    CHECK_EQ(add_task(exe, 0, ++added, 0), 0);
+    CHECK_EQ(pending_size(exe), 256);
+    CHECK_EQ(pending_tasks(exe), 11);
+    SET(c.hold, 0);
+    WAIT(GET(c.done) == (int)added);
+    CHECK_EQ(pending_size(exe), 0);
     nw_exe_release(exe);
     CHECK_EQ(c.last[0], added);
 }
@@ -433,7 +473,7 @@ static void test_pending_while_taken(void)
      * on one side or on both, never on neither */
     uint32_t lowest = ROUND, highest = 0;
     for (int i = 0; i < 2000000; ++i) {
-        uint32_t pending = nw_exe_pending(exe);
+        uint32_t pending = pending_tasks(exe);
         if (pending < lowest)
             lowest = pending;
         if (pending > highest)
@@ -512,7 +552,7 @@ static void test_stop(double spin_timeout, bool release_only)
     int done = GET(c.done);
     CHECK_EQ(GET(c.stopped), 1);
     CHECK_EQ(add_task(exe, 0, 1, 0), -1);
-    CHECK_EQ(nw_exe_pending(exe), 0);
+    CHECK_EQ(pending_tasks(exe), 0);
     usleep(3000);
     SET(stop, 1);
     for (int i = 0; i < PRODUCERS; ++i)

@@ -318,7 +318,7 @@ int nw_exe_add(nw_exe *exe, const void *data, size_t size)
     return 0;
 }
 
-uint32_t nw_exe_pending(nw_exe *exe)
+void nw_exe_pending(nw_exe *exe, uint32_t *tasks, size_t *size)
 {
     /* tasks move one way: from a block to taken, a lot at a time, and one
      * by one to done. the three can't be read at one instant, and a
@@ -327,15 +327,19 @@ uint32_t nw_exe_pending(nw_exe *exe)
      * way meanwhile. so they are read between two looks at taken, which
      * changes with every lot that moves, and read again if it has.
      * without such a move the sum can only be too high: done is read
-     * first, and what is done or added after that is still counted */
-    uint64_t taken, done, waiting;
+     * first, and what is done or added after that is still counted. the
+     * bytes are those of the blocks, which leave with their lot */
+    uint64_t taken, done, used0, used1;
     do {
         taken = __atomic_load_n(&exe->taken, __ATOMIC_ACQUIRE);
         done = __atomic_load_n(&exe->done, __ATOMIC_ACQUIRE);
-        waiting = __atomic_load_n(&exe->bufs[0].used, __ATOMIC_ACQUIRE) >> 32;
-        waiting += __atomic_load_n(&exe->bufs[1].used, __ATOMIC_ACQUIRE) >> 32;
+        used0 = __atomic_load_n(&exe->bufs[0].used, __ATOMIC_ACQUIRE);
+        used1 = __atomic_load_n(&exe->bufs[1].used, __ATOMIC_ACQUIRE);
     } while (__atomic_load_n(&exe->taken, __ATOMIC_ACQUIRE) != taken);
-    return waiting + (taken - done);
+    if (tasks)
+        *tasks = (used0 >> 32) + (used1 >> 32) + (taken - done);
+    if (size)
+        *size = (size_t)(uint32_t)used0 + (uint32_t)used1;
 }
 
 void nw_exe_stop(nw_exe *exe)

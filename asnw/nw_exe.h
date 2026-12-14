@@ -198,13 +198,20 @@ nw_exe *nw_exe_create(nw_exe_cfg *cfg, nw_exe_type *type, void *privdata);
  * to be told on its own thread, of which the exe knows nothing */
 int nw_exe_add(nw_exe *exe, const void *data, size_t size);
 
-/* the number of tasks that wait: added, and on_task not yet called. may
- * be called from any thread. while tasks are added and done it is a
- * moment old; it is never below what waited at that moment, and at times
- * above it (by what was done in the same instant, and by the tasks the
- * thread is just taking): a number to show, or to decide by that there
- * is too much, not one to count with */
-uint32_t nw_exe_pending(nw_exe *exe);
+/* what waits, in two numbers; either pointer may be NULL.
+ *
+ * tasks: the tasks added and on_task not yet called for, those the thread
+ * has taken and not done yet included.
+ * size: the room in the queue held by those not taken yet, in bytes, as
+ * queue_size counts it (a task its size rounded up to 8, and 8 more).
+ * queue_size minus this is the room left for nw_exe_add.
+ *
+ * may be called from any thread. while tasks are added and done the
+ * numbers are a moment old; they are never below what waited at that
+ * moment, and at times above it (by what was done in the same instant,
+ * and by the tasks the thread is just taking): numbers to show, or to
+ * decide by that there is too much, not ones to count with */
+void nw_exe_pending(nw_exe *exe, uint32_t *tasks, size_t *size);
 
 /* stop the exe: from here on nw_exe_add returns -1, the tasks that were
  * taken before are done, on_thread_stop is called, and then this returns.

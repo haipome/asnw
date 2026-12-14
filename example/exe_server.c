@@ -62,8 +62,11 @@ static void on_timer(nw_timer *timer, void *privdata)
 {
     nw_exe *exe = privdata;
     struct shard *shard = exe->privdata;
-    printf("exe %d: %u counters, %"PRIu64" tasks done, %u waiting\n",
-            shard->index, shard->counter_count, shard->tasks, nw_exe_pending(exe));
+    uint32_t waiting;
+    size_t bytes;
+    nw_exe_pending(exe, &waiting, &bytes);
+    printf("exe %d: %u counters, %"PRIu64" tasks done, %u waiting (%zu bytes)\n",
+            shard->index, shard->counter_count, shard->tasks, waiting, bytes);
 }
 
 static int on_thread_start(nw_exe *exe)
