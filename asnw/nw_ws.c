@@ -919,6 +919,17 @@ static bool has_token(const char *value, const char *token)
     return false;
 }
 
+/* does any line of this header hold the token: a header sent on several
+ * lines is one list (RFC 9110 5.3) */
+static bool header_has_token(nw_http_request *req, const char *name, const char *token)
+{
+    for (uint32_t i = 0; i < req->header_count; ++i) {
+        if (nw_http_header_is(&req->headers[i], name) && has_token(req->headers[i].value, token))
+            return true;
+    }
+    return false;
+}
+
 /*
  * is this Origin header acceptable. allowed is a host name ("example.com":
  * that host and its subdomains, any scheme and port) or a full origin with
@@ -1066,11 +1077,7 @@ static int check_upgrade(nw_ws_svr *svr, nw_http_request *req, bool *offered_pro
 {
     if (strcmp(req->method, "GET") != 0 || req->version_minor < 1 || req->body_size != 0)
         return 400;
-    const char *upgrade = nw_http_get_header(req, "Upgrade");
-    const char *connection = nw_http_get_header(req, "Connection");
-    if (upgrade == NULL || connection == NULL)
-        return 426;
-    if (!has_token(upgrade, "websocket") || !has_token(connection, "upgrade"))
+    if (!header_has_token(req, "Upgrade", "websocket") || !header_has_token(req, "Connection", "upgrade"))
         return 426;
     const char *version = nw_http_get_header(req, "Sec-WebSocket-Version");
     if (version == NULL || strcmp(version, "13") != 0)
@@ -1080,10 +1087,9 @@ static int check_upgrade(nw_ws_svr *svr, nw_http_request *req, bool *offered_pro
     if (key == NULL || strlen(key) != 24)
         return 400;
 
-    const char *protocols = nw_http_get_header(req, "Sec-WebSocket-Protocol");
     *offered_protocol = false;
-    if (protocols != NULL && svr->protocol != NULL) {
-        if (!has_token(protocols, svr->protocol))
+    if (nw_http_get_header(req, "Sec-WebSocket-Protocol") != NULL && svr->protocol != NULL) {
+        if (!header_has_token(req, "Sec-WebSocket-Protocol", svr->protocol))
             return 400;
         *offered_protocol = true;
     }

@@ -436,7 +436,10 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
     if (ret != 0)
         return ret;
 
-    const char *connection = NULL;
+    /* the tokens of every Connection line: a header sent on several lines
+     * is one list (RFC 9110 5.3) */
+    bool conn_close = false;
+    bool conn_keep_alive = false;
     uint32_t host_count = 0;
     req->header_count = 0;
     char *pos = line_end + 2;
@@ -449,9 +452,10 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
         if (ret != 0)
             return ret;
         req->header_count++;
-        if (strcasecmp(header->name, "Connection") == 0)
-            connection = header->value;
-        else if (strcasecmp(header->name, "Host") == 0)
+        if (strcasecmp(header->name, "Connection") == 0) {
+            conn_close |= has_token(header->value, "close");
+            conn_keep_alive |= has_token(header->value, "keep-alive");
+        } else if (strcasecmp(header->name, "Host") == 0)
             host_count++;
         pos = line_end + 2;
     }
@@ -460,9 +464,9 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
     if (host_count > 1 || (host_count == 0 && req->version_minor == 1))
         return 400;
     if (req->version_minor == 1)
-        req->keep_alive = !(connection && has_token(connection, "close"));
+        req->keep_alive = !conn_close;
     else
-        req->keep_alive = connection && has_token(connection, "keep-alive");
+        req->keep_alive = conn_keep_alive;
 
     if (f->chunked) {
         if (req->version_minor == 0)
