@@ -3,7 +3,7 @@
  */
 
 # ifndef _GNU_SOURCE
-# define _GNU_SOURCE     /* accept4 */
+# define _GNU_SOURCE     /* accept4, POLLRDHUP */
 # endif
 # include <stdio.h>
 # include <string.h>
@@ -11,6 +11,9 @@
 # include <fcntl.h>
 # include <unistd.h>
 # include <pthread.h>
+# include <poll.h>
+# include <sys/ioctl.h>
+# include <linux/sockios.h>
 
 # include "nw_ses.h"
 
@@ -410,6 +413,20 @@ static int take_fd(struct msghdr *msg)
     return first;
 }
 
+/* a packet of 0 bytes without a fd: the end of the connection, or an
+ * empty packet, which recvmsg tells the same way. the end is when the peer
+ * has shut down and nothing is left in the queue (data sent before the
+ * shutdown is still to be read); an empty packet carries nothing and is
+ * passed over */
+static bool peer_has_ended(nw_ses *ses)
+{
+    struct pollfd p = { ses->sockfd, POLLRDHUP, 0 };
+    if (poll(&p, 1, 0) <= 0 || !(p.revents & (POLLRDHUP | POLLHUP)))
+        return false;
+    int queued = 0;
+    return ioctl(ses->sockfd, SIOCINQ, &queued) < 0 || queued == 0;
+}
+
 /* every packet is a message, or a file descriptor that comes along */
 static void read_packet(nw_ses *ses)
 {
@@ -441,9 +458,9 @@ static void read_packet(nw_ses *ses)
             }
         }
         int fd = take_fd(&msg);
-        /* 0 bytes: the end, unless the packet is an empty one that brought
-         * a file descriptor */
-        if (ret == 0 && fd < 0) {
+        /* 0 bytes and no fd: the end, or an empty packet, which goes on
+         * below and delivers nothing */
+        if (ret == 0 && fd < 0 && peer_has_ended(ses)) {
             on_peer_done(ses);
             return;
         }
