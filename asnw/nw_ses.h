@@ -181,8 +181,11 @@ size_t nw_ses_pending(nw_ses *ses);
  * give it a timeout of its own (nw_svr_set_idle_timeout) if it may be
  * paused for long.
  *
- * for connections and nw_clt sessions that are connected; nothing happens
- * for others, for a session that is paused already or shutting down.
+ * for connections and nw_clt sessions that are connected, and for the
+ * session of a dgram bind (svr->binds[i]), which pauses the whole bind:
+ * what does not fit in its socket buffer is dropped by the kernel, a dgram
+ * sender is not slowed down. nothing happens for others, for a session
+ * that is paused already or shutting down.
  */
 void nw_ses_pause_read(nw_ses *ses);
 
