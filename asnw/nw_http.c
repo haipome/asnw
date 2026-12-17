@@ -33,8 +33,12 @@ typedef struct nw_http_frame {
     uint32_t scanned;
     /* size of the head including the empty line, 0 until it is complete */
     uint32_t head_size;
-    /* chunked: offset of the next chunk size line */
+    /* chunked: offset of the next chunk size line; in the trailer, of the
+     * trailer line being read */
     uint32_t chunk_pos;
+    /* in the trailer: bytes already searched for the end of its line, 0
+     * before the trailer */
+    uint32_t trailer_scanned;
     /* size of the body: Content-Length, or the chunks seen so far */
     uint64_t body_size;
     bool chunked;
@@ -135,6 +139,29 @@ static bool has_control(const char *data, size_t from, size_t to)
     return false;
 }
 
+/* the trailer lines after the last chunk, up to the empty one. it goes on
+ * where the previous call stopped: a trailer that trickles in is not read
+ * again from its start for every byte */
+static int frame_trailer(nw_http_frame *f, const char *data, size_t max)
+{
+    for (;;) {
+        size_t cur = f->chunk_pos;
+        const char *nl = memchr(data + f->trailer_scanned, '\n', max - f->trailer_scanned);
+        if (nl == NULL) {
+            f->trailer_scanned = max;
+            return 0;
+        }
+        size_t trailer_end = nl - data;
+        if (trailer_end == cur || data[trailer_end - 1] != '\r')
+            return -400;
+        if (has_control(data, cur, trailer_end - 1))
+            return -400;
+        if (trailer_end == cur + 1)
+            return (int)(trailer_end + 1);
+        f->chunk_pos = f->trailer_scanned = trailer_end + 1;
+    }
+}
+
 /*
  * return the size of the request at data if it is complete within max
  * bytes, 0 if more data is needed, or -status if it has to be refused.
@@ -180,6 +207,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
 
     /* chunked: <hex size>[;extension] CR LF <data> CR LF ..., ended by a
      * chunk of size 0, optional trailer lines and an empty line */
+    if (f->trailer_scanned)
+        return frame_trailer(f, data, max);
     for (;;) {
         size_t pos = f->chunk_pos;
         const char *nl = memchr(data + pos, '\n', max - pos);
@@ -214,21 +243,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
             return -400;
 
         if (size == 0) {
-            /* skip the trailer lines up to the empty one */
-            size_t cur = line_end + 1;
-            for (;;) {
-                nl = memchr(data + cur, '\n', max - cur);
-                if (nl == NULL)
-                    return 0;
-                size_t trailer_end = nl - data;
-                if (trailer_end == cur || data[trailer_end - 1] != '\r')
-                    return -400;
-                if (has_control(data, cur, trailer_end - 1))
-                    return -400;
-                if (trailer_end == cur + 1)
-                    return (int)(trailer_end + 1);
-                cur = trailer_end + 1;
-            }
+            f->chunk_pos = f->trailer_scanned = line_end + 1;
+            return frame_trailer(f, data, max);
         }
 
         size_t chunk_end = line_end + 1 + size + 2;
