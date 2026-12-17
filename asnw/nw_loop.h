@@ -42,7 +42,8 @@ void nw_loop_init(void);
 void nw_loop_release(void);
 
 /* run the loop. returns after nw_loop_break, or when nothing is left to
- * wait for (no listening server, connection or active timer) */
+ * wait for (no listening server, connection or active timer, no lookup of
+ * nw_dns or request of nw_req on its way) */
 void nw_loop_run(void);
 
 /* make nw_loop_run return once the current callback is done. like the

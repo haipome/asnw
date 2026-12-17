@@ -63,6 +63,10 @@ struct nw_req {
 
 /* the request threads of the calling loop thread */
 static __thread nw_job *pool;
+/* the requests made and not ended yet (on_cleanup). each keeps the loop
+ * of the thread from ending, the pool itself does not: nw_loop_run
+ * returns once nothing else is left and no answer is to come */
+static __thread uint32_t in_flight;
 static __thread int stopping;
 /* 0: NW_REQ_DEFAULT_THREADS */
 static __thread uint32_t thread_count;
@@ -485,6 +489,8 @@ static void req_free(struct nw_req *req)
 static void on_cleanup(nw_job_entry *entry)
 {
     req_free(entry->request);
+    ev_unref(nw_default_loop);
+    in_flight--;
 }
 
 static void pool_release(void)
@@ -492,6 +498,9 @@ static void pool_release(void)
     if (pool) {
         /* the requests on their way stop at their next look */
         __atomic_store_n(&stopping, 1, __ATOMIC_RELAXED);
+        /* the unref of pool_init is given back before its wakeup is
+         * stopped; on_cleanup takes back the ref of each request left */
+        ev_ref(pool->loop);
         nw_job_release(pool);
         __atomic_store_n(&stopping, 0, __ATOMIC_RELAXED);
         pool = NULL;
@@ -521,8 +530,14 @@ static void on_fork_child(void)
      * a forked loop, so on_wakeup would deliver the result of the parent
      * here, under a lock that a thread left behind may hold for ever */
     if (pool) {
+        ev_ref(pool->loop);
         ev_async_stop(pool->loop, &pool->wakeup);
         left_by_fork = pool;
+        /* nor do those on their way keep the loop running here */
+        while (in_flight > 0) {
+            ev_unref(pool->loop);
+            in_flight--;
+        }
     }
     pool = NULL;
     stopping = 0;
@@ -549,6 +564,9 @@ static int pool_init(void)
     pool = nw_job_create(thread_count ? thread_count : NW_REQ_DEFAULT_THREADS, &type, NULL);
     if (pool == NULL)
         return -1;
+    /* an idle pool does not keep nw_loop_run from returning, a request on
+     * its way does: see in_flight */
+    ev_unref(pool->loop);
     /* the threads go when the loop of this thread goes */
     if (nw_loop_at_release(pool_release) < 0) {
         pool_release();
@@ -673,6 +691,8 @@ static nw_req *request(const char *method, const char *url, const char *content_
         req_free(req);
         return NULL;
     }
+    ev_ref(pool->loop);
+    in_flight++;
     return req;
 }
 
