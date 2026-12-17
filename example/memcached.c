@@ -2,7 +2,7 @@
  * Example: a cache that speaks the text protocol of memcached, on several
  * threads, see nw_hub.h.
  *
- *   memcached_server 4 'tcp@127.0.0.1:11211' [memory_mb, default 64]
+ *   memcached 4 'tcp@127.0.0.1:11211' [memory_mb, default 64]
  *   printf 'set a 0 0 5\r\nhello\r\nget a\r\n' | nc -q1 127.0.0.1 11211
  *
  * commands: get gets set add replace append prepend cas delete incr decr

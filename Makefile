@@ -80,7 +80,7 @@ $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 # the memcached example runs on jemalloc, but not under a sanitizer, which
 # brings its own malloc
 ifeq ($(filter asan tsan shrink,$(VARIANT)),)
-$(B)/example/memcached_server: LDLIBS += -ljemalloc
+$(B)/example/memcached: LDLIBS += -ljemalloc
 endif
 
 # a preload library for t_clock_jump, built without the flags of the
