@@ -850,7 +850,10 @@ void nw_ses_resume_read(nw_ses *ses)
 
 int nw_ses_send_fd(nw_ses *ses, int fd)
 {
-    if (ses->sockfd < 0 || ses->sock_type != SOCK_SEQPACKET)
+    /* as nw_ses_send: nothing goes out of a session that is shutting down
+     * or in on_close, and a caller that closes its fd after a 0 would
+     * lose it */
+    if (ses->sockfd < 0 || ses->closing || ses->sock_type != SOCK_SEQPACKET)
         return -1;
 
     struct msghdr msg;
