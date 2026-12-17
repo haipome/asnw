@@ -3,7 +3,7 @@
  */
 
 # ifndef _GNU_SOURCE
-# define _GNU_SOURCE     /* accept4 */
+# define _GNU_SOURCE     /* accept4, POLLRDHUP */
 # endif
 # include <stdio.h>
 # include <string.h>
@@ -11,6 +11,9 @@
 # include <fcntl.h>
 # include <unistd.h>
 # include <pthread.h>
+# include <poll.h>
+# include <sys/ioctl.h>
+# include <linux/sockios.h>
 
 # include "nw_ses.h"
 
@@ -337,6 +340,10 @@ static void read_dgram(nw_ses *ses)
         /* paused by the callback: the rest stays in the kernel */
         if (ses->read_paused)
             break;
+        /* stopped from a callback (nw_svr_stop in on_recv_pkg): as for
+         * accept, the datagrams still in the kernel wait there */
+        if (!ev_is_active(&ses->ev))
+            break;
         /* addrlen is value-result: it must be reset before every call,
          * otherwise a short source address truncates all later ones */
         nw_addr from;
@@ -406,6 +413,20 @@ static int take_fd(struct msghdr *msg)
     return first;
 }
 
+/* a packet of 0 bytes without a fd: the end of the connection, or an
+ * empty packet, which recvmsg tells the same way. the end is when the peer
+ * has shut down and nothing is left in the queue (data sent before the
+ * shutdown is still to be read); an empty packet carries nothing and is
+ * passed over */
+static bool peer_has_ended(nw_ses *ses)
+{
+    struct pollfd p = { ses->sockfd, POLLRDHUP, 0 };
+    if (poll(&p, 1, 0) <= 0 || !(p.revents & (POLLRDHUP | POLLHUP)))
+        return false;
+    int queued = 0;
+    return ioctl(ses->sockfd, SIOCINQ, &queued) < 0 || queued == 0;
+}
+
 /* every packet is a message, or a file descriptor that comes along */
 static void read_packet(nw_ses *ses)
 {
@@ -437,9 +458,9 @@ static void read_packet(nw_ses *ses)
             }
         }
         int fd = take_fd(&msg);
-        /* 0 bytes: the end, unless the packet is an empty one that brought
-         * a file descriptor */
-        if (ret == 0 && fd < 0) {
+        /* 0 bytes and no fd: the end, or an empty packet, which goes on
+         * below and delivers nothing */
+        if (ret == 0 && fd < 0 && peer_has_ended(ses)) {
             on_peer_done(ses);
             return;
         }
@@ -702,12 +723,10 @@ int nw_ses_listen(nw_ses *ses, int backlog)
 int nw_ses_connect(nw_ses *ses, nw_addr *addr)
 {
     int ret = connect(ses->sockfd, NW_SOCKADDR(addr), addr->addrlen);
-    if (ret == 0) {
-        watch_read(ses);
-        ses->on_connect(ses, true);
-        return 0;
-    }
-    if (errno == EINPROGRESS) {
+    /* done at once (a unix socket) or on its way (tcp): the loop tells
+     * either way, so that no callback runs inside the caller (nw_clt_start,
+     * or an on_close that starts the client again) */
+    if (ret == 0 || errno == EINPROGRESS) {
         watch_connect(ses);
         return 0;
     }
@@ -784,7 +803,10 @@ static int send_packet(nw_ses *ses, const void *data, size_t size)
 
 int nw_ses_send(nw_ses *ses, const void *data, size_t size)
 {
-    if (ses->sockfd < 0 || ses->closing)
+    /* still connecting: the watcher waits for the answer of connect, a
+     * send that queued would make it one that writes, and the answer
+     * would never be told */
+    if (ses->sockfd < 0 || ses->closing || ev_cb(&ses->ev) == libev_on_connect_evt)
         return -1;
 
     if (ses->write_buf->count > 0) {
@@ -847,7 +869,10 @@ void nw_ses_resume_read(nw_ses *ses)
 
 int nw_ses_send_fd(nw_ses *ses, int fd)
 {
-    if (ses->sockfd < 0 || ses->sock_type != SOCK_SEQPACKET)
+    /* as nw_ses_send: nothing goes out of a session that is shutting down
+     * or in on_close, and a caller that closes its fd after a 0 would
+     * lose it */
+    if (ses->sockfd < 0 || ses->closing || ses->sock_type != SOCK_SEQPACKET)
         return -1;
 
     struct msghdr msg;

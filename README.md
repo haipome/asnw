@@ -55,15 +55,15 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached example also needs jemalloc.
 
 ```
-sudo apt-get install build-essential libev-dev zlib1g-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
-The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`.
+The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`, and for a server that runs for long `-ljemalloc` too: see [The allocator](#servers).
 
 `asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project.
 
@@ -335,6 +335,15 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 
 **Memory.** A connection with unfinished input holds one buf of `max_pkg_size` bytes, and what waits to be sent is kept in such bufs. They come from the pool of the server, which reuses them, as its cache reuses the memory of sessions. Once a minute a server frees what it has no use for: it keeps as many free bufs as it has in use, and at least 64, and the same for sessions. The memory of a peak is thus freed within a minute or two, without anything to set or to call (freed to the allocator, which decides what goes back to the system); `nw_hub`, `nw_http` and `nw_ws` are built on `nw_svr` and do the same.
 
+**The allocator.** asnw is made for servers that run for months, and for those the malloc of glibc is a poor fit: when the sizes a program allocates change over time, freed memory stays caught between live blocks and is not given back, so the process keeps the memory of its worst moment. Link servers with jemalloc and turn on its background thread, which gives unused pages back to the system even while the program is idle:
+
+```c
+/* in any one source file of the program; MALLOC_CONF overrides it */
+const char *malloc_conf = "background_thread:true";
+```
+
+and add `-ljemalloc` to the link (`libjemalloc-dev`). In a 70 minute run of `example/memcached` with a limit of 512 MB, and value sizes that changed every 15 minutes, the process took 1.66 times the memory of its items with glibc, 4.7 times at the worst moment, and between 1.14 and 1.20 times with jemalloc, going down when the items did. A program that is already built can be tried with `LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true`. Builds under a sanitizer or valgrind keep the malloc of glibc: they bring their own checks of it.
+
 **Unix sockets.** Binding replaces a stale socket file at the path, but not one a server still listens on: starting a second server on the same path fails with `EADDRINUSE`, as on a TCP port that is taken. The file is removed only when a connection to it is refused; whenever that cannot be told, it stays and the start fails. This does not make two servers started on one path in the same instant exclude each other, which is for whatever starts them to ensure. The socket is made accessible to all local users (mode 0777), so that a process of another user, a web server say, can connect; who may reach it is set by the permissions of the directory it is in.
 
 ### Clients
@@ -418,7 +427,7 @@ Fork before anything of asnw is created, as both examples do. A loop exists from
 
 What the exes share is still shared, and yours to lock: in that engine the order book of a market is where the orders of all users meet, and it has a lock. An exe keeps the order within a key; it does not make shared state private. Where all of the state can be divided along the key, as the counters of `example/exe_server` are, nothing is shared and there is no lock at all; a single exe is the simplest case of that, with the state on one thread and the network on others. Work that blocks is not for an exe but for a `nw_job`, whose workers take any job.
 
-An exe is one thread with a loop of its own and a queue. A worker of a hub calls `nw_exe_add(exe, data, size)`, which copies the bytes into the queue of the exe, and `on_task` is called with them on the thread of the exe, for one task after the other, in order. There the work is done and the answer sent by the id of the connection (`nw_hub_send`); no result comes back to the one who added, unlike with a `nw_job`, and nothing is allocated or freed for a task. The answer may be the reply itself, or the plain result, which the worker of the connection turns into a reply: with an `on_send` in the hub, or `rpc_hub_send` and `on_hub_send` in `ut_rpc`. The exe then does only its own work. The hand-over takes no lock, and no system call while the exe is at work; with `spin_timeout` it looks at its queue for a while before it goes to sleep, which saves the wake-up when tasks come at short intervals, at the price of a busy cpu. That, and not the missing lock, is where the speed comes from: a thread that sleeps between two requests is woken for each of them. The queue is memory of a fixed size (`queue_size`): `nw_exe_add` returns -1 when it is full, and the worker answers that the server is busy or stops reading (`nw_ses_pause_read`); `nw_exe_pending` tells how many tasks wait.
+An exe is one thread with a loop of its own and a queue. A worker of a hub calls `nw_exe_add(exe, data, size)`, which copies the bytes into the queue of the exe, and `on_task` is called with them on the thread of the exe, for one task after the other, in order. There the work is done and the answer sent by the id of the connection (`nw_hub_send`); no result comes back to the one who added, unlike with a `nw_job`, and nothing is allocated or freed for a task. The answer may be the reply itself, or the plain result, which the worker of the connection turns into a reply: with an `on_send` in the hub, or `rpc_hub_send` and `on_hub_send` in `ut_rpc`. The exe then does only its own work. The hand-over takes no lock, and no system call while the exe is at work; with `spin_timeout` it looks at its queue for a while before it goes to sleep, which saves the wake-up when tasks come at short intervals, at the price of a busy cpu. That, and not the missing lock, is where the speed comes from: a thread that sleeps between two requests is woken for each of them. The queue is memory of a fixed size (`queue_size`): `nw_exe_add` returns -1 when it is full, and the worker answers that the server is busy or stops reading (`nw_ses_pause_read`); `nw_exe_pending` tells how many tasks wait, and how many bytes of the queue they hold.
 
 ### Together
 
@@ -438,6 +447,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals. With `'cli=tcp@127.0.0.1:1235'` as a last argument it has a command line that asks the threads what they have |
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/push_server` | WebSocket push on N threads: clients subscribe to topics, a thread of its own publishes with `nw_hub_post`, and every worker sends to its own subscribers: `push_server 4 'tcp@127.0.0.1:8081'` |
+| `example/memcached` | A cache that speaks the text protocol of memcached, on N threads: the connections are spread with `nw_hub`, the items are shared in shards with a lock each, on jemalloc. `memcached 4 'tcp@127.0.0.1:11211' 64`, then any memcached client |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
 | `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |

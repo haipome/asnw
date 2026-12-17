@@ -34,6 +34,10 @@ struct nw_dns_query {
 
 /* the resolver threads of the calling loop thread */
 static __thread nw_job *resolver;
+/* the requests made and not ended yet (on_cleanup). each keeps the loop
+ * of the thread from ending, the pool itself does not: nw_loop_run
+ * returns once nothing else is left and no answer is to come */
+static __thread uint32_t in_flight;
 /* 0: NW_DNS_DEFAULT_THREADS */
 static __thread uint32_t thread_count;
 
@@ -89,11 +93,16 @@ static void on_finish(nw_job_entry *entry)
 static void on_cleanup(nw_job_entry *entry)
 {
     free(entry->request);
+    ev_unref(nw_default_loop);
+    in_flight--;
 }
 
 static void resolver_release(void)
 {
     if (resolver) {
+        /* the unref of resolver_init is given back before its wakeup is
+         * stopped; on_cleanup takes back the ref of each request left */
+        ev_ref(resolver->loop);
         nw_job_release(resolver);
         resolver = NULL;
     }
@@ -117,9 +126,20 @@ static nw_job *left_by_fork;
 static void on_fork_child(void)
 {
     /* kept where it can be found, not lost: freeing it would wait for the
-     * threads */
-    if (resolver)
+     * threads. its wakeup leaves the loop: it came along set if a result
+     * was handed back before the fork, and libev looks at every async of
+     * a forked loop, so on_wakeup would deliver the result of the parent
+     * here, under a lock that a thread left behind may hold for ever */
+    if (resolver) {
+        ev_ref(resolver->loop);
+        ev_async_stop(resolver->loop, &resolver->wakeup);
         left_by_fork = resolver;
+        /* nor do those on their way keep the loop running here */
+        while (in_flight > 0) {
+            ev_unref(resolver->loop);
+            in_flight--;
+        }
+    }
     resolver = NULL;
 }
 
@@ -144,6 +164,9 @@ static int resolver_init(void)
     resolver = nw_job_create(thread_count ? thread_count : NW_DNS_DEFAULT_THREADS, &type, NULL);
     if (resolver == NULL)
         return -1;
+    /* an idle pool does not keep nw_loop_run from returning, a request on
+     * its way does: see in_flight */
+    ev_unref(resolver->loop);
     /* the threads go when the loop of this thread goes */
     if (nw_loop_at_release(resolver_release) < 0) {
         resolver_release();
@@ -180,6 +203,8 @@ nw_dns_query *nw_dns_resolve(const char *name, uint16_t port, nw_dns_callback ca
         free(query);
         return NULL;
     }
+    ev_ref(resolver->loop);
+    in_flight++;
     return query;
 }
 

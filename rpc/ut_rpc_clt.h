@@ -110,7 +110,9 @@ typedef struct rpc_clt {
  * than RPC_HEARTBEAT_MIN_TIMEOUT, or memory ran out */
 rpc_clt *rpc_clt_create(rpc_clt_cfg *cfg, rpc_clt_type *type, void *privdata);
 /* begin to connect and start the heartbeat. returns 0: an attempt that
- * fails is told later, as for nw_clt_start */
+ * fails is told later, as for nw_clt_start. as there too, on a client that
+ * is started already it drops the connection without a call to on_close,
+ * and starts over */
 int rpc_clt_start(rpc_clt *clt);
 /* close the connection and stay closed until rpc_clt_start. it may be
  * called from the callbacks, on_close among them */

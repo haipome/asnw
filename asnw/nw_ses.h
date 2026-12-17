@@ -127,7 +127,8 @@ typedef struct nw_ses {
  *
  * return 0 if the data was sent or queued (it does not tell which).
  * return -1 on failure: the session is closed or shutting down
- * (nw_svr_shutdown), the pending send list is full (buf_limit), or the
+ * (nw_svr_shutdown), it is a client that is not connected yet (nothing
+ * else happens then), the pending send list is full (buf_limit), or the
  * socket reported an error. in the last two cases the error handler has
  * run by then (on_error_msg), and for a connection that means it is closed
  * already: don't use ses after a -1.
@@ -136,7 +137,8 @@ int nw_ses_send(nw_ses *ses, const void *data, size_t size);
 
 /* pass an open file descriptor to the peer process, only on a seqpacket
  * connection. the peer gets it in on_recv_fd; the caller keeps its own fd
- * and still has to close it. not queued: return 0, or -1 on error
+ * and still has to close it. not queued: return 0, or -1 if the session
+ * is closed or shutting down (nw_svr_shutdown, on_close), or on error
  * (including EAGAIN when the socket buffer is full) */
 int nw_ses_send_fd(nw_ses *ses, int fd);
 
@@ -179,8 +181,11 @@ size_t nw_ses_pending(nw_ses *ses);
  * give it a timeout of its own (nw_svr_set_idle_timeout) if it may be
  * paused for long.
  *
- * for connections and nw_clt sessions that are connected; nothing happens
- * for others, for a session that is paused already or shutting down.
+ * for connections and nw_clt sessions that are connected, and for the
+ * session of a dgram bind (svr->binds[i]), which pauses the whole bind:
+ * what does not fit in its socket buffer is dropped by the kernel, a dgram
+ * sender is not slowed down. nothing happens for others, for a session
+ * that is paused already or shutting down.
  */
 void nw_ses_pause_read(nw_ses *ses);
 
@@ -202,9 +207,10 @@ int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t b
 int nw_ses_bind(nw_ses *ses, nw_addr *addr);
 /* listen and start accepting, on_accept is called for every new connection */
 int nw_ses_listen(nw_ses *ses, int backlog);
-/* start a non blocking connect. return 0 if it succeeded (on_connect(true)
- * was called) or is in progress (on_connect is called later). return -1 if
- * it failed on the spot, errno is set and on_connect is NOT called */
+/* start a non blocking connect. return 0 if it succeeded or is in
+ * progress: on_connect is called from the loop later, never from inside
+ * this call. return -1 if it failed on the spot, errno is set and
+ * on_connect is NOT called */
 int nw_ses_connect(nw_ses *ses, nw_addr *addr);
 /* start handling events: accept for a listening session, read otherwise */
 int nw_ses_start(nw_ses *ses);

@@ -212,7 +212,8 @@ copies the bytes into the queue of the exe; `on_task` runs on the thread
 of the exe with that copy, one task at a time and in order, does the work
 and answers with `nw_hub_send` by id. Nothing comes back to the worker.
 `nw_exe_add` returns -1 when the queue (`queue_size` bytes) is full or the
-exe was stopped; `nw_exe_pending` is the number of tasks that wait.
+exe was stopped; `nw_exe_pending` gives the number of tasks that wait and
+the bytes of the queue they hold.
 
 For blocking work on a hub, create one `nw_job` on the main thread, call
 `nw_job_add` from the workers, and answer by id from `on_finish`, which
