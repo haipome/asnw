@@ -516,9 +516,14 @@ static nw_job *left_by_fork;
 static void on_fork_child(void)
 {
     /* kept where it can be found, not lost: freeing it would wait for the
-     * threads */
-    if (pool)
+     * threads. its wakeup leaves the loop: it came along set if a result
+     * was handed back before the fork, and libev looks at every async of
+     * a forked loop, so on_wakeup would deliver the result of the parent
+     * here, under a lock that a thread left behind may hold for ever */
+    if (pool) {
+        ev_async_stop(pool->loop, &pool->wakeup);
         left_by_fork = pool;
+    }
     pool = NULL;
     stopping = 0;
 }
