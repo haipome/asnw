@@ -337,6 +337,10 @@ static void read_dgram(nw_ses *ses)
         /* paused by the callback: the rest stays in the kernel */
         if (ses->read_paused)
             break;
+        /* stopped from a callback (nw_svr_stop in on_recv_pkg): as for
+         * accept, the datagrams still in the kernel wait there */
+        if (!ev_is_active(&ses->ev))
+            break;
         /* addrlen is value-result: it must be reset before every call,
          * otherwise a short source address truncates all later ones */
         nw_addr from;
