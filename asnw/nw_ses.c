@@ -723,12 +723,10 @@ int nw_ses_listen(nw_ses *ses, int backlog)
 int nw_ses_connect(nw_ses *ses, nw_addr *addr)
 {
     int ret = connect(ses->sockfd, NW_SOCKADDR(addr), addr->addrlen);
-    if (ret == 0) {
-        watch_read(ses);
-        ses->on_connect(ses, true);
-        return 0;
-    }
-    if (errno == EINPROGRESS) {
+    /* done at once (a unix socket) or on its way (tcp): the loop tells
+     * either way, so that no callback runs inside the caller (nw_clt_start,
+     * or an on_close that starts the client again) */
+    if (ret == 0 || errno == EINPROGRESS) {
         watch_connect(ses);
         return 0;
     }

@@ -204,9 +204,10 @@ int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t b
 int nw_ses_bind(nw_ses *ses, nw_addr *addr);
 /* listen and start accepting, on_accept is called for every new connection */
 int nw_ses_listen(nw_ses *ses, int backlog);
-/* start a non blocking connect. return 0 if it succeeded (on_connect(true)
- * was called) or is in progress (on_connect is called later). return -1 if
- * it failed on the spot, errno is set and on_connect is NOT called */
+/* start a non blocking connect. return 0 if it succeeded or is in
+ * progress: on_connect is called from the loop later, never from inside
+ * this call. return -1 if it failed on the spot, errno is set and
+ * on_connect is NOT called */
 int nw_ses_connect(nw_ses *ses, nw_addr *addr);
 /* start handling events: accept for a listening session, read otherwise */
 int nw_ses_start(nw_ses *ses);
