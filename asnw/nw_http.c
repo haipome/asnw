@@ -2,6 +2,7 @@
  * HTTP server: HTTP/1.0 and HTTP/1.1 on top of nw_svr.
  */
 
+# include <pthread.h>
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
@@ -777,6 +778,50 @@ static void on_hub_send(nw_ses *ses, const void *data, size_t size)
     nw_http_reply(ses, &rsp);
 }
 
+/* the buffer a reply for another thread is put together in, as rpc_pack
+ * does. nw_hub_send copies it before it returns, so every thread that
+ * replies has one: it grows to the biggest reply the thread has sent, and
+ * is freed when the thread ends */
+# define POST_BUF_MIN_SIZE (64 * 1024)
+
+static __thread void *post_buf;
+static __thread size_t post_buf_size;
+static pthread_key_t post_buf_key;
+static bool post_buf_key_ok;
+static pthread_once_t post_buf_once = PTHREAD_ONCE_INIT;
+
+static void create_post_buf_key(void)
+{
+    post_buf_key_ok = pthread_key_create(&post_buf_key, free) == 0;
+}
+
+static void *get_post_buf(size_t size)
+{
+    if (size <= post_buf_size)
+        return post_buf;
+
+    /* twice what is asked for, not to grow again for every reply that is
+     * a little bigger than the last */
+    size_t want = size <= SIZE_MAX / 2 ? size * 2 : size;
+    if (want < POST_BUF_MIN_SIZE)
+        want = POST_BUF_MIN_SIZE;
+    pthread_once(&post_buf_once, create_post_buf_key);
+    if (!post_buf_key_ok)
+        return NULL;
+    void *buf = malloc(want);
+    if (buf == NULL)
+        return NULL;
+    /* the key is what frees it at the end of the thread */
+    if (pthread_setspecific(post_buf_key, buf) != 0) {
+        free(buf);
+        return NULL;
+    }
+    free(post_buf);
+    post_buf = buf;
+    post_buf_size = want;
+    return buf;
+}
+
 static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
 {
     if (id == 0 || rsp->header_count > NW_HTTP_MAX_HEADERS)
@@ -786,7 +831,7 @@ static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
     for (uint32_t i = 0; i < rsp->header_count; ++i)
         size += strlen(rsp->headers[i].name) + strlen(rsp->headers[i].value) + 2;
 
-    struct reply_request *request = malloc(size);
+    struct reply_request *request = get_post_buf(size);
     if (request == NULL)
         return -1;
     memset(request, 0, sizeof(struct reply_request));
@@ -812,9 +857,7 @@ static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
     if (rsp->body_size > 0)
         memcpy(p, rsp->body, rsp->body_size);
 
-    int ret = nw_hub_send(svr->hub, id, request, size);
-    free(request);
-    return ret;
+    return nw_hub_send(svr->hub, id, request, size);
 }
 
 int nw_http_reply_id(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
