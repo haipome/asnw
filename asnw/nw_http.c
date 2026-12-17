@@ -72,6 +72,13 @@ static bool equal_nocase(const char *s, size_t len, const char *name)
     return strlen(name) == len && strncasecmp(s, name, len) == 0;
 }
 
+/* the request line ends in "HTTP/1.0". parse_request checks it fully later */
+static bool is_http10(const char *data, size_t head_size)
+{
+    const char *nl = memchr(data, '\n', head_size);
+    return nl - data >= 9 && memcmp(nl - 9, "HTTP/1.0\r", 9) == 0;
+}
+
 /* the headers that decide where the request ends. return 0 or -status */
 static int frame_headers(nw_http_frame *f, const char *data, size_t limit)
 {
@@ -110,7 +117,9 @@ static int frame_headers(nw_http_frame *f, const char *data, size_t limit)
                 return -501;
             f->chunked = true;
         } else if (equal_nocase(pos, name_len, "Expect")) {
-            if (equal_nocase(value, value_len, "100-continue"))
+            /* ignored in an HTTP/1.0 request (RFC 9110 10.1.1): a 1.0
+             * client knows no interim response */
+            if (equal_nocase(value, value_len, "100-continue") && !is_http10(data, f->head_size))
                 f->expect_continue = true;
         }
         pos = line_end + 2;
@@ -844,7 +853,9 @@ static void on_continue_timer(nw_timer *timer, void *privdata)
         if (ses == NULL)
             continue;
         nw_http_conn *conn = ses->privdata;
-        if (conn->receiving)
+        /* the request noted may be done, and the one now coming did not
+         * ask, or comes while the one before is unanswered */
+        if (conn->receiving && conn->frame.expect_continue && !conn->pending)
             nw_ses_send(ses, msg, sizeof(msg) - 1);
     }
     svr->continue_count = 0;
@@ -903,7 +914,11 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         conn->error = -ret;
         return max;
     }
-    if (ret == 0 && conn->frame.head_size && conn->frame.expect_continue && !conn->continue_sent) {
+    /* not while the request before is unanswered: the client would take
+     * it for an answer to that one, and this request is dropped if it is
+     * complete before that answer (no pipelining) */
+    if (ret == 0 && conn->frame.head_size && conn->frame.expect_continue &&
+            !conn->continue_sent && !conn->pending) {
         conn->continue_sent = true;
         want_continue(svr, ses);
     }
