@@ -63,7 +63,7 @@ make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
-The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`.
+The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`, and for a server that runs for long `-ljemalloc` too: see [The allocator](#servers).
 
 `asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project.
 
@@ -334,6 +334,15 @@ The protocol name is case insensitive. In place of the ip of a `tcp` or `udp` ad
 **Datagram servers.** The session passed to `on_recv_pkg` is the listening one, and `nw_ses_send` replies to the sender of the datagram being handled. Reply inside the callback, or copy `ses->peer_addr`.
 
 **Memory.** A connection with unfinished input holds one buf of `max_pkg_size` bytes, and what waits to be sent is kept in such bufs. They come from the pool of the server, which reuses them, as its cache reuses the memory of sessions. Once a minute a server frees what it has no use for: it keeps as many free bufs as it has in use, and at least 64, and the same for sessions. The memory of a peak is thus freed within a minute or two, without anything to set or to call (freed to the allocator, which decides what goes back to the system); `nw_hub`, `nw_http` and `nw_ws` are built on `nw_svr` and do the same.
+
+**The allocator.** asnw is made for servers that run for months, and for those the malloc of glibc is a poor fit: when the sizes a program allocates change over time, freed memory stays caught between live blocks and is not given back, so the process keeps the memory of its worst moment. Link servers with jemalloc and turn on its background thread, which gives unused pages back to the system even while the program is idle:
+
+```c
+/* in any one source file of the program; MALLOC_CONF overrides it */
+const char *malloc_conf = "background_thread:true";
+```
+
+and add `-ljemalloc` to the link (`libjemalloc-dev`). In a 70 minute run of `example/memcached_server` with a limit of 512 MB, and value sizes that changed every 15 minutes, the process took 1.66 times the memory of its items with glibc, 4.7 times at the worst moment, and between 1.14 and 1.20 times with jemalloc, going down when the items did. A program that is already built can be tried with `LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true`. Builds under a sanitizer or valgrind keep the malloc of glibc: they bring their own checks of it.
 
 **Unix sockets.** Binding replaces a stale socket file at the path, but not one a server still listens on: starting a second server on the same path fails with `EADDRINUSE`, as on a TCP port that is taken. The file is removed only when a connection to it is refused; whenever that cannot be told, it stays and the start fails. This does not make two servers started on one path in the same instant exclude each other, which is for whatever starts them to ensure. The socket is made accessible to all local users (mode 0777), so that a process of another user, a web server say, can connect; who may reach it is set by the permissions of the directory it is in.
 
