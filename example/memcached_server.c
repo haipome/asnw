@@ -29,6 +29,11 @@
  * expiry: an expired item goes when it is looked up, and a timer of the
  * hub thread sweeps every shard a piece at a time, so that the ones that
  * are never looked up again go too.
+ *
+ * malloc: it is linked with jemalloc. with the malloc of glibc, a cache
+ * whose item sizes change over time ends up holding far more memory than
+ * its limit: freed items stay between live ones and the pages are not
+ * given back. jemalloc, with its background thread, gives them back.
  */
 
 # include <stdio.h>
@@ -56,6 +61,11 @@
 # define MAX_RELATIVE_TIME  (60 * 60 * 24 * 30)
 /* the answer buffer of a thread that grew beyond this is given back */
 # define OUT_KEEP_SIZE      (1024 * 1024)
+
+/* read by jemalloc at start, MALLOC_CONF overrides it; a thread that gives
+ * back unused pages on its own, so memory goes down while the workers are
+ * idle too. not used when not linked with jemalloc */
+const char *malloc_conf = "background_thread:true";
 
 typedef struct item {
     /* the next one in its bucket */

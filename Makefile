@@ -77,6 +77,12 @@ $(RPC_LIB): $(RPC_OBJ)
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# the memcached example runs on jemalloc, but not under a sanitizer, which
+# brings its own malloc
+ifeq ($(filter asan tsan shrink,$(VARIANT)),)
+$(B)/example/memcached_server: LDLIBS += -ljemalloc
+endif
+
 # a preload library for t_clock_jump, built without the flags of the
 # variant: it is loaded into the test, not linked with it
 $(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c

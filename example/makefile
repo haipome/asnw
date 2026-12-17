@@ -21,7 +21,7 @@ all:
 	gcc unix_fd_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o unix_fd_clt
 	gcc unix_seqpacket_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o unix_seqpacket_clt
 	gcc unix_stream_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o unix_stream_clt
-	gcc memcached_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o memcached_server
+	gcc memcached_server.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -ljemalloc -std=gnu11 -g -o memcached_server
 
 clean:
 	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server push_server rpc_server rpc_clt state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt memcached_server
