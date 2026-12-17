@@ -127,7 +127,8 @@ typedef struct nw_ses {
  *
  * return 0 if the data was sent or queued (it does not tell which).
  * return -1 on failure: the session is closed or shutting down
- * (nw_svr_shutdown), the pending send list is full (buf_limit), or the
+ * (nw_svr_shutdown), it is a client that is not connected yet (nothing
+ * else happens then), the pending send list is full (buf_limit), or the
  * socket reported an error. in the last two cases the error handler has
  * run by then (on_error_msg), and for a connection that means it is closed
  * already: don't use ses after a -1.

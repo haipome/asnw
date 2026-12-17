@@ -53,10 +53,11 @@
  *
  * stream and seqpacket clients
  *
- * nw_clt_start only begins to connect, on_connect tells how it ended. do
- * not send before the client is connected (check nw_clt_connected): the
- * failed write is treated as a connection error. data still waiting to be
- * sent when a connection is lost is dropped.
+ * nw_clt_start only begins to connect, on_connect tells how it ended. send
+ * once the client is connected (check nw_clt_connected, or send from
+ * on_connect): a send before returns -1 and changes nothing, the connect
+ * goes on. data still waiting to be sent when a connection is lost is
+ * dropped.
  *
  * dgram clients
  *

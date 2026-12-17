@@ -784,7 +784,10 @@ static int send_packet(nw_ses *ses, const void *data, size_t size)
 
 int nw_ses_send(nw_ses *ses, const void *data, size_t size)
 {
-    if (ses->sockfd < 0 || ses->closing)
+    /* still connecting: the watcher waits for the answer of connect, a
+     * send that queued would make it one that writes, and the answer
+     * would never be told */
+    if (ses->sockfd < 0 || ses->closing || ev_cb(&ses->ev) == libev_on_connect_evt)
         return -1;
 
     if (ses->write_buf->count > 0) {
