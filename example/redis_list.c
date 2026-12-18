@@ -8,9 +8,10 @@
  *
  * commands: lpush rpush lpop rpop llen lrange lindex blpop brpop, del exists
  * dbsize flushall, ping quit. a command is at most 1 MB, in the protocol of
- * redis (RESP) that clients speak: what does not start with "*" closes the
- * connection, a line typed with nc as well as a request a web page has a
- * browser post to this port.
+ * redis (RESP) that clients speak. a broken command, or one that does not
+ * start with "*" (a line typed with nc, a request that a web page has a
+ * browser post to this port), is answered with "-ERR Protocol error: ..." and
+ * the connection is closed, as redis does.
  *
  * threads: the network threads of a nw_hub read the commands and hand each of
  * them to one exe, which holds all of the data and does them one after the
@@ -1056,6 +1057,11 @@ typedef struct conn {
     size_t done;
     size_t pos;
     uint32_t args_left;
+    /* what is wrong with the command after done, as redis words it; empty
+     * while nothing is. it is found while those before it are still to be
+     * handed on: failed says that the message is the broken command */
+    char error[64];
+    bool failed;
 } conn;
 
 /* a line of RESP with a number, after its "*" or "$": its size with the
@@ -1081,20 +1087,29 @@ static int read_number(const char *s, size_t max, long long *value)
     return (int)(cr + 2);
 }
 
+static long broken(conn *c, const char *what, char got)
+{
+    /* the byte as it came, unless it would break the line of the answer */
+    if (got < 32 || got > 126)
+        got = '?';
+    snprintf(c->error, sizeof(c->error), what, got);
+    return -1;
+}
+
 /* the command that starts at c->done, "*2\r\n$4\r\nllen\r\n$1\r\nq\r\n": where it
- * ends, 0 if it is not all there, -1 if it is broken */
+ * ends, 0 if it is not all there, -1 if it is broken (c->error says how) */
 static long scan_command(conn *c, const char *s, size_t max)
 {
     size_t start = c->done;
     if (s[start] != '*')
-        return -1;
+        return broken(c, "expected '*', got '%c'", s[start]);
     if (c->pos <= start) {
         long long argc;
         int n = read_number(s + start, max - start, &argc);
-        if (n <= 0)
-            return n;
-        if (argc < 1 || argc > MAX_ARGS)
-            return -1;
+        if (n == 0)
+            return 0;
+        if (n < 0 || argc < 1 || argc > MAX_ARGS)
+            return broken(c, "invalid multibulk length", 0);
         c->pos = start + n;
         c->args_left = argc;
     }
@@ -1102,19 +1117,19 @@ static long scan_command(conn *c, const char *s, size_t max)
         if (c->pos >= max)
             return 0;
         if (s[c->pos] != '$')
-            return -1;
+            return broken(c, "expected '$', got '%c'", s[c->pos]);
         long long len;
         int n = read_number(s + c->pos, max - c->pos, &len);
-        if (n <= 0)
-            return n;
+        if (n == 0)
+            return 0;
         size_t end = c->pos + n + len + 2;
-        if (end - start > MAX_REQUEST_SIZE)
-            return -1;
+        if (n < 0 || end - start > MAX_REQUEST_SIZE)
+            return broken(c, "invalid bulk length", 0);
         /* the next call looks at this header again, and only at it */
         if (end > max)
             return 0;
         if (s[end - 2] != '\r' || s[end - 1] != '\n')
-            return -1;
+            return broken(c, "invalid bulk end", 0);
         c->pos = end;
         c->args_left--;
     }
@@ -1122,19 +1137,25 @@ static long scan_command(conn *c, const char *s, size_t max)
 }
 
 /* a message is all the complete commands at the start of the data, up to
- * MAX_BATCH_SIZE. a broken one is reported once those before it are on
- * their way */
+ * MAX_BATCH_SIZE. a broken command, with all that comes after it, is a
+ * message of its own once those before it are on their way: on_recv_pkg
+ * answers it, as decode_pkg must not send */
 static int decode_pkg(nw_ses *ses, void *data, size_t max)
 {
     conn *c = ses->privdata;
     const char *s = data;
+    if (c->error[0]) {
+        c->failed = true;
+        return max;
+    }
     while (c->done < max && c->done < MAX_BATCH_SIZE) {
         long end = scan_command(c, s, max);
-        if (end <= 0) {
-            if (c->done == 0)
-                return end;
-            break;
+        if (end < 0 && c->done == 0) {
+            c->failed = true;
+            return max;
         }
+        if (end <= 0)
+            break;
         c->done = end;
         c->pos = end;
     }
@@ -1193,6 +1214,18 @@ static size_t add_command(const char *s, size_t max)
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
+    conn *c = ses->privdata;
+    if (c->failed) {
+        /* answered here, not by the exe: the answers of the commands before
+         * it that the exe has not sent yet come too late, and are dropped,
+         * where redis would send them first */
+        char line[128];
+        int len = snprintf(line, sizeof(line), "-ERR Protocol error: %s\r\n", c->error);
+        nw_ses_send(ses, line, len);
+        nw_svr_shutdown(ses->svr, ses);
+        return;
+    }
+
     const char *s = data;
     task head;
     memset(&head, 0, sizeof(head));
