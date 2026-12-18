@@ -77,10 +77,11 @@ $(RPC_LIB): $(RPC_OBJ)
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-# the memcached example runs on jemalloc, but not under a sanitizer, which
-# brings its own malloc
+# the memcached and redis_list examples run on jemalloc, but not under a
+# sanitizer, which brings its own malloc
 ifeq ($(filter asan tsan shrink,$(VARIANT)),)
 $(B)/example/memcached: LDLIBS += -ljemalloc
+$(B)/example/redis_list: LDLIBS += -ljemalloc
 endif
 
 # a preload library for t_clock_jump, built without the flags of the

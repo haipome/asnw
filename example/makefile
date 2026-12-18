@@ -22,6 +22,7 @@ all:
 	gcc unix_seqpacket_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o unix_seqpacket_clt
 	gcc unix_stream_clt.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -std=gnu11 -g -o unix_stream_clt
 	gcc memcached.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -ljemalloc -std=gnu11 -g -o memcached
+	gcc redis_list.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -ljemalloc -std=gnu11 -g -o redis_list
 
 clean:
-	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server push_server rpc_server rpc_clt state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt memcached
+	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server push_server rpc_server rpc_clt state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt memcached redis_list

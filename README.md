@@ -55,7 +55,7 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached example also needs jemalloc.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc.
 
 ```
 sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev
@@ -448,6 +448,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/push_server` | WebSocket push on N threads: clients subscribe to topics, a thread of its own publishes with `nw_hub_post`, and every worker sends to its own subscribers: `push_server 4 'tcp@127.0.0.1:8081'` |
 | `example/memcached` | A cache that speaks the text protocol of memcached, on N threads: the connections are spread with `nw_hub`, the items are shared in shards with a lock each, on jemalloc. `memcached 4 'tcp@127.0.0.1:11211' 64`, then any memcached client |
+| `example/redis_list` | A server for the lists of redis (lpush, lpop, lrange, blpop ...), its data on one thread (`nw_exe`) behind N network threads, as redis 6 is with io-threads. `redis_list 4 'tcp@127.0.0.1:6379'`, then `redis-cli` or `nc` |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
 | `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
