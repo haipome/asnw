@@ -19,6 +19,13 @@
  * that came before, and a client that sends many before it reads
  * (pipelining) needs the answers in order.
  *
+ * batches: what a client sends at once goes to the exe as one task, the
+ * commands that have come in full, and their answers come back as one: a
+ * pipeline of 16 commands crosses between the threads twice and is written
+ * to the socket once, not 16 times. decode_pkg makes that possible: the
+ * message it hands on is ours to define, and here it is all the complete
+ * commands at the start of the data.
+ *
  * blpop and brpop: a client that finds every one of its lists empty waits on
  * each of them, behind those that came before; a push to one of them hands
  * an element to the first that waits there. what such a client sends while it
@@ -43,6 +50,10 @@
 # define MAX_REQUEST_SIZE   (1024 * 1024)
 # define MAX_INLINE_SIZE    (64 * 1024)
 # define MAX_ARGS           (64 * 1024)
+/* a batch takes no more commands once it has this much; a single command
+ * may be bigger. it bounds what one task holds and how long it keeps the
+ * exe busy */
+# define MAX_BATCH_SIZE     (64 * 1024)
 /* the line of a number in RESP: "*" or "$", digits, "\r\n" */
 # define MAX_NUMBER_LINE    24
 /* room for at least a few of the biggest commands */
@@ -59,10 +70,12 @@ const char *malloc_conf = "background_thread:true";
 static nw_hub *hub;
 static nw_exe *exe;
 
-/* what a network thread hands to the exe, copied into its queue: the
- * lengths of the arguments, then the arguments one after the other */
+/* what a network thread hands to the exe, copied into its queue. after the
+ * head come the commands, each the number of its arguments, then every
+ * argument as its length and its bytes. the numbers are not aligned: they
+ * are read and written with memcpy */
 enum {
-    TASK_COMMAND,
+    TASK_COMMANDS,
     /* the connection is closed */
     TASK_CLOSE,
 };
@@ -70,8 +83,8 @@ enum {
 typedef struct task {
     uint64_t id;
     uint32_t kind;
-    uint32_t argc;
-    uint32_t lens[];
+    /* of commands */
+    uint32_t count;
 } task;
 
 /* ---- on the thread of the exe: the data, nobody else touches it ---- */
@@ -154,7 +167,9 @@ static deferred **later_tail = &later_first;
 static nw_dict *clients;
 static arg *args;
 static uint32_t args_cap;
+/* set by the command that was just done */
 static bool quitting;
+static bool blocked;
 
 /*
  * the keys
@@ -398,12 +413,6 @@ static void reply_oom(void)
 /* what was put together goes to the connection */
 static void flush(uint64_t id)
 {
-    if (out_failed) {
-        /* one answer for one command still: the client stays in step */
-        out_failed = false;
-        out_len = 0;
-        reply_oom();
-    }
     /* not queued: what comes later must not arrive without it */
     if (out_len > 0 && nw_hub_send(hub, id, out, out_len) < 0)
         nw_hub_close(hub, id);
@@ -516,10 +525,14 @@ static void block(uint64_t id, arg *keys, uint32_t count, bool right, double tim
     /* 0: for as long as it takes */
     if (timeout > 0)
         nw_timer_start(&c->timer);
+    blocked = true;
 }
 
-static void defer(client *c, task *t, size_t size)
+/* count commands of a client that waits, body their bytes as in a task:
+ * kept as a task of their own */
+static void defer(client *c, uint32_t count, const void *body, size_t body_size)
 {
+    size_t size = sizeof(task) + body_size;
     deferred *d = NULL;
     if (c->deferred_size + size <= MAX_DEFERRED_SIZE)
         d = malloc(sizeof(deferred) + size);
@@ -530,7 +543,11 @@ static void defer(client *c, task *t, size_t size)
     }
     d->next = NULL;
     d->size = size;
-    memcpy(d->data, t, size);
+    task *t = (task *)d->data;
+    t->id = c->id;
+    t->kind = TASK_COMMANDS;
+    t->count = count;
+    memcpy(t + 1, body, body_size);
     *c->deferred_tail = d;
     c->deferred_tail = &d->next;
     c->deferred_size += size;
@@ -847,41 +864,95 @@ static void reply_unknown(const arg *name)
     reply_str("'\r\n");
 }
 
-static void run_command(task *t)
+static void run_command(uint64_t id, uint32_t argc)
 {
-    if (t->argc > args_cap) {
-        arg *a = realloc(args, t->argc * sizeof(arg));
-        if (a == NULL) {
-            reply_oom();
-            return;
-        }
-        args = a;
-        args_cap = t->argc;
-    }
-    const char *p = (const char *)&t->lens[t->argc];
-    for (uint32_t i = 0; i < t->argc; ++i) {
-        args[i].s = p;
-        args[i].len = t->lens[i];
-        p += t->lens[i];
-    }
-
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
         const command *cmd = &commands[i];
         if (strlen(cmd->name) != args[0].len || strncasecmp(cmd->name, args[0].s, args[0].len) != 0)
             continue;
-        if ((int)t->argc < cmd->min || (cmd->max >= 0 && (int)t->argc > cmd->max)) {
+        if ((int)argc < cmd->min || (cmd->max >= 0 && (int)argc > cmd->max)) {
             reply_str("-ERR wrong number of arguments for '");
             reply_str(cmd->name);
             reply_str("' command\r\n");
         } else {
-            cmd->fn(t->id, args, t->argc);
+            cmd->fn(id, args, argc);
         }
         return;
     }
     reply_unknown(&args[0]);
 }
 
-/* one task: a command of a client that waits is kept for later */
+static uint32_t read_u32(const char **p)
+{
+    uint32_t value;
+    memcpy(&value, *p, sizeof(value));
+    *p += sizeof(value);
+    return value;
+}
+
+/* the commands of a batch one after the other, their answers put together
+ * and sent at once. a command that makes the client wait ends the batch
+ * here: what was answered goes out, what is left waits with the client */
+static void run_batch(task *t, const char *p, const char *end)
+{
+    uint32_t left = t->count;
+    while (left > 0) {
+        uint32_t argc = read_u32(&p);
+        if (argc > args_cap) {
+            arg *a = realloc(args, argc * sizeof(arg));
+            if (a == NULL) {
+                /* the answers would be out of step from here on */
+                flush(t->id);
+                nw_hub_close(hub, t->id);
+                return;
+            }
+            args = a;
+            args_cap = argc;
+        }
+        for (uint32_t i = 0; i < argc; ++i) {
+            args[i].len = read_u32(&p);
+            args[i].s = p;
+            p += args[i].len;
+        }
+        left--;
+
+        size_t mark = out_len;
+        run_command(t->id, argc);
+        if (out_failed) {
+            /* one answer for one command still: the client stays in step */
+            out_failed = false;
+            out_len = mark;
+            reply_oom();
+            if (out_failed) {
+                out_failed = false;
+                out_len = mark;
+                flush(t->id);
+                nw_hub_close(hub, t->id);
+                return;
+            }
+        }
+        if (quitting) {
+            quitting = false;
+            flush(t->id);
+            /* the +OK still arrives, what came after it is not done */
+            nw_hub_shutdown(hub, t->id);
+            return;
+        }
+        if (blocked) {
+            blocked = false;
+            flush(t->id);
+            if (left > 0)
+                defer(nw_dict_get(clients, t->id), left, p, end - p);
+            return;
+        }
+        /* the answers of a long batch don't all have to wait in memory */
+        if (out_len >= OUT_KEEP_SIZE)
+            flush(t->id);
+    }
+    flush(t->id);
+}
+
+/* one task: the commands of a client that waits are kept for later */
 static void run(task *t, size_t size)
 {
     client *c = nw_dict_get(clients, t->id);
@@ -891,16 +962,10 @@ static void run(task *t, size_t size)
         return;
     }
     if (c) {
-        defer(c, t, size);
+        defer(c, t->count, t + 1, size - sizeof(task));
         return;
     }
-    run_command(t);
-    flush(t->id);
-    if (quitting) {
-        quitting = false;
-        /* the +OK still arrives */
-        nw_hub_shutdown(hub, t->id);
-    }
+    run_batch(t, (const char *)(t + 1), (const char *)t + size);
 }
 
 /* after a task or a timeout: the keys that got elements for those who wait,
@@ -982,10 +1047,12 @@ static void on_exe_stop(nw_exe *x)
 
 /* ---- on the network threads ---- */
 
-/* how far decode_pkg got in the command at the start of the data, so that a
- * big one that comes in many pieces is not read again from its start for
- * every piece */
+/* how far decode_pkg got: the complete commands at the start of the data
+ * end at done, and the command after them was read up to pos, with
+ * args_left arguments still to come. so a big command that comes in many
+ * pieces is not read again from its start for every piece */
 typedef struct conn {
+    size_t done;
     size_t pos;
     uint32_t args_left;
 } conn;
@@ -1013,36 +1080,33 @@ static int read_number(const char *s, size_t max, long long *value)
     return (int)(cr + 2);
 }
 
-static int decode_inline(conn *c, const char *s, size_t max)
+/* the command that starts at c->done, RESP ("*2\r\n$4\r\nllen\r\n$1\r\nq\r\n")
+ * or else a line of words: where it ends, 0 if it is not all there, -1 if it
+ * is broken */
+static long scan_command(conn *c, const char *s, size_t max)
 {
-    size_t limit = max < MAX_INLINE_SIZE ? max : MAX_INLINE_SIZE;
-    const char *nl = memchr(s + c->pos, '\n', limit - c->pos);
-    if (nl == NULL) {
-        if (max >= MAX_INLINE_SIZE)
-            return -1;
-        c->pos = max;
-        return 0;
+    size_t start = c->done;
+    if (s[start] != '*') {
+        size_t from = c->pos > start ? c->pos : start;
+        size_t limit = max - start < MAX_INLINE_SIZE ? max : start + MAX_INLINE_SIZE;
+        const char *nl = memchr(s + from, '\n', limit - from);
+        if (nl == NULL) {
+            if (max - start >= MAX_INLINE_SIZE)
+                return -1;
+            c->pos = max;
+            return 0;
+        }
+        return nl - s + 1;
     }
-    c->pos = 0;
-    return nl - s + 1;
-}
 
-/* RESP, "*2\r\n$4\r\nllen\r\n$1\r\nq\r\n", or else a line of words */
-static int decode_pkg(nw_ses *ses, void *data, size_t max)
-{
-    conn *c = ses->privdata;
-    const char *s = data;
-    if (s[0] != '*')
-        return decode_inline(c, s, max);
-
-    if (c->pos == 0) {
+    if (c->pos <= start) {
         long long argc;
-        int n = read_number(s, max, &argc);
+        int n = read_number(s + start, max - start, &argc);
         if (n <= 0)
             return n;
         if (argc < 1 || argc > MAX_ARGS)
             return -1;
-        c->pos = n;
+        c->pos = start + n;
         c->args_left = argc;
     }
     while (c->args_left > 0) {
@@ -1055,7 +1119,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         if (n <= 0)
             return n;
         size_t end = c->pos + n + len + 2;
-        if (end > MAX_REQUEST_SIZE)
+        if (end - start > MAX_REQUEST_SIZE)
             return -1;
         /* the next call looks at this header again, and only at it */
         if (end > max)
@@ -1065,59 +1129,77 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         c->pos = end;
         c->args_left--;
     }
-    int size = c->pos;
-    c->pos = 0;
+    return c->pos;
+}
+
+/* a message is all the complete commands at the start of the data, up to
+ * MAX_BATCH_SIZE. a broken one is reported once those before it are on
+ * their way */
+static int decode_pkg(nw_ses *ses, void *data, size_t max)
+{
+    conn *c = ses->privdata;
+    const char *s = data;
+    while (c->done < max && c->done < MAX_BATCH_SIZE) {
+        long end = scan_command(c, s, max);
+        if (end <= 0) {
+            if (c->done == 0)
+                return end;
+            break;
+        }
+        c->done = end;
+        c->pos = end;
+    }
+    int size = c->done;
+    /* the next call sees the data from here on */
+    c->pos -= size;
+    c->done = 0;
     return size;
 }
 
+/* the task of a batch, put together here and copied into the queue of the
+ * exe */
 static __thread char *task_buf;
 static __thread size_t task_buf_size;
+static __thread size_t task_len;
+static __thread bool task_failed;
 
-static task *task_room(size_t size)
+static void task_add(const void *data, size_t size)
 {
-    if (size > task_buf_size) {
-        char *buf = realloc(task_buf, size);
-        if (buf == NULL)
-            return NULL;
+    if (task_failed)
+        return;
+    if (task_len + size > task_buf_size) {
+        size_t want = (task_len + size) * 2;
+        char *buf = realloc(task_buf, want);
+        if (buf == NULL) {
+            task_failed = true;
+            return;
+        }
         task_buf = buf;
-        task_buf_size = size;
+        task_buf_size = want;
     }
-    return (task *)task_buf;
+    memcpy(task_buf + task_len, data, size);
+    task_len += size;
 }
 
-static void hand_over(nw_ses *ses, task *t, size_t size)
+static void task_add_u32(uint32_t value)
 {
-    /* -1: the queue of the exe is full. an answer from here would arrive
-     * before those of the commands that wait in the queue, so the connection
-     * is closed instead. it happens only under more load than the exe can
-     * take, see EXE_QUEUE_SIZE */
-    if (nw_exe_add(exe, t, size) < 0)
-        nw_svr_close(ses->svr, ses);
+    task_add(&value, sizeof(value));
 }
 
-/* decode_pkg checked it */
-static void recv_resp(nw_ses *ses, const char *s, size_t size)
+/* a command in RESP, checked by decode_pkg: its size */
+static size_t add_resp(const char *s, size_t max)
 {
     long long argc;
-    size_t pos = read_number(s, size, &argc);
-    task *t = task_room(sizeof(task) + argc * sizeof(uint32_t) + size);
-    if (t == NULL) {
-        nw_svr_close(ses->svr, ses);
-        return;
-    }
-    t->id = ses->id;
-    t->kind = TASK_COMMAND;
-    t->argc = argc;
-    char *p = (char *)&t->lens[argc];
+    size_t pos = read_number(s, max, &argc);
+    task_add_u32(argc);
     for (long long i = 0; i < argc; ++i) {
         long long len;
-        pos += read_number(s + pos, size - pos, &len);
-        t->lens[i] = len;
-        memcpy(p, s + pos, len);
-        p += len;
+        pos += read_number(s + pos, max - pos, &len);
+        task_add_u32(len);
+        task_add(s + pos, len);
         pos += len + 2;
     }
-    hand_over(ses, t, p - (char *)t);
+    return pos;
 }
 
 static bool is_space(char ch)
@@ -1125,32 +1207,13 @@ static bool is_space(char ch)
     return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
 }
 
-static void recv_inline(nw_ses *ses, const char *s, size_t size)
+/* the words of an inline line, size with its "\n". return 1 if it is a
+ * command, 0 for an empty line, which redis does not answer either, -1 for
+ * one that has to close the connection */
+static int add_inline(const char *s, size_t size)
 {
     uint32_t argc = 0;
-    for (size_t i = 0; i < size; ) {
-        while (i < size && is_space(s[i]))
-            ++i;
-        if (i == size)
-            break;
-        argc++;
-        while (i < size && !is_space(s[i]))
-            ++i;
-    }
-    /* an empty line, which redis does not answer either */
-    if (argc == 0)
-        return;
-
-    task *t = task_room(sizeof(task) + argc * sizeof(uint32_t) + size);
-    if (t == NULL) {
-        nw_svr_close(ses->svr, ses);
-        return;
-    }
-    t->id = ses->id;
-    t->kind = TASK_COMMAND;
-    t->argc = argc;
-    char *p = (char *)&t->lens[argc];
-    uint32_t n = 0;
+    size_t first = 0, first_len = 0;
     for (size_t i = 0; i < size; ) {
         while (i < size && is_space(s[i]))
             ++i;
@@ -1159,29 +1222,76 @@ static void recv_inline(nw_ses *ses, const char *s, size_t size)
         size_t start = i;
         while (i < size && !is_space(s[i]))
             ++i;
-        t->lens[n++] = i - start;
-        memcpy(p, s + start, i - start);
-        p += i - start;
+        if (argc++ == 0) {
+            first = start;
+            first_len = i - start;
+        }
     }
-
+    if (argc == 0)
+        return 0;
     /* a web page can have a browser post to this port, and every line of its
      * request would be a command: close on the first one, as redis does */
-    const char *first = (const char *)&t->lens[argc];
-    if ((t->lens[0] == 4 && strncasecmp(first, "post", 4) == 0) ||
-            (t->lens[0] == 5 && strncasecmp(first, "host:", 5) == 0)) {
-        nw_svr_close(ses->svr, ses);
-        return;
+    if ((first_len == 4 && strncasecmp(s + first, "post", 4) == 0) ||
+            (first_len == 5 && strncasecmp(s + first, "host:", 5) == 0))
+        return -1;
+
+    task_add_u32(argc);
+    for (size_t i = 0; i < size; ) {
+        while (i < size && is_space(s[i]))
+            ++i;
+        if (i == size)
+            break;
+        size_t start = i;
+        while (i < size && !is_space(s[i]))
+            ++i;
+        task_add_u32(i - start);
+        task_add(s + start, i - start);
     }
-    hand_over(ses, t, p - (char *)t);
+    return 1;
 }
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
     const char *s = data;
-    if (s[0] == '*')
-        recv_resp(ses, s, size);
-    else
-        recv_inline(ses, s, size);
+    task head;
+    memset(&head, 0, sizeof(head));
+    head.id = ses->id;
+    head.kind = TASK_COMMANDS;
+    task_len = 0;
+    task_failed = false;
+    task_add(&head, sizeof(head));
+
+    uint32_t count = 0;
+    size_t pos = 0;
+    while (pos < size) {
+        if (s[pos] == '*') {
+            pos += add_resp(s + pos, size - pos);
+            count++;
+        } else {
+            size_t line = (const char *)memchr(s + pos, '\n', size - pos) - (s + pos) + 1;
+            int ret = add_inline(s + pos, line);
+            if (ret < 0) {
+                nw_svr_close(ses->svr, ses);
+                return;
+            }
+            count += ret;
+            pos += line;
+        }
+    }
+    if (count == 0)
+        return;
+    if (task_failed) {
+        nw_svr_close(ses->svr, ses);
+        return;
+    }
+    task *t = (task *)task_buf;
+    t->count = count;
+    /* -1: the queue of the exe is full. an answer from here would arrive
+     * before those of the commands that wait in the queue, so the connection
+     * is closed instead. it happens only under more load than the exe can
+     * take, see EXE_QUEUE_SIZE */
+    if (nw_exe_add(exe, t, task_len) < 0)
+        nw_svr_close(ses->svr, ses);
 }
 
 /* a client that waits must not take an element for a connection that is
