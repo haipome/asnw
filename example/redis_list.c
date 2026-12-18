@@ -25,17 +25,44 @@
  * batches: what a client sends at once goes to the exe as one task, the
  * commands that have come in full, and their answers come back as one: a
  * pipeline of 16 commands crosses between the threads twice and is written
- * to the socket once, not 16 times. decode_pkg makes that possible: the
- * message it hands on is ours to define, and here it is all the complete
- * commands at the start of the data.
+ * to the socket once, not 16 times.
  *
  * blpop and brpop: a client that finds every one of its lists empty waits on
  * each of them, behind those that came before; a push to one of them hands
  * an element to the first that waits there. what such a client sends while it
- * waits is kept and done once it has its answer, as redis does. its timeout
- * is a timer of the exe thread, which is a loop thread like any other. a
- * network thread tells the exe when a connection closes, so that a client that
- * waits is forgotten and takes nothing.
+ * waits is kept and done once it has its answer, as redis does.
+ *
+ * what it shows of asnw beyond the other examples:
+ *
+ * - decode_pkg decides what a message is: here a batch of commands, not one.
+ *   the library only asks that it return no more than max.
+ * - decode_pkg keeps state, in ses->privdata: how far it got in a command
+ *   that is still coming in, so that a big one is not read again from its
+ *   start for every piece that arrives.
+ * - a broken command is a message too. decode_pkg must not send, so it hands
+ *   the broken bytes on, and on_recv_pkg answers and shuts down, as nw_http
+ *   does with a bad request.
+ * - one thread keeps the answers in order: a network thread answers nothing
+ *   itself, and when the queue of the exe is full the connection is closed
+ *   rather than told that the server is busy.
+ * - on_close tells the exe that a connection is gone. what one thread adds to
+ *   an exe is done in that order, so the close comes after every command of
+ *   the connection, and a client that waits is forgotten and takes nothing.
+ * - an answer may come much later, by id: a client in blpop is answered when
+ *   an element comes or its timer fires. ids are never reused, and what is
+ *   sent to one that is gone is dropped, so the exe never needs to know
+ *   whether a connection is still there.
+ * - the exe keeps an order of its own inside: the commands of a client that
+ *   waits are kept and done once it has its answer, one at a time in a loop
+ *   (settle), never in a call inside a call.
+ * - the exe thread is a loop thread like any other: the timer of a blpop
+ *   runs there, and is freed in its own callback, which a one shot nw_timer
+ *   allows.
+ * - answers are put together and sent at the end of a batch, before a client
+ *   starts to wait, at quit, and whenever they reach 1 MB: in order, and
+ *   without holding a long lrange in memory.
+ * - what only the exe touches needs no lock, a nw_dict from the id of a
+ *   connection to the client that waits included.
  */
 
 # include <stdio.h>
