@@ -4,11 +4,13 @@
  *
  *   redis_list 4 'tcp@127.0.0.1:6379'      4 network threads
  *   redis-cli -p 6379 rpush q a b c
- *   printf 'LPUSH q hello\r\nLRANGE q 0 -1\r\n' | nc -q1 127.0.0.1 6379
+ *   redis-cli -p 6379 lrange q 0 -1
  *
  * commands: lpush rpush lpop rpop llen lrange lindex blpop brpop, del exists
  * dbsize flushall, ping quit. a command is at most 1 MB, in the protocol of
- * redis (RESP), or as a line of words for nc and the like (inline).
+ * redis (RESP) that clients speak: what does not start with "*" closes the
+ * connection, a line typed with nc as well as a request a web page has a
+ * browser post to this port.
  *
  * threads: the network threads of a nw_hub read the commands and hand each of
  * them to one exe, which holds all of the data and does them one after the
@@ -48,7 +50,6 @@
 # include "nw_dict.h"
 
 # define MAX_REQUEST_SIZE   (1024 * 1024)
-# define MAX_INLINE_SIZE    (64 * 1024)
 # define MAX_ARGS           (64 * 1024)
 /* a batch takes no more commands once it has this much; a single command
  * may be bigger. it bounds what one task holds and how long it keeps the
@@ -1080,25 +1081,13 @@ static int read_number(const char *s, size_t max, long long *value)
     return (int)(cr + 2);
 }
 
-/* the command that starts at c->done, RESP ("*2\r\n$4\r\nllen\r\n$1\r\nq\r\n")
- * or else a line of words: where it ends, 0 if it is not all there, -1 if it
- * is broken */
+/* the command that starts at c->done, "*2\r\n$4\r\nllen\r\n$1\r\nq\r\n": where it
+ * ends, 0 if it is not all there, -1 if it is broken */
 static long scan_command(conn *c, const char *s, size_t max)
 {
     size_t start = c->done;
-    if (s[start] != '*') {
-        size_t from = c->pos > start ? c->pos : start;
-        size_t limit = max - start < MAX_INLINE_SIZE ? max : start + MAX_INLINE_SIZE;
-        const char *nl = memchr(s + from, '\n', limit - from);
-        if (nl == NULL) {
-            if (max - start >= MAX_INLINE_SIZE)
-                return -1;
-            c->pos = max;
-            return 0;
-        }
-        return nl - s + 1;
-    }
-
+    if (s[start] != '*')
+        return -1;
     if (c->pos <= start) {
         long long argc;
         int n = read_number(s + start, max - start, &argc);
@@ -1186,8 +1175,8 @@ static void task_add_u32(uint32_t value)
     task_add(&value, sizeof(value));
 }
 
-/* a command in RESP, checked by decode_pkg: its size */
-static size_t add_resp(const char *s, size_t max)
+/* a command, checked by decode_pkg: its size */
+static size_t add_command(const char *s, size_t max)
 {
     long long argc;
     size_t pos = read_number(s, max, &argc);
@@ -1200,54 +1189,6 @@ static size_t add_resp(const char *s, size_t max)
         pos += len + 2;
     }
     return pos;
-}
-
-static bool is_space(char ch)
-{
-    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
-}
-
-/* the words of an inline line, size with its "\n". return 1 if it is a
- * command, 0 for an empty line, which redis does not answer either, -1 for
- * one that has to close the connection */
-static int add_inline(const char *s, size_t size)
-{
-    uint32_t argc = 0;
-    size_t first = 0, first_len = 0;
-    for (size_t i = 0; i < size; ) {
-        while (i < size && is_space(s[i]))
-            ++i;
-        if (i == size)
-            break;
-        size_t start = i;
-        while (i < size && !is_space(s[i]))
-            ++i;
-        if (argc++ == 0) {
-            first = start;
-            first_len = i - start;
-        }
-    }
-    if (argc == 0)
-        return 0;
-    /* a web page can have a browser post to this port, and every line of its
-     * request would be a command: close on the first one, as redis does */
-    if ((first_len == 4 && strncasecmp(s + first, "post", 4) == 0) ||
-            (first_len == 5 && strncasecmp(s + first, "host:", 5) == 0))
-        return -1;
-
-    task_add_u32(argc);
-    for (size_t i = 0; i < size; ) {
-        while (i < size && is_space(s[i]))
-            ++i;
-        if (i == size)
-            break;
-        size_t start = i;
-        while (i < size && !is_space(s[i]))
-            ++i;
-        task_add_u32(i - start);
-        task_add(s + start, i - start);
-    }
-    return 1;
 }
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
@@ -1264,22 +1205,9 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
     uint32_t count = 0;
     size_t pos = 0;
     while (pos < size) {
-        if (s[pos] == '*') {
-            pos += add_resp(s + pos, size - pos);
-            count++;
-        } else {
-            size_t line = (const char *)memchr(s + pos, '\n', size - pos) - (s + pos) + 1;
-            int ret = add_inline(s + pos, line);
-            if (ret < 0) {
-                nw_svr_close(ses->svr, ses);
-                return;
-            }
-            count += ret;
-            pos += line;
-        }
+        pos += add_command(s + pos, size - pos);
+        count++;
     }
-    if (count == 0)
-        return;
     if (task_failed) {
         nw_svr_close(ses->svr, ses);
         return;
