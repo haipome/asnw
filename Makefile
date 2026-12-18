@@ -77,6 +77,8 @@ $(RPC_LIB): $(RPC_OBJ)
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+$(B)/example/shortlink: LDLIBS += -lsqlite3
+
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
 ifeq ($(filter asan tsan shrink,$(VARIANT)),)
