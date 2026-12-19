@@ -168,10 +168,8 @@ static void conn_fail(pg_conn *c, const char *what)
     PQfinish(c->conn);
     c->conn = NULL;
     c->state = DOWN;
-    /* set again before each start: a one shot timer that has fired, started
-     * as it is, fires at once */
-    nw_timer_set(&c->retry, RETRY_INTERVAL, false, on_retry, c);
-    nw_timer_start(&c->retry);
+    /* a whole interval each time, see nw_timer_once */
+    nw_timer_once(&c->retry, RETRY_INTERVAL, on_retry, c);
     fprintf(stderr, "pg: %s\n", error);
 
     pg_request *q = c->query;
@@ -346,7 +344,6 @@ pg_pool *pg_pool_create(const char *conninfo, int size)
         c->pool = pool;
         c->state = DOWN;
         ev_io_init(&c->io, on_io, -1, EV_READ);
-        nw_timer_set(&c->retry, RETRY_INTERVAL, false, on_retry, c);
         conn_connect(c);
     }
     return pool;
