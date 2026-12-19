@@ -30,16 +30,6 @@ void nw_timer_start(nw_timer *timer)
         ev_timer_start(timer->loop, &timer->ev);
 }
 
-void nw_timer_once(nw_timer *timer, double after, nw_timer_callback callback, void *privdata)
-{
-    /* set on a timer that may never have been set: stopped only if it is
-     * one that runs */
-    if (timer->loop && ev_is_active(&timer->ev))
-        ev_timer_stop(timer->loop, &timer->ev);
-    nw_timer_set(timer, after, false, callback, privdata);
-    nw_timer_start(timer);
-}
-
 void nw_timer_stop(nw_timer *timer)
 {
     if (ev_is_active(&timer->ev))
