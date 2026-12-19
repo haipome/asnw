@@ -13,6 +13,9 @@
 # include <fcntl.h>
 # include <signal.h>
 # include <dirent.h>
+# include <sys/prctl.h>
+# include <sys/wait.h>
+# include <netinet/in.h>
 
 # include "nw_svr.h"
 # include "nw_clt.h"
@@ -200,6 +203,70 @@ UT_UNUSED static void ut_wait_thread_count(int want)
     for (int i = 0; i < 2000 && ut_thread_count() != want; ++i)
         usleep(1000);
     CHECK_EQ(ut_thread_count(), want);
+}
+
+/* the server a test forked, killed when the test ends however it ends: a
+ * CHECK that fails (exit runs atexit), "timeout" of run.sh (SIGTERM), and,
+ * where the kernel does it, a parent killed outright (PR_SET_PDEATHSIG) */
+static pid_t ut_child;
+
+UT_UNUSED static void ut_kill_child(void)
+{
+    if (ut_child > 0) {
+        kill(ut_child, SIGKILL);
+        waitpid(ut_child, NULL, 0);
+        ut_child = 0;
+    }
+}
+
+static void ut_on_term(int signum)
+{
+    /* both are async-signal-safe */
+    if (ut_child > 0)
+        kill(ut_child, SIGKILL);
+    _exit(128 + signum);
+}
+
+/* fork a server: 0 in the child, which is to run it and never return; the
+ * pid in the parent, which ends it with ut_kill_child */
+UT_UNUSED static pid_t ut_fork_child(void)
+{
+    pid_t parent = getpid();
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        /* the parent may have gone before the line above */
+        if (getppid() != parent)
+            _exit(1);
+        return 0;
+    }
+    ut_child = pid;
+    atexit(ut_kill_child);
+    signal(SIGTERM, ut_on_term);
+    return pid;
+}
+
+/* wait until something accepts on 127.0.0.1:port, at most max seconds: a
+ * forked server is up then, however slow the build (valgrind) */
+UT_UNUSED static void ut_wait_listen(int port, double max)
+{
+    struct sockaddr_in in;
+    memset(&in, 0, sizeof(in));
+    in.sin_family = AF_INET;
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    in.sin_port = htons(port);
+    for (int waited = 0; waited < max * 1000; waited += 10) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        CHECK(fd >= 0);
+        int ret = connect(fd, (struct sockaddr *)&in, sizeof(in));
+        close(fd);
+        if (ret == 0)
+            return;
+        usleep(10 * 1000);
+    }
+    fprintf(stderr, "nothing listens on port %d after %.1f seconds\n", port, max);
+    exit(1);
 }
 
 /* a local tcp/udp port that nobody listens on */

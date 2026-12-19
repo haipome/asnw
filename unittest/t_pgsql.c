@@ -259,11 +259,25 @@ static void test_transactions(void)
     CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &t), 0);
     wait_for(&t.acquired, 1, 5);
     tx_query(&t, "BEGIN");
+    tx_query(&t, "SELECT pg_backend_pid()");
+    char pid[64];
+    snprintf(pid, sizeof(pid), "%s", t.step.value);
     tx_query(&t, "INSERT INTO t_pgsql VALUES ('dropped')");
     ut_pgsql_conn_release(t.conn);
-    CHECK_EQ(query(pool, "SELECT count(*) || '/' || (SELECT count(*) FROM pg_stat_activity WHERE state = 'idle in transaction') FROM t_pgsql", &s), 0);
-    wait_for(&s.count, 1, 5);
-    CHECK_EQ(s.status, UT_PGSQL_OK);
+    /* the row is not there, and the backend of that connection is gone:
+     * only it is looked at, not what else runs on the server. it ends a
+     * moment after the client closed it, so it is asked again till then */
+    const char *params[] = { pid };
+    for (int i = 0; i < 50; ++i) {
+        memset(&s, 0, sizeof(s));
+        CHECK_EQ(ut_pgsql_query(pool, "SELECT count(*) || '/' || (SELECT count(*) FROM pg_stat_activity WHERE pid = $1::int) FROM t_pgsql",
+                    1, params, on_reply, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, UT_PGSQL_OK);
+        if (strcmp(s.value, "1/1") != 0)
+            break;
+        run_for(0.02);
+    }
     CHECK(strcmp(s.value, "1/0") == 0);
 
     CHECK_EQ(query(pool, "DROP TABLE t_pgsql", &s), 0);

@@ -4,6 +4,7 @@
 # include "common.h"
 # include <netdb.h>
 # include <time.h>
+# include <sys/random.h>
 # include "ut_redis.h"
 
 static char host[256];
@@ -364,13 +365,39 @@ static void test_idle_loss(void)
     ut_redis_release(admin);
 }
 
+/* the user of test_auth_and_db goes, on a connection of its own (the loop
+ * may not run any more): at the start, for what a run that was killed left,
+ * and at the exit, however the test ends, a CHECK that fails included */
+static void drop_test_user(void)
+{
+    redisContext *c = redisConnect(host, port);
+    if (c && !c->err) {
+        redisReply *r = redisCommand(c, "ACL DELUSER t_redis");
+        if (r)
+            freeReplyObject(r);
+    }
+    if (c)
+        redisFree(c);
+}
+
 static void test_auth_and_db(void)
 {
+    drop_test_user();
+    atexit(drop_test_user);
+    /* a password of this run, and only the commands the test needs: the
+     * user is on a server that is not ours */
+    unsigned char bytes[16];
+    CHECK_EQ(getrandom(bytes, sizeof(bytes), 0), sizeof(bytes));
+    char password[sizeof(bytes) * 2 + 1];
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        snprintf(password + i * 2, 3, "%02x", bytes[i]);
+
     done_reset();
     ut_redis_pool *admin = pool_new(1, 5);
     seen a;
     memset(&a, 0, sizeof(a));
-    CHECK_EQ(ut_redis_command(admin, on_reply, &a, "ACL SETUSER t_redis on >secret ~* &* +@all"), 0);
+    CHECK_EQ(ut_redis_command(admin, on_reply, &a,
+                "ACL SETUSER t_redis on >%s resetkeys resetchannels -@all +ping +select +client|info", password), 0);
     wait_for(&a.count, 1, 5);
     CHECK_EQ(a.status, UT_REDIS_OK);
 
@@ -378,7 +405,7 @@ static void test_auth_and_db(void)
     ut_redis_cfg cfg;
     cfg_init(&cfg, 1, 2);
     cfg.user = "t_redis";
-    cfg.password = "secret";
+    cfg.password = password;
     cfg.db = 3;
     ut_redis_pool *pool = ut_redis_create(&cfg);
     memset(&a, 0, sizeof(a));

@@ -110,6 +110,10 @@ static void server_start(void)
     server = nw_ws_svr_create(&cfg, &type, NULL);
     CHECK(server != NULL);
     CHECK_EQ(nw_ws_svr_start(server), 0);
+    /* port 0 the first time: the kernel picks one that is free. started
+     * again later on that same port, which the clients know */
+    if (port == 0)
+        port = ut_svr_port(server->raw_svr, 0);
 }
 
 /* takes connections and never answers */
@@ -148,6 +152,7 @@ static void slam_start(void)
     slam = nw_svr_create(&cfg, &type, NULL);
     CHECK(slam != NULL);
     CHECK_EQ(nw_svr_start(slam), 0);
+    slam_port = ut_svr_port(slam, 0);
 }
 
 static void mute_start(void)
@@ -169,6 +174,7 @@ static void mute_start(void)
     mute = nw_svr_create(&cfg, &type, NULL);
     CHECK(mute != NULL);
     CHECK_EQ(nw_svr_start(mute), 0);
+    mute_port = ut_svr_port(mute, 0);
 }
 
 /*
@@ -504,9 +510,7 @@ static void test_lifecycle(void)
 int main(void)
 {
     nw_loop_init();
-    port = 20000 + getpid() % 20000;
-    mute_port = port + 1;
-    slam_port = port + 2;
+    /* every server binds port 0, and the tests take the port it got */
     server_start();
     mute_start();
     slam_start();

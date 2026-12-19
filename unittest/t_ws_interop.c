@@ -119,11 +119,9 @@ int main(void)
     fputs(script, fp);
     fclose(fp);
 
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (pid == 0)
+    if (ut_fork_child() == 0)
         run_server(port);
-    usleep(200 * 1000);
+    ut_wait_listen(port, 20);
 
     /* only stdout is checked, warnings of the library go to the test log */
     snprintf(cmd, sizeof(cmd), "python3 %s ws://127.0.0.1:%d/chat?x=1", file, port);
@@ -132,8 +130,7 @@ int main(void)
     size_t len = fread(out, 1, sizeof(out) - 1, fp);
     out[len] = 0;
     int status = pclose(fp);
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+    ut_kill_child();
     if (status != 0 || strcmp(out, "ok\n") != 0) {
         fprintf(stderr, "client failed (%d):\n%s\n", status, out);
         return 1;

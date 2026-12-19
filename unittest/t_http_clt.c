@@ -398,13 +398,10 @@ static void test_methods(void)
 int main(void)
 {
     nw_loop_init();
-    int port = 20000 + getpid() % 20000;
-    char bind_addr[64];
-    snprintf(bind_addr, sizeof(bind_addr), "tcp@127.0.0.1:%d", port);
-    snprintf(base, sizeof(base), "http://127.0.0.1:%d", port);
+    /* port 0: the kernel picks one that is free, read back once bound */
     nw_svr_bind bind;
     memset(&bind, 0, sizeof(bind));
-    CHECK_EQ(nw_sock_addr_parse(bind_addr, &bind.addr, &bind.sock_type), 0);
+    CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
     nw_http_svr_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.bind_count = 1;
@@ -416,6 +413,7 @@ int main(void)
     svr = nw_http_svr_create(&cfg, &type, NULL);
     CHECK(svr != NULL);
     CHECK_EQ(nw_http_svr_start(svr), 0);
+    snprintf(base, sizeof(base), "http://127.0.0.1:%d", ut_svr_port(svr->raw_svr, 0));
 
     nw_timer_set(&beat, 0.01, true, on_beat, NULL);
     nw_timer_start(&beat);
