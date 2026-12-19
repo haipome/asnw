@@ -22,11 +22,11 @@
  *   nw_log_create        a log, and the thread of the writes the first time
  *   log_error ...        a line to nw_log_default, of the levels in nw_log_levels
  *   nw_log_write         a line to a log of yours
- *   nw_log_flush         wait until what was logged is written
+ *   nw_log_flush         wait until what was logged is written, in all the logs
  *   nw_log_release       write what is left, and free the log
  *
- * a buffer that is full drops the line, counted in the stats and told in
- * the file once there is room again: a thread that logs never waits. the
+ * a buffer that is full drops the line, counted and told in the file once
+ * there is room again: a thread that logs never waits. the
  * buffer is 8 MB by default, in two halves: one is filled while the other
  * is written, and a half takes the lines of 10 ms.
  *
@@ -71,7 +71,7 @@ typedef struct nw_log_cfg {
     /* the minutes, hours or days of files that are kept, by calendar, 0
      * for all of them; the file of now is never removed */
     int keep;
-    /* bytes of the buffer, 0 for 8 MB; at least 64 KB, at most 1 GB */
+    /* bytes of the buffer, 0 for 8 MB; at least 64 KB */
     size_t buffer_size;
     /* the lines as they are, no time in front */
     bool no_timestamp;
@@ -80,22 +80,6 @@ typedef struct nw_log_cfg {
 } nw_log_cfg;
 
 typedef struct nw_log nw_log;
-
-/* all since the log was created */
-typedef struct nw_log_stats {
-    /* taken from the buffer by the thread of the writes: those still in
-     * the buffer come in at its next write, so nw_log_flush first for a
-     * count of all */
-    uint64_t lines;
-    uint64_t bytes;
-    /* dropped: the buffer was full. counted at once */
-    uint64_t dropped;
-    /* writes to the file that failed (disk full, permissions ...): their
-     * lines are lost, as the thread of the writes never waits either */
-    uint64_t write_fails;
-    /* rotations that failed: the lines went on in the old file */
-    uint64_t rotate_fails;
-} nw_log_stats;
 
 /* create a log, and start the thread of the writes the first time. cfg is
  * copied. the file is opened once here, to know that it can be. return
@@ -108,15 +92,13 @@ nw_log *nw_log_create(nw_log_cfg *cfg);
 int nw_log_write(nw_log *log, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int nw_log_writev(nw_log *log, const char *fmt, va_list ap) __attribute__((format(printf, 2, 0)));
 
-/* wait until the lines logged before it are written (handed to the
- * kernel). any thread but the one of the writes; NULL for all the logs */
-void nw_log_flush(nw_log *log);
+/* wait until the lines logged before it, to any log, are written (handed
+ * to the kernel) */
+void nw_log_flush(void);
 
 /* write what is left and free the log; nw_log_default becomes NULL if it
  * was this one. no thread may log to it any more */
 void nw_log_release(nw_log *log);
-
-void nw_log_get_stats(nw_log *log, nw_log_stats *stats);
 
 /*
  * in a signal handler of a crash: write what is in the buffers of all the

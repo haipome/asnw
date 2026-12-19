@@ -47,15 +47,6 @@
 /* enough for the longest suffix: .YYYYMMDDHHMM.log */
 # define SUFFIX_MAX_LEN     32
 # define FATAL_MSG_MAX_LEN  4096
-/* the bytes of a block fit in 32 bits */
-# define MAX_BUFFER         (1024 * 1024 * 1024)
-
-/* what a block holds, in one word: the bytes taken, and the lines above
- * them, so that a place is taken and a line counted by one compare and
- * swap */
-# define USED_BYTES(used)   ((uint32_t)(used))
-# define USED_LINES(used)   ((used) >> 32)
-# define ONE_LINE           (1ULL << 32)
 
 nw_log *nw_log_default;
 int nw_log_levels = 0x1ff;
@@ -65,7 +56,7 @@ nw_log_on_fatal_cb nw_log_on_fatal;
  * of the writes takes the other */
 struct block {
     char *data;
-    /* the lines taken above, their bytes below, see USED_BYTES */
+    /* bytes taken */
     uint64_t used;
     /* threads that took a place and are copying into it */
     uint32_t writers;
@@ -85,12 +76,8 @@ struct nw_log {
     struct block blocks[2];
     struct block *active;
 
-    /* the stats, atomic */
-    uint64_t lines;
-    uint64_t bytes;
+    /* lines dropped, atomic: told in the file */
     uint64_t dropped;
-    uint64_t write_fails;
-    uint64_t rotate_fails;
 
     /* the thread of the writes', under list_lock */
     /* the file of now */
@@ -225,8 +212,6 @@ static void rotate_if_full(nw_log *log)
 
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (fd < 0) {
-        if (errno != ENOENT)
-            __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
         return;
     }
     int ret;
@@ -234,16 +219,13 @@ static void rotate_if_full(nw_log *log)
         ret = flock(fd, LOCK_EX);
     } while (ret < 0 && errno == EINTR);
     if (ret < 0) {
-        __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
         close(fd);
         return;
     }
     struct stat fs_fd;
     if (fstat(fd, &fs_fd) == 0 && stat(log->name, &fs) == 0 && fs_fd.st_dev == fs.st_dev &&
-            fs_fd.st_ino == fs.st_ino && (uint64_t)fs.st_size >= log->max_file_size) {
-        if (move_files(log) < 0)
-            __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
-    }
+            fs_fd.st_ino == fs.st_ino && (uint64_t)fs.st_size >= log->max_file_size)
+        move_files(log);
     close(fd);
 }
 
@@ -365,15 +347,13 @@ static void append(nw_log *log, const char *data, size_t size)
     if (size == 0)
         return;
     rotate_if_full(log);
+    /* a write that fails (disk full, permissions) loses its lines: the
+     * thread of the writes does not wait either */
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0664);
-    ssize_t n = -1;
-    if (fd >= 0) {
-        n = write_in_full(fd, data, size);
-        if (close(fd) < 0)
-            n = -1;
-    }
-    if (n < 0)
-        __atomic_add_fetch(&log->write_fails, 1, __ATOMIC_RELAXED);
+    if (fd < 0)
+        return;
+    write_in_full(fd, data, size);
+    close(fd);
 }
 
 /* "2026-12-19 12:34:56" */
@@ -402,10 +382,7 @@ static void write_buffer(nw_log *log, const struct timespec *now)
         if (i > 100)
             sched_yield();
     }
-    uint64_t used = __atomic_load_n(&b->used, __ATOMIC_ACQUIRE);
-    size_t size = USED_BYTES(used);
-    __atomic_add_fetch(&log->lines, USED_LINES(used), __ATOMIC_RELAXED);
-    __atomic_add_fetch(&log->bytes, size, __ATOMIC_RELAXED);
+    size_t size = __atomic_load_n(&b->used, __ATOMIC_ACQUIRE);
 
     /* a new minute, hour or day: what was taken before it to the old file */
     if (log->rotate != NW_LOG_ROTATE_BY_SIZE && now->tv_sec != log->name_sec) {
@@ -502,10 +479,10 @@ static void on_exit_writer(void)
     __atomic_store_n(&writer.stopping, true, __ATOMIC_RELEASE);
     wake_writer();
     pthread_join(writer.thread, NULL);
-    __atomic_store_n(&writer.running, false, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&writer.lock);
-    pthread_cond_broadcast(&writer.cond);
-    pthread_mutex_unlock(&writer.lock);
+    __atomic_store_n(&writer.running, false, __ATOMIC_SEQ_CST);
+    /* the lines of other threads between the last pass of the thread and
+     * now, which saw it running: those that come after see it is not */
+    pass();
 }
 
 /* once, at the first nw_log_create. without the thread (no eventfd, no
@@ -591,18 +568,19 @@ static int put(nw_log *log, const char *line, size_t size)
     }
     uint64_t used = __atomic_load_n(&b->used, __ATOMIC_RELAXED);
     do {
-        if (USED_BYTES(used) + size > log->block_size) {
+        if (used + size > log->block_size) {
             __atomic_fetch_sub(&b->writers, 1, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&log->dropped, 1, __ATOMIC_RELAXED);
             return -1;
         }
-    } while (!__atomic_compare_exchange_n(&b->used, &used, used + ONE_LINE + size, true, __ATOMIC_RELAXED,
-                __ATOMIC_RELAXED));
-    size_t at = USED_BYTES(used);
+    } while (!__atomic_compare_exchange_n(&b->used, &used, used + size, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    size_t at = used;
     memcpy(b->data + at, line, size);
     __atomic_fetch_sub(&b->writers, 1, __ATOMIC_SEQ_CST);
 
-    if (!__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE)) {
+    /* seq_cst, as the store of the exit: either the exit's last pass sees
+     * this line, or this load sees that the thread is gone */
+    if (!__atomic_load_n(&writer.running, __ATOMIC_SEQ_CST)) {
         /* no thread of the writes: at once, by this thread */
         struct timespec now;
         clock_gettime(CLOCK_REALTIME, &now);
@@ -747,8 +725,6 @@ nw_log *nw_log_create(nw_log_cfg *cfg)
     size_t buffer = cfg->buffer_size ? cfg->buffer_size : DEFAULT_BUFFER;
     if (buffer < MIN_BUFFER)
         buffer = MIN_BUFFER;
-    if (buffer > MAX_BUFFER)
-        buffer = MAX_BUFFER;
     log->block_size = buffer / 2;
     log->line_max = log->block_size < LINE_MAX_SIZE ? log->block_size : LINE_MAX_SIZE;
     log->base_name = strdup(cfg->path);
@@ -782,7 +758,7 @@ nw_log *nw_log_create(nw_log_cfg *cfg)
     return log;
 }
 
-void nw_log_flush(nw_log *log)
+void nw_log_flush(void)
 {
     if (!__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE)) {
         pass();
@@ -823,15 +799,6 @@ void nw_log_release(nw_log *log)
     log_free(log);
 }
 
-void nw_log_get_stats(nw_log *log, nw_log_stats *stats)
-{
-    stats->lines = __atomic_load_n(&log->lines, __ATOMIC_RELAXED);
-    stats->bytes = __atomic_load_n(&log->bytes, __ATOMIC_RELAXED);
-    stats->dropped = __atomic_load_n(&log->dropped, __ATOMIC_RELAXED);
-    stats->write_fails = __atomic_load_n(&log->write_fails, __ATOMIC_RELAXED);
-    stats->rotate_fails = __atomic_load_n(&log->rotate_fails, __ATOMIC_RELAXED);
-}
-
 /*
  * crashes
  */
@@ -840,9 +807,12 @@ void nw_log_flush_all_signal(void)
 {
     /* no lock, nothing changed: open, write and close only */
     for (nw_log *log = log_list; log; log = log->next) {
+        /* the block that is not active first: its lines are the older */
+        struct block *active = __atomic_load_n(&log->active, __ATOMIC_ACQUIRE);
+        struct block *order[2] = { active == &log->blocks[0] ? &log->blocks[1] : &log->blocks[0], active };
         for (int i = 0; i < 2; ++i) {
-            struct block *b = &log->blocks[i];
-            size_t size = USED_BYTES(__atomic_load_n(&b->used, __ATOMIC_ACQUIRE));
+            struct block *b = order[i];
+            size_t size = __atomic_load_n(&b->used, __ATOMIC_ACQUIRE);
             if (size > log->block_size)
                 size = log->block_size;
             if (size == 0)

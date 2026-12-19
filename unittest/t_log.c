@@ -135,7 +135,7 @@ static void test_lines(void)
     errno = EAGAIN;
     log_info("errno: %m");
     CHECK_EQ(errno, EAGAIN);
-    nw_log_flush(NULL);
+    nw_log_flush();
 
     char path[128];
     day_file(path, sizeof(path), "lines", time(NULL));
@@ -152,12 +152,6 @@ static void test_lines(void)
     CHECK(strstr(data, "info two\n") != NULL);
     CHECK(strstr(data, "not this one") == NULL);
     CHECK(strstr(data, strerror(EAGAIN)) != NULL);
-    nw_log_stats st;
-    nw_log_get_stats(log, &st);
-    CHECK_EQ(st.lines, 3);
-    CHECK_EQ(st.bytes, strlen(data));
-    CHECK_EQ(st.dropped, 0);
-    CHECK_EQ(st.write_fails, 0);
     free(data);
 
     /* the thread, no time */
@@ -171,7 +165,7 @@ static void test_lines(void)
     nw_log *bare = nw_log_create(&cfg);
     CHECK(bare != NULL);
     CHECK_EQ(nw_log_write(bare, "hello %d", 3), 0);
-    nw_log_flush(bare);
+    nw_log_flush();
     day_file(path, sizeof(path), "bare", time(NULL));
     data = read_file(path, NULL);
     char expect[64];
@@ -242,7 +236,7 @@ static void test_fatal(void)
     CHECK(strstr(fatal_message, "[fatal]") != NULL && strstr(fatal_message, "down 5") != NULL);
     log_exception("broken");
     CHECK_EQ(fatal_count, 2);
-    nw_log_flush(log);
+    nw_log_flush();
     char path[128];
     day_file(path, sizeof(path), "fatal", time(NULL));
     char *data = read_file(path, NULL);
@@ -257,12 +251,13 @@ static void test_fatal(void)
  * each line either in the file or counted as dropped */
 enum { THREADS = 8, LINES = 50000 };
 static nw_log *busy;
+static int refused_by[THREADS];
 
 static void *log_lines(void *arg)
 {
     int t = (int)(intptr_t)arg;
     for (int i = 0; i < LINES; ++i)
-        nw_log_write(busy, "t%d n%d %s", t, i, "some words to make the line of a usual length");
+        refused_by[t] += nw_log_write(busy, "t%d n%d %s", t, i, "some words to make the line of a usual length") < 0;
     return NULL;
 }
 
@@ -277,10 +272,10 @@ static void test_threads(void)
     for (int t = 0; t < THREADS; ++t)
         pthread_join(threads[t], NULL);
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    nw_log_flush(busy);
-    nw_log_stats st;
-    nw_log_get_stats(busy, &st);
-    CHECK_EQ(st.lines + st.dropped, THREADS * LINES);
+    nw_log_flush();
+    uint64_t refused = 0;
+    for (int t = 0; t < THREADS; ++t)
+        refused += refused_by[t];
 
     char path[128];
     day_file(path, sizeof(path), "threads", time(NULL));
@@ -306,11 +301,11 @@ static void test_threads(void)
         }
         p = end + 1;
     }
-    CHECK_EQ(lines, st.lines);
-    CHECK_EQ(told, st.dropped);
+    CHECK_EQ(told, refused);
+    CHECK_EQ(lines + told, THREADS * LINES);
     double sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
     fprintf(stderr, "%d threads, %d lines: %.3fs, %.0f ns a line, %llu dropped\n", THREADS, THREADS * LINES, sec,
-            sec * 1e9 / (THREADS * LINES), (unsigned long long)st.dropped);
+            sec * 1e9 / (THREADS * LINES), (unsigned long long)refused);
     free(data);
     nw_log_release(busy);
 }
@@ -321,15 +316,13 @@ static void test_one_thread(void)
     nw_log *log = create("one", NW_LOG_ROTATE_BY_DAY, 0);
     enum { N = 200000 };
     struct timespec t0, t1;
+    int refused = 0;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (int i = 0; i < N; ++i)
-        nw_log_write(log, "n%d %s", i, "some words to make the line of a usual length");
+        refused += nw_log_write(log, "n%d %s", i, "some words to make the line of a usual length") < 0;
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    nw_log_stats st;
-    nw_log_get_stats(log, &st);
     double sec = (t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
-    fprintf(stderr, "one thread, %d lines: %.0f ns a line, %llu dropped\n", N, sec * 1e9 / N,
-            (unsigned long long)st.dropped);
+    fprintf(stderr, "one thread, %d lines: %.0f ns a line, %d dropped\n", N, sec * 1e9 / N, refused);
     nw_log_release(log);
 }
 
@@ -347,15 +340,10 @@ static void test_full(void)
         refused += nw_log_write(log, "line %d %s", total, words) < 0;
         total++;
     }
-    nw_log_stats st;
-    nw_log_get_stats(log, &st);
-    CHECK(st.dropped > 0);
-    CHECK_EQ(st.dropped, refused);
-    nw_log_flush(log);
-    nw_log_get_stats(log, &st);
-    CHECK_EQ(st.lines + st.dropped, total);
+    CHECK(refused > 0);
+    nw_log_flush();
     CHECK_EQ(nw_log_write(log, "and then a line"), 0);
-    nw_log_flush(log);
+    nw_log_flush();
 
     char path[128];
     day_file(path, sizeof(path), "full", time(NULL));
@@ -370,8 +358,9 @@ static void test_full(void)
         notes++;
     }
     CHECK(notes > 0);
-    CHECK_EQ(told, st.dropped);
-    CHECK_EQ(count_lines(data), st.lines + notes + 1);
+    CHECK_EQ(told, refused);
+    /* the lines taken, a note for each write with drops, and the last one */
+    CHECK_EQ(count_lines(data), total - refused + notes + 1);
     CHECK(strstr(data, "and then a line\n") != NULL);
     free(data);
     nw_log_release(log);
@@ -389,7 +378,7 @@ static void test_long_line(void)
     for (int k = 0; k < 2; ++k) {
         nw_log *log = create(names[k], NW_LOG_ROTATE_BY_DAY, sizes[k]);
         CHECK_EQ(nw_log_write(log, "%s", big), 0);
-        nw_log_flush(log);
+        nw_log_flush();
         char path[128];
         day_file(path, sizeof(path), names[k], time(NULL));
         size_t size;
@@ -418,7 +407,7 @@ static void test_size_rotation(void)
     for (int round = 0; round < 10; ++round) {
         for (int i = 0; i < 100; ++i)
             nw_log_write(log, "round %d line %d of the rotation by size", round, i);
-        nw_log_flush(log);
+        nw_log_flush();
     }
     char name[160];
     for (int i = 0; i < 4; ++i) {
@@ -428,9 +417,6 @@ static void test_size_rotation(void)
             snprintf(name, sizeof(name), "%s/size.log", dir);
         CHECK(exists(name) == (i < 3));
     }
-    nw_log_stats st;
-    nw_log_get_stats(log, &st);
-    CHECK_EQ(st.rotate_fails, 0);
     nw_log_release(log);
 }
 
@@ -467,7 +453,7 @@ static void test_expire(void)
     nw_log *log = nw_log_create(&cfg);
     CHECK(log != NULL);
     nw_log_write(log, "a line");
-    nw_log_flush(log);
+    nw_log_flush();
     char name[160];
     snprintf(name, sizeof(name), "%s/exp.20000101.log", dir);
     CHECK(!exists(name));
