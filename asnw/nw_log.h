@@ -20,7 +20,7 @@
  * half full, and rotates and expires the files there.
  *
  *   nw_log_create        a log, and the thread of the writes the first time
- *   log_error ...        a line to nw_log_default, of the levels in nw_log_flag
+ *   log_error ...        a line to nw_log_default, of the levels in nw_log_levels
  *   nw_log_write         a line to a log of yours
  *   nw_log_flush         wait until what was logged is written
  *   nw_log_release       write what is left, and free the log
@@ -52,19 +52,19 @@
  */
 
 enum {
-    NW_LOG_SHIFT_BY_SIZE = 1,
-    NW_LOG_SHIFT_BY_MIN,
-    NW_LOG_SHIFT_BY_HOUR,
-    NW_LOG_SHIFT_BY_DAY,
+    NW_LOG_ROTATE_BY_SIZE = 1,
+    NW_LOG_ROTATE_BY_MINUTE,
+    NW_LOG_ROTATE_BY_HOUR,
+    NW_LOG_ROTATE_BY_DAY,
 };
 
 typedef struct nw_log_cfg {
     /* must: the start of the name of the files, "logs/app" */
     const char *path;
-    /* must: when a new file starts, NW_LOG_SHIFT_BY_... */
-    int shift;
+    /* must: when a new file starts, NW_LOG_ROTATE_BY_... */
+    int rotate;
     /* a file that reaches it in bytes goes on in a new one, 0 for no limit.
-     * must with NW_LOG_SHIFT_BY_SIZE */
+     * must with NW_LOG_ROTATE_BY_SIZE */
     size_t max_file_size;
     /* the files of a rotation by size that are kept, 0 for all */
     int max_file_count;
@@ -94,7 +94,7 @@ typedef struct nw_log_stats {
      * lines are lost, as the thread of the writes never waits either */
     uint64_t write_fails;
     /* rotations that failed: the lines went on in the old file */
-    uint64_t shift_fails;
+    uint64_t rotate_fails;
 } nw_log_stats;
 
 /* create a log, and start the thread of the writes the first time. cfg is
@@ -156,10 +156,10 @@ extern nw_log *nw_log_default;
 /* the levels of the macros, NW_LOG_FATAL | NW_LOG_ERROR ..., all by
  * default. it may be changed at any time, by any thread or a signal
  * handler (nw_log_level_up on SIGUSR1, say) */
-extern int nw_log_flag;
+extern int nw_log_levels;
 
 /* "fatal, error, info": the levels named, any case, by commas or spaces */
-int nw_log_read_flag(const char *str);
+int nw_log_parse_levels(const char *str);
 /* one level more (the next one off) or one less (the last one on) */
 void nw_log_level_up(void);
 void nw_log_level_down(void);
@@ -174,7 +174,7 @@ extern nw_log_on_fatal_cb nw_log_on_fatal;
 void nw_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void nw_log_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-# define nw_log_on(level) (__atomic_load_n(&nw_log_flag, __ATOMIC_RELAXED) & (level))
+# define nw_log_on(level) (__atomic_load_n(&nw_log_levels, __ATOMIC_RELAXED) & (level))
 
 # define loga(fmt, args...) nw_log_line(fmt, ##args)
 

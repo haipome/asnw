@@ -58,7 +58,7 @@
 # define ONE_LINE           (1ULL << 32)
 
 nw_log *nw_log_default;
-int nw_log_flag = 0x1ff;
+int nw_log_levels = 0x1ff;
 nw_log_on_fatal_cb nw_log_on_fatal;
 
 /* a half of the buffer: threads copy lines into the active one, the thread
@@ -73,7 +73,7 @@ struct block {
 
 struct nw_log {
     char *base_name;
-    int shift;
+    int rotate;
     size_t max_file_size;
     int max_file_count;
     int keep;
@@ -90,7 +90,7 @@ struct nw_log {
     uint64_t bytes;
     uint64_t dropped;
     uint64_t write_fails;
-    uint64_t shift_fails;
+    uint64_t rotate_fails;
 
     /* the thread of the writes', under list_lock */
     /* the file of now */
@@ -138,18 +138,18 @@ static struct {
  */
 
 /* time part of a file name: YYYYMMDD[HH[MM]], return its length */
-static size_t tm_stamp(char *str, size_t size, int type, const struct tm *t)
+static size_t time_stamp(char *str, size_t size, int type, const struct tm *t)
 {
     int n = 0;
     switch (type) {
-    case NW_LOG_SHIFT_BY_MIN:
+    case NW_LOG_ROTATE_BY_MINUTE:
         n = snprintf(str, size, "%04d%02d%02d%02d%02d",
                 t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour, t->tm_min);
         break;
-    case NW_LOG_SHIFT_BY_HOUR:
+    case NW_LOG_ROTATE_BY_HOUR:
         n = snprintf(str, size, "%04d%02d%02d%02d", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday, t->tm_hour);
         break;
-    case NW_LOG_SHIFT_BY_DAY:
+    case NW_LOG_ROTATE_BY_DAY:
         n = snprintf(str, size, "%04d%02d%02d", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday);
         break;
     default:
@@ -160,20 +160,20 @@ static size_t tm_stamp(char *str, size_t size, int type, const struct tm *t)
 }
 
 /* .YYYYMMDD.log, or .log by size */
-static void log_suffix(char *str, size_t size, int type, time_t sec)
+static void name_suffix(char *str, size_t size, int type, time_t sec)
 {
     size_t n = 0;
-    if (type != NW_LOG_SHIFT_BY_SIZE) {
+    if (type != NW_LOG_ROTATE_BY_SIZE) {
         struct tm t;
         localtime_r(&sec, &t);
         str[0] = '.';
-        n = 1 + tm_stamp(str + 1, size - 1, type, &t);
+        n = 1 + time_stamp(str + 1, size - 1, type, &t);
     }
     snprintf(str + n, size - n, ".log");
 }
 
 /* the file of a rotation: name, name.1, name.2 ... */
-static void shift_path(const char *name, char *path, size_t size, int index)
+static void rotated_path(const char *name, char *path, size_t size, int index)
 {
     if (index)
         snprintf(path, size, "%s.%d", name, index);
@@ -181,7 +181,7 @@ static void shift_path(const char *name, char *path, size_t size, int index)
         snprintf(path, size, "%s", name);
 }
 
-static int inner_shift_log(nw_log *log)
+static int move_files(nw_log *log)
 {
     if (log->max_file_count == 1)
         return unlink(log->name);
@@ -191,7 +191,7 @@ static int inner_shift_log(nw_log *log)
     int num = 0;
     if (log->max_file_count == 0) {
         for (int i = 0; ; ++i) {
-            shift_path(log->name, path, sizeof(path), i);
+            rotated_path(log->name, path, sizeof(path), i);
             if (access(path, F_OK) != 0)
                 break;
             ++num;
@@ -202,9 +202,9 @@ static int inner_shift_log(nw_log *log)
     /* stop at the first failure: if file i is not moved away, moving file
      * i - 1 would replace it */
     for (int i = num - 1; i >= 0; --i) {
-        shift_path(log->name, path, sizeof(path), i);
+        rotated_path(log->name, path, sizeof(path), i);
         if (access(path, F_OK) == 0) {
-            shift_path(log->name, new_path, sizeof(new_path), i + 1);
+            rotated_path(log->name, new_path, sizeof(new_path), i + 1);
             if (rename(path, new_path) < 0)
                 return -1;
         }
@@ -215,7 +215,7 @@ static int inner_shift_log(nw_log *log)
 /* a file that is full goes on in a new one. another log, maybe of another
  * process, may write the same file and rotate it at the same time: lock
  * it, and rotate only if it is still the file at this path, still full */
-static void shift_log(nw_log *log)
+static void rotate_if_full(nw_log *log)
 {
     if (log->max_file_size == 0)
         return;
@@ -226,7 +226,7 @@ static void shift_log(nw_log *log)
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CLOEXEC);
     if (fd < 0) {
         if (errno != ENOENT)
-            __atomic_add_fetch(&log->shift_fails, 1, __ATOMIC_RELAXED);
+            __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
         return;
     }
     int ret;
@@ -234,22 +234,22 @@ static void shift_log(nw_log *log)
         ret = flock(fd, LOCK_EX);
     } while (ret < 0 && errno == EINTR);
     if (ret < 0) {
-        __atomic_add_fetch(&log->shift_fails, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
         close(fd);
         return;
     }
     struct stat fs_fd;
     if (fstat(fd, &fs_fd) == 0 && stat(log->name, &fs) == 0 && fs_fd.st_dev == fs.st_dev &&
             fs_fd.st_ino == fs.st_ino && (uint64_t)fs.st_size >= log->max_file_size) {
-        if (inner_shift_log(log) < 0)
-            __atomic_add_fetch(&log->shift_fails, 1, __ATOMIC_RELAXED);
+        if (move_files(log) < 0)
+            __atomic_add_fetch(&log->rotate_fails, 1, __ATOMIC_RELAXED);
     }
     close(fd);
 }
 
 /* remove every file of this log whose time is not later than expire:
  * prefix.YYYYMMDD[HH[MM]].log[.index], in the directory of the log */
-static void inner_unlink_expire(nw_log *log, const char *expire, size_t stamp_len)
+static void remove_files_before(nw_log *log, const char *expire, size_t stamp_len)
 {
     char dir[PATH_MAX];
     const char *prefix = strrchr(log->base_name, '/');
@@ -304,21 +304,21 @@ static void inner_unlink_expire(nw_log *log, const char *expire, size_t stamp_le
 /* keep minutes, hours or days ago by calendar, not by seconds: a day of
  * daylight saving time has 23 or 25 hours. at most once a second, and the
  * directory only when the time of expiry moves on */
-static void unlink_expire(nw_log *log, time_t now)
+static void remove_expired(nw_log *log, time_t now)
 {
-    if (log->shift == NW_LOG_SHIFT_BY_SIZE || log->keep <= 0 || now == log->last_unlink)
+    if (log->rotate == NW_LOG_ROTATE_BY_SIZE || log->keep <= 0 || now == log->last_unlink)
         return;
     log->last_unlink = now;
 
     struct tm t;
     localtime_r(&now, &t);
     char current[sizeof(log->last_expire)];
-    tm_stamp(current, sizeof(current), log->shift, &t);
-    switch (log->shift) {
-    case NW_LOG_SHIFT_BY_MIN:
+    time_stamp(current, sizeof(current), log->rotate, &t);
+    switch (log->rotate) {
+    case NW_LOG_ROTATE_BY_MINUTE:
         t.tm_min -= log->keep;
         break;
-    case NW_LOG_SHIFT_BY_HOUR:
+    case NW_LOG_ROTATE_BY_HOUR:
         t.tm_hour -= log->keep;
         break;
     default:
@@ -329,13 +329,13 @@ static void unlink_expire(nw_log *log, time_t now)
     time_t expire_time = timegm(&t);
     gmtime_r(&expire_time, &t);
     char expire[sizeof(log->last_expire)];
-    size_t stamp_len = tm_stamp(expire, sizeof(expire), log->shift, &t);
+    size_t stamp_len = time_stamp(expire, sizeof(expire), log->rotate, &t);
 
     /* never the file of now */
     if (strcmp(expire, current) >= 0 || strcmp(expire, log->last_expire) == 0)
         return;
     strcpy(log->last_expire, expire);
-    inner_unlink_expire(log, expire, stamp_len);
+    remove_files_before(log, expire, stamp_len);
 }
 
 static ssize_t write_in_full(int fd, const void *buf, size_t size)
@@ -360,15 +360,15 @@ static ssize_t write_in_full(int fd, const void *buf, size_t size)
 
 /* to the end of the file of now: one write in append mode, so that the
  * lines of other writers of the file are not mixed in */
-static void append(nw_log *log, const char *data, size_t len)
+static void append(nw_log *log, const char *data, size_t size)
 {
-    if (len == 0)
+    if (size == 0)
         return;
-    shift_log(log);
+    rotate_if_full(log);
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0664);
     ssize_t n = -1;
     if (fd >= 0) {
-        n = write_in_full(fd, data, len);
+        n = write_in_full(fd, data, size);
         if (close(fd) < 0)
             n = -1;
     }
@@ -390,7 +390,7 @@ static void time_str(char *str, size_t size, time_t sec)
 
 /* take the active block, and write what is in it. under list_lock, by the
  * thread of the writes (or by the one that logs, when it does not run) */
-static void write_log(nw_log *log, const struct timespec *now)
+static void write_buffer(nw_log *log, const struct timespec *now)
 {
     struct block *b = __atomic_load_n(&log->active, __ATOMIC_SEQ_CST);
     struct block *other = b == &log->blocks[0] ? &log->blocks[1] : &log->blocks[0];
@@ -403,23 +403,23 @@ static void write_log(nw_log *log, const struct timespec *now)
             sched_yield();
     }
     uint64_t used = __atomic_load_n(&b->used, __ATOMIC_ACQUIRE);
-    size_t len = USED_BYTES(used);
+    size_t size = USED_BYTES(used);
     __atomic_add_fetch(&log->lines, USED_LINES(used), __ATOMIC_RELAXED);
-    __atomic_add_fetch(&log->bytes, len, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&log->bytes, size, __ATOMIC_RELAXED);
 
     /* a new minute, hour or day: what was taken before it to the old file */
-    if (log->shift != NW_LOG_SHIFT_BY_SIZE && now->tv_sec != log->name_sec) {
+    if (log->rotate != NW_LOG_ROTATE_BY_SIZE && now->tv_sec != log->name_sec) {
         log->name_sec = now->tv_sec;
         char suffix[SUFFIX_MAX_LEN];
-        log_suffix(suffix, sizeof(suffix), log->shift, now->tv_sec);
+        name_suffix(suffix, sizeof(suffix), log->rotate, now->tv_sec);
         char *old_suffix = log->name + strlen(log->base_name);
         if (strcmp(old_suffix, suffix) != 0) {
-            append(log, b->data, len);
-            len = 0;
+            append(log, b->data, size);
+            size = 0;
             strcpy(old_suffix, suffix);
         }
     }
-    append(log, b->data, len);
+    append(log, b->data, size);
     __atomic_store_n(&b->used, 0, __ATOMIC_RELEASE);
 
     /* lines were dropped since the last time: say so, now that there is room */
@@ -433,7 +433,7 @@ static void write_log(nw_log *log, const struct timespec *now)
             append(log, line, n);
         log->dropped_told = dropped;
     }
-    unlink_expire(log, now->tv_sec);
+    remove_expired(log, now->tv_sec);
 }
 
 /* all the logs, once; and nw_log_flush told when done */
@@ -447,7 +447,7 @@ static void pass(void)
     clock_gettime(CLOCK_REALTIME, &now);
     pthread_mutex_lock(&list_lock);
     for (nw_log *log = log_list; log; log = log->next)
-        write_log(log, &now);
+        write_buffer(log, &now);
     pthread_mutex_unlock(&list_lock);
 
     pthread_mutex_lock(&writer.lock);
@@ -578,7 +578,7 @@ static int format_line(nw_log *log, char *buf, size_t size, int err, const char 
 }
 
 /* a place in the active block, and the line copied there; or dropped */
-static int put(nw_log *log, const char *line, size_t len)
+static int put(nw_log *log, const char *line, size_t size)
 {
     struct block *b;
     for (;;) {
@@ -591,15 +591,15 @@ static int put(nw_log *log, const char *line, size_t len)
     }
     uint64_t used = __atomic_load_n(&b->used, __ATOMIC_RELAXED);
     do {
-        if (USED_BYTES(used) + len > log->block_size) {
+        if (USED_BYTES(used) + size > log->block_size) {
             __atomic_fetch_sub(&b->writers, 1, __ATOMIC_SEQ_CST);
             __atomic_add_fetch(&log->dropped, 1, __ATOMIC_RELAXED);
             return -1;
         }
-    } while (!__atomic_compare_exchange_n(&b->used, &used, used + ONE_LINE + len, true, __ATOMIC_RELAXED,
+    } while (!__atomic_compare_exchange_n(&b->used, &used, used + ONE_LINE + size, true, __ATOMIC_RELAXED,
                 __ATOMIC_RELAXED));
     size_t at = USED_BYTES(used);
-    memcpy(b->data + at, line, len);
+    memcpy(b->data + at, line, size);
     __atomic_fetch_sub(&b->writers, 1, __ATOMIC_SEQ_CST);
 
     if (!__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE)) {
@@ -607,9 +607,9 @@ static int put(nw_log *log, const char *line, size_t len)
         struct timespec now;
         clock_gettime(CLOCK_REALTIME, &now);
         pthread_mutex_lock(&list_lock);
-        write_log(log, &now);
+        write_buffer(log, &now);
         pthread_mutex_unlock(&list_lock);
-    } else if (at < log->block_size / 2 && at + len >= log->block_size / 2) {
+    } else if (at < log->block_size / 2 && at + size >= log->block_size / 2) {
         /* the one that fills the first half says so, once a block */
         wake_writer();
     }
@@ -638,14 +638,14 @@ int nw_log_writev(nw_log *log, const char *fmt, va_list ap)
 
     char stack[STACK_LINE];
     char *line = stack;
-    int len = format_line(log, stack, sizeof(stack), err, fmt, ap);
-    if (len < 0) {
+    int full = format_line(log, stack, sizeof(stack), err, fmt, ap);
+    if (full < 0) {
         errno = err;
         return -1;
     }
     /* the most a line may have, its '\n' left out */
     size_t max = log->line_max - 1;
-    size_t n = (size_t)len;
+    size_t n = (size_t)full;
     if (n >= sizeof(stack)) {
         /* too big for the stack: on the heap, cut at max */
         if (n > max)
@@ -657,7 +657,7 @@ int nw_log_writev(nw_log *log, const char *fmt, va_list ap)
             return -1;
         }
         format_line(log, line, n + 1, err, fmt, ap);
-        if ((size_t)len > max)
+        if ((size_t)full > max)
             memcpy(line + n - 3, "...", 3);
     }
     line[n] = '\n';
@@ -677,7 +677,7 @@ int nw_log_write(nw_log *log, const char *fmt, ...)
     return ret;
 }
 
-static void line_v(const char *fmt, va_list ap)
+static void default_writev(const char *fmt, va_list ap)
 {
     nw_log *log = __atomic_load_n(&nw_log_default, __ATOMIC_ACQUIRE);
     if (log) {
@@ -693,7 +693,7 @@ void nw_log_line(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    line_v(fmt, ap);
+    default_writev(fmt, ap);
     va_end(ap);
 }
 
@@ -702,7 +702,7 @@ void nw_log_fatal(const char *fmt, ...)
     int err = errno;
     va_list ap;
     va_start(ap, fmt);
-    line_v(fmt, ap);
+    default_writev(fmt, ap);
     va_end(ap);
     if (nw_log_on_fatal) {
         char msg[FATAL_MSG_MAX_LEN];
@@ -730,15 +730,15 @@ static void log_free(nw_log *log)
 
 nw_log *nw_log_create(nw_log_cfg *cfg)
 {
-    if (cfg->path == NULL || cfg->path[0] == 0 || cfg->shift < NW_LOG_SHIFT_BY_SIZE ||
-            cfg->shift > NW_LOG_SHIFT_BY_DAY || (cfg->shift == NW_LOG_SHIFT_BY_SIZE && cfg->max_file_size == 0) ||
+    if (cfg->path == NULL || cfg->path[0] == 0 || cfg->rotate < NW_LOG_ROTATE_BY_SIZE ||
+            cfg->rotate > NW_LOG_ROTATE_BY_DAY || (cfg->rotate == NW_LOG_ROTATE_BY_SIZE && cfg->max_file_size == 0) ||
             cfg->max_file_count < 0 || cfg->keep < 0)
         return NULL;
 
     nw_log *log = calloc(1, sizeof(nw_log));
     if (log == NULL)
         return NULL;
-    log->shift = cfg->shift;
+    log->rotate = cfg->rotate;
     log->max_file_size = cfg->max_file_size;
     log->max_file_count = cfg->max_file_count;
     log->keep = cfg->keep;
@@ -764,7 +764,7 @@ nw_log *nw_log_create(nw_log_cfg *cfg)
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     char suffix[SUFFIX_MAX_LEN];
-    log_suffix(suffix, sizeof(suffix), log->shift, now.tv_sec);
+    name_suffix(suffix, sizeof(suffix), log->rotate, now.tv_sec);
     sprintf(log->name, "%s%s", log->base_name, suffix);
     log->name_sec = now.tv_sec;
     int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0664);
@@ -818,7 +818,7 @@ void nw_log_release(nw_log *log)
      * left, by this thread */
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
-    write_log(log, &now);
+    write_buffer(log, &now);
     pthread_mutex_unlock(&list_lock);
     log_free(log);
 }
@@ -829,7 +829,7 @@ void nw_log_get_stats(nw_log *log, nw_log_stats *stats)
     stats->bytes = __atomic_load_n(&log->bytes, __ATOMIC_RELAXED);
     stats->dropped = __atomic_load_n(&log->dropped, __ATOMIC_RELAXED);
     stats->write_fails = __atomic_load_n(&log->write_fails, __ATOMIC_RELAXED);
-    stats->shift_fails = __atomic_load_n(&log->shift_fails, __ATOMIC_RELAXED);
+    stats->rotate_fails = __atomic_load_n(&log->rotate_fails, __ATOMIC_RELAXED);
 }
 
 /*
@@ -842,15 +842,15 @@ void nw_log_flush_all_signal(void)
     for (nw_log *log = log_list; log; log = log->next) {
         for (int i = 0; i < 2; ++i) {
             struct block *b = &log->blocks[i];
-            size_t len = USED_BYTES(__atomic_load_n(&b->used, __ATOMIC_ACQUIRE));
-            if (len > log->block_size)
-                len = log->block_size;
-            if (len == 0)
+            size_t size = USED_BYTES(__atomic_load_n(&b->used, __ATOMIC_ACQUIRE));
+            if (size > log->block_size)
+                size = log->block_size;
+            if (size == 0)
                 continue;
             int fd = open(log->name, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0664);
             if (fd < 0)
                 continue;
-            write_in_full(fd, b->data, len);
+            write_in_full(fd, b->data, size);
             close(fd);
         }
     }
@@ -890,13 +890,13 @@ void nw_log_backtrace_signal(nw_log *log)
  * levels
  */
 
-int nw_log_read_flag(const char *str)
+int nw_log_parse_levels(const char *str)
 {
     static const char *const names[] = { "fatal", "error", "warn", "info", "notice", "debug", "trace",
         "user1", "user2" };
     if (str == NULL)
         return 0;
-    int flag = 0;
+    int levels = 0;
     const char *p = str;
     while (*p) {
         while (*p && (isspace((unsigned char)*p) || *p == ','))
@@ -904,27 +904,27 @@ int nw_log_read_flag(const char *str)
         const char *start = p;
         while (*p && !isspace((unsigned char)*p) && *p != ',')
             ++p;
-        size_t len = p - start;
-        for (size_t i = 0; len && i < sizeof(names) / sizeof(names[0]); ++i) {
-            if (strlen(names[i]) == len && strncasecmp(start, names[i], len) == 0)
-                flag |= 1 << i;
+        size_t size = p - start;
+        for (size_t i = 0; size && i < sizeof(names) / sizeof(names[0]); ++i) {
+            if (strlen(names[i]) == size && strncasecmp(start, names[i], size) == 0)
+                levels |= 1 << i;
         }
     }
-    return flag;
+    return levels;
 }
 
 /* compare and swap: when several threads change the level at once, each
  * call still moves it one level */
 void nw_log_level_up(void)
 {
-    int flag = __atomic_load_n(&nw_log_flag, __ATOMIC_RELAXED);
+    int levels = __atomic_load_n(&nw_log_levels, __ATOMIC_RELAXED);
     for (;;) {
         int i = 0;
-        while (i <= 8 && (flag & (1 << i)))
+        while (i <= 8 && (levels & (1 << i)))
             ++i;
         if (i > 8)
             return;
-        if (__atomic_compare_exchange_n(&nw_log_flag, &flag, flag | (1 << i), false, __ATOMIC_RELAXED,
+        if (__atomic_compare_exchange_n(&nw_log_levels, &levels, levels | (1 << i), false, __ATOMIC_RELAXED,
                     __ATOMIC_RELAXED))
             return;
     }
@@ -932,14 +932,14 @@ void nw_log_level_up(void)
 
 void nw_log_level_down(void)
 {
-    int flag = __atomic_load_n(&nw_log_flag, __ATOMIC_RELAXED);
+    int levels = __atomic_load_n(&nw_log_levels, __ATOMIC_RELAXED);
     for (;;) {
         int i = 8;
-        while (i >= 0 && !(flag & (1 << i)))
+        while (i >= 0 && !(levels & (1 << i)))
             --i;
         if (i < 0)
             return;
-        if (__atomic_compare_exchange_n(&nw_log_flag, &flag, flag & ~(1 << i), false, __ATOMIC_RELAXED,
+        if (__atomic_compare_exchange_n(&nw_log_levels, &levels, levels & ~(1 << i), false, __ATOMIC_RELAXED,
                     __ATOMIC_RELAXED))
             return;
     }

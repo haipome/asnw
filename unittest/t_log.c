@@ -48,14 +48,14 @@ static void day_file(char *path, size_t size, const char *name, time_t sec)
     snprintf(path, size, "%s/%s.%04d%02d%02d.log", dir, name, t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
 }
 
-static nw_log *create(const char *name, int shift, size_t buffer_size)
+static nw_log *create(const char *name, int rotate, size_t buffer_size)
 {
     char path[128];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     nw_log_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.shift = shift;
+    cfg.rotate = rotate;
     cfg.buffer_size = buffer_size;
     nw_log *log = nw_log_create(&cfg);
     CHECK(log != NULL);
@@ -80,7 +80,7 @@ static void test_exit_and_crash(void)
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
-        nw_log_default = create("exit", NW_LOG_SHIFT_BY_DAY, 0);
+        nw_log_default = create("exit", NW_LOG_ROTATE_BY_DAY, 0);
         log_info("before exit");
         exit(0);
     }
@@ -97,7 +97,7 @@ static void test_exit_and_crash(void)
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
-        nw_log_default = create("crash", NW_LOG_SHIFT_BY_DAY, 0);
+        nw_log_default = create("crash", NW_LOG_ROTATE_BY_DAY, 0);
         struct sigaction sa;
         memset(&sa, 0, sizeof(sa));
         sa.sa_handler = crash_handler;
@@ -123,9 +123,9 @@ static void test_exit_and_crash(void)
 
 static void test_lines(void)
 {
-    nw_log *log = create("lines", NW_LOG_SHIFT_BY_DAY, 0);
+    nw_log *log = create("lines", NW_LOG_ROTATE_BY_DAY, 0);
     nw_log_default = log;
-    nw_log_flag = NW_LOG_ERROR | NW_LOG_INFO;
+    nw_log_levels = NW_LOG_ERROR | NW_LOG_INFO;
     log_error("error %d", 1);
     log_debug("not this one");
     log_info("info %s", "two");
@@ -162,7 +162,7 @@ static void test_lines(void)
     nw_log_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.shift = NW_LOG_SHIFT_BY_DAY;
+    cfg.rotate = NW_LOG_ROTATE_BY_DAY;
     cfg.no_timestamp = true;
     cfg.thread_id = true;
     nw_log *bare = nw_log_create(&cfg);
@@ -178,7 +178,7 @@ static void test_lines(void)
     nw_log_release(bare);
 
     /* release: what is left is written, and the macros go to stderr */
-    nw_log_flag = 0x1ff;
+    nw_log_levels = 0x1ff;
     log_notice("the last one");
     nw_log_release(log);
     CHECK(nw_log_default == NULL);
@@ -190,30 +190,30 @@ static void test_lines(void)
     /* a bad cfg */
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.shift = NW_LOG_SHIFT_BY_SIZE;
+    cfg.rotate = NW_LOG_ROTATE_BY_SIZE;
     CHECK(nw_log_create(&cfg) == NULL);
-    cfg.shift = 9;
+    cfg.rotate = 9;
     CHECK(nw_log_create(&cfg) == NULL);
-    cfg.shift = NW_LOG_SHIFT_BY_DAY;
+    cfg.rotate = NW_LOG_ROTATE_BY_DAY;
     cfg.path = "/nonexistent-dir/app";
     CHECK(nw_log_create(&cfg) == NULL);
 }
 
 static void test_levels(void)
 {
-    CHECK_EQ(nw_log_read_flag("fatal, ERROR  info,user2"), NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_INFO | NW_LOG_USER2);
-    CHECK_EQ(nw_log_read_flag("nothing"), 0);
-    nw_log_flag = NW_LOG_FATAL;
+    CHECK_EQ(nw_log_parse_levels("fatal, ERROR  info,user2"), NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_INFO | NW_LOG_USER2);
+    CHECK_EQ(nw_log_parse_levels("nothing"), 0);
+    nw_log_levels = NW_LOG_FATAL;
     nw_log_level_up();
-    CHECK_EQ(nw_log_flag, NW_LOG_FATAL | NW_LOG_ERROR);
+    CHECK_EQ(nw_log_levels, NW_LOG_FATAL | NW_LOG_ERROR);
     nw_log_level_down();
     nw_log_level_down();
-    CHECK_EQ(nw_log_flag, 0);
+    CHECK_EQ(nw_log_levels, 0);
     nw_log_level_down();
-    CHECK_EQ(nw_log_flag, 0);
-    nw_log_flag = 0x1ff;
+    CHECK_EQ(nw_log_levels, 0);
+    nw_log_levels = 0x1ff;
     nw_log_level_up();
-    CHECK_EQ(nw_log_flag, 0x1ff);
+    CHECK_EQ(nw_log_levels, 0x1ff);
 }
 
 static int fatal_count;
@@ -231,7 +231,7 @@ static int on_fatal(const char *fmt, ...)
 
 static void test_fatal(void)
 {
-    nw_log *log = create("fatal", NW_LOG_SHIFT_BY_DAY, 0);
+    nw_log *log = create("fatal", NW_LOG_ROTATE_BY_DAY, 0);
     nw_log_default = log;
     nw_log_on_fatal = on_fatal;
     log_fatal("down %d", 5);
@@ -265,7 +265,7 @@ static void *log_lines(void *arg)
 
 static void test_threads(void)
 {
-    busy = create("threads", NW_LOG_SHIFT_BY_DAY, 0);
+    busy = create("threads", NW_LOG_ROTATE_BY_DAY, 0);
     pthread_t threads[THREADS];
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -315,7 +315,7 @@ static void test_threads(void)
 static void test_one_thread(void)
 {
     /* the cost of a line to the one that logs it */
-    nw_log *log = create("one", NW_LOG_SHIFT_BY_DAY, 0);
+    nw_log *log = create("one", NW_LOG_ROTATE_BY_DAY, 0);
     enum { N = 200000 };
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -334,7 +334,7 @@ static void test_full(void)
 {
     /* a buffer of 64 KB, two halves of 32: a burst over it is dropped,
      * counted, told in the file, and the one that logs does not wait */
-    nw_log *log = create("full", NW_LOG_SHIFT_BY_DAY, 1);
+    nw_log *log = create("full", NW_LOG_ROTATE_BY_DAY, 1);
     /* lines of 8 KB, four a half: the thread of the writes, woken at each
      * half, falls behind sooner or later */
     static char words[8 * 1024];
@@ -384,7 +384,7 @@ static void test_long_line(void)
     size_t limits[2] = { 64 * 1024, 32 * 1024 };
     const char *names[2] = { "long", "long_small" };
     for (int k = 0; k < 2; ++k) {
-        nw_log *log = create(names[k], NW_LOG_SHIFT_BY_DAY, sizes[k]);
+        nw_log *log = create(names[k], NW_LOG_ROTATE_BY_DAY, sizes[k]);
         CHECK_EQ(nw_log_write(log, "%s", big), 0);
         nw_log_flush(log);
         char path[128];
@@ -407,7 +407,7 @@ static void test_size_rotation(void)
     nw_log_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.shift = NW_LOG_SHIFT_BY_SIZE;
+    cfg.rotate = NW_LOG_ROTATE_BY_SIZE;
     cfg.max_file_size = 10000;
     cfg.max_file_count = 3;
     nw_log *log = nw_log_create(&cfg);
@@ -427,7 +427,7 @@ static void test_size_rotation(void)
     }
     nw_log_stats st;
     nw_log_get_stats(log, &st);
-    CHECK_EQ(st.shift_fails, 0);
+    CHECK_EQ(st.rotate_fails, 0);
     nw_log_release(log);
 }
 
@@ -459,7 +459,7 @@ static void test_expire(void)
     nw_log_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.shift = NW_LOG_SHIFT_BY_DAY;
+    cfg.rotate = NW_LOG_ROTATE_BY_DAY;
     cfg.keep = 2;
     nw_log *log = nw_log_create(&cfg);
     CHECK(log != NULL);
@@ -482,7 +482,7 @@ static void test_fork_exit(void)
 {
     /* a child of a process with logs may exit: its atexit handler does not
      * wait for a thread that is not there */
-    nw_log *log = create("parent", NW_LOG_SHIFT_BY_DAY, 0);
+    nw_log *log = create("parent", NW_LOG_ROTATE_BY_DAY, 0);
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0)
