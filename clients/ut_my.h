@@ -9,6 +9,10 @@
 # include <stdint.h>
 # include <mysql.h>
 
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "nw_dns.h"
+
 /*
  * as clients/ut_pg.h, for MySQL and MariaDB servers, with the client library
  * of MariaDB (libmariadb, "Connector/C"), whose calls have a form that does
@@ -129,6 +133,47 @@ typedef struct ut_my_stats {
     uint32_t held;
     uint32_t waiting;
 } ut_my_stats;
+
+/* a query or an acquire, inside the pool */
+struct ut_my_request;
+
+/* the fields are for reading only */
+struct ut_my_conn {
+    /* first: the watcher leads back to the connection */
+    ev_io io;
+    ut_my_pool *pool;
+    MYSQL *mysql;
+    int state;
+    int op;
+    struct ut_my_request *query;
+    /* the query as sent, its ? replaced */
+    char *text;
+    /* the first result */
+    MYSQL_RES *res;
+    uint64_t affected_rows;
+    uint64_t insert_id;
+    /* the timeout of the query on it or of the connect, or when to connect
+     * again */
+    nw_timer timer;
+    nw_dns_query *dns;
+    bool held;
+    bool lost;
+    char hostaddr[INET6_ADDRSTRLEN];
+};
+
+struct ut_my_pool {
+    struct ev_loop *loop;
+    ut_my_cfg cfg;
+    /* the host to look up, NULL if there is none */
+    bool lookup;
+    ut_my_conn *conns;
+    struct ut_my_request *head;
+    struct ut_my_request *tail;
+    uint32_t waiting;
+    nw_timer tick;
+    nw_timer kick;
+    bool releasing;
+};
 
 /* create the pool and start connecting. cfg and its strings are copied.
  * return NULL if host or user is missing, or memory runs out */

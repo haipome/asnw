@@ -9,6 +9,10 @@
 # include <stdint.h>
 # include <libpq-fe.h>
 
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "nw_dns.h"
+
 /*
  * a pool is a few connections to one server, each watched on the loop of
  * the thread that created the pool, where everything of it happens: the
@@ -119,6 +123,50 @@ typedef struct ut_pg_stats {
     uint32_t held;
     uint32_t waiting;
 } ut_pg_stats;
+
+/* a query or an acquire, inside the pool */
+struct ut_pg_request;
+
+/* the fields are for reading only */
+struct ut_pg_conn {
+    /* first: the watcher leads back to the connection */
+    ev_io io;
+    ut_pg_pool *pool;
+    PGconn *conn;
+    int state;
+    struct ut_pg_request *query;
+    /* the first result of the query */
+    PGresult *result;
+    /* the timeout of the query on it, or when to connect again: never both */
+    nw_timer timer;
+    nw_dns_query *dns;
+    /* acquired; and, broken since, so that its transaction is gone */
+    bool held;
+    bool lost;
+    char hostaddr[INET6_ADDRSTRLEN];
+};
+
+struct ut_pg_pool {
+    struct ev_loop *loop;
+    ut_pg_cfg cfg;
+    /* the options of the conninfo that are set, as PQconnectStartParams
+     * takes them, with room for hostaddr and the NULL at the end */
+    PQconninfoOption *options;
+    const char **keywords;
+    const char **values;
+    int count;
+    /* the host to look up, NULL if there is none to look up */
+    const char *host;
+    ut_pg_conn *conns;
+    struct ut_pg_request *head;
+    struct ut_pg_request *tail;
+    uint32_t waiting;
+    nw_timer tick;
+    /* hands what waits to the free connections, in the next turn of the
+     * loop: a callback is never called from inside a call of the caller */
+    nw_timer kick;
+    bool releasing;
+};
 
 /* create the pool and start connecting. cfg is copied. return NULL if the
  * conninfo can't be parsed or memory runs out */

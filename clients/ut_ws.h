@@ -9,6 +9,10 @@
 # include <stdint.h>
 # include <stddef.h>
 # include <stdbool.h>
+# include <zlib.h>
+
+# include "nw_clt.h"
+# include "nw_timer.h"
 
 /*
  * a client keeps one connection to the server of its url, on the loop of the
@@ -73,21 +77,80 @@ typedef struct ut_ws_cfg {
     double reconnect;
 } ut_ws_cfg;
 
-/* privdata is the one given to ut_ws_create, in every callback */
+/* the privdata given to ut_ws_create is ws->privdata in the callbacks */
 typedef struct ut_ws_type {
     /* optional: the handshake is done, messages may be sent. protocol is the
      * subprotocol the server chose, or NULL */
-    void (*on_open)(ut_ws *ws, const char *protocol, void *privdata);
+    void (*on_open)(ut_ws *ws, const char *protocol);
     /* must: data is only valid during the call; a text message is '\0'
      * terminated too */
-    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size, void *privdata);
+    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size);
     /* optional: the connection that on_open told of is over: messages can't
      * be sent until the next on_open */
-    void (*on_close)(ut_ws *ws, int code, const char *reason, void *privdata);
+    void (*on_close)(ut_ws *ws, int code, const char *reason);
     /* optional: what went wrong, for the log: a server that can't be reached,
      * a handshake refused, the protocol broken, no answer in time */
-    void (*on_error)(ut_ws *ws, const char *message, void *privdata);
+    void (*on_error)(ut_ws *ws, const char *message);
 } ut_ws_type;
+
+/* the fields are for reading only */
+struct ut_ws {
+    nw_clt *clt;
+    ut_ws_cfg cfg;
+    ut_ws_type type;
+    /* the one given to ut_ws_create */
+    void *privdata;
+    /* what the url gave */
+    char *host;
+    char *path;
+    int port;
+    char *protocol;
+    char **headers;
+    int state;
+    /* ut_ws_stop: stay closed */
+    bool stopped;
+    /* the connection is dropped on purpose: connect again after reconnect */
+    bool restart;
+    /* on_open was called for this connection */
+    bool opened;
+    char accept[32];
+    char *chosen;
+    /* permessage-deflate agreed on; the server compresses each message on
+     * its own */
+    bool deflate;
+    bool server_no_takeover;
+    z_stream inflater;
+    bool inflater_ready;
+    z_stream deflater;
+    bool deflater_ready;
+    /* what decode_pkg found wrong, for on_recv_pkg to act on */
+    char error[96];
+    /* the frame decode_pkg found */
+    uint32_t header_size;
+    uint32_t payload_size;
+    /* the message being put together */
+    uint8_t *msg;
+    size_t msg_size;
+    size_t msg_cap;
+    uint8_t msg_opcode;
+    bool msg_deflated;
+    bool in_message;
+    uint8_t *inflated;
+    size_t inflated_cap;
+    /* where frames are put together to be sent */
+    uint8_t *out;
+    size_t out_cap;
+    uint8_t *deflated;
+    size_t deflated_cap;
+    uint8_t random[256];
+    size_t random_left;
+    nw_timer ping_timer;
+    /* the handshake, a close to be answered, or when to connect again */
+    nw_timer timer;
+    double last_heard;
+    int close_code;
+    char close_reason[128];
+};
 
 /* return NULL if the url is not ws://, a must callback is missing, or memory
  * runs out. cfg, its strings and type are copied. nothing is connected yet */

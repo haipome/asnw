@@ -20,18 +20,18 @@
 # define DEFAULT_BODY_SIZE        (16 * 1024 * 1024)
 
 /* a socket of libcurl, watched on the loop */
-typedef struct sock {
+typedef struct ut_http_sock {
     /* first: the watcher leads back to the socket */
     ev_io io;
     ut_http *h;
     curl_socket_t fd;
-    struct sock *prev;
-    struct sock *next;
+    struct ut_http_sock *prev;
+    struct ut_http_sock *next;
 } sock;
 
-typedef struct request {
-    struct request *prev;
-    struct request *next;
+typedef struct ut_http_request {
+    struct ut_http_request *prev;
+    struct ut_http_request *next;
     ut_http *h;
     CURL *easy;
     struct curl_slist *headers;
@@ -50,18 +50,6 @@ typedef struct request {
     char error[CURL_ERROR_SIZE];
 } request;
 
-struct ut_http {
-    struct ev_loop *loop;
-    CURLM *multi;
-    ut_http_cfg cfg;
-    char *ca_file;
-    /* the one timer libcurl asks for */
-    nw_timer timer;
-    request *requests;
-    sock *socks;
-    uint32_t in_flight;
-    bool releasing;
-};
 
 static pthread_once_t global_once = PTHREAD_ONCE_INIT;
 static CURLcode global_result;

@@ -24,8 +24,8 @@ enum { DOWN, START, RESOLVING, CONNECTING, IDLE, BUSY };
 enum { QUERY, ACQUIRE };
 
 /* a query, or an acquire, that waits or is on a connection */
-typedef struct request {
-    struct request *next;
+typedef struct ut_pg_request {
+    struct ut_pg_request *next;
     int kind;
     char *sql;
     int nparams;
@@ -38,46 +38,7 @@ typedef struct request {
     double deadline;
 } request;
 
-struct ut_pg_conn {
-    /* first: the watcher leads back to the connection */
-    ev_io io;
-    ut_pg_pool *pool;
-    PGconn *conn;
-    int state;
-    request *query;
-    /* the first result of the query */
-    PGresult *result;
-    /* the timeout of the query on it, or when to connect again: never both */
-    nw_timer timer;
-    nw_dns_query *dns;
-    /* acquired; and, broken since, so that its transaction is gone */
-    bool held;
-    bool lost;
-    char hostaddr[INET6_ADDRSTRLEN];
-};
 
-struct ut_pg_pool {
-    struct ev_loop *loop;
-    ut_pg_cfg cfg;
-    /* the options of the conninfo that are set, as PQconnectStartParams
-     * takes them, with room for hostaddr and the NULL at the end */
-    PQconninfoOption *options;
-    const char **keywords;
-    const char **values;
-    int count;
-    /* the host to look up, NULL if there is none to look up */
-    const char *host;
-    ut_pg_conn *conns;
-    request *head;
-    request *tail;
-    uint32_t waiting;
-    nw_timer tick;
-    /* hands what waits to the free connections, in the next turn of the
-     * loop: a callback is never called from inside a call of the caller */
-    nw_timer kick;
-    bool releasing;
-    ut_pg_stats stats;
-};
 
 static void conn_connect(ut_pg_conn *c);
 static void conn_next(ut_pg_conn *c);
@@ -664,7 +625,7 @@ void ut_pg_conn_release(ut_pg_conn *c)
 
 void ut_pg_get_stats(ut_pg_pool *pool, ut_pg_stats *stats)
 {
-    *stats = pool->stats;
+    memset(stats, 0, sizeof(*stats));
     stats->size = pool->cfg.size;
     stats->up = stats->busy = stats->held = 0;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {

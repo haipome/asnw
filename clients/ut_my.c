@@ -28,8 +28,8 @@ enum { DOWN, START, RESOLVING, CONNECTING, IDLE, BUSY };
 enum { OP_NONE, OP_CONNECT, OP_QUERY, OP_STORE, OP_NEXT, OP_STORE_MORE };
 enum { QUERY, ACQUIRE };
 
-typedef struct request {
-    struct request *next;
+typedef struct ut_my_request {
+    struct ut_my_request *next;
     int kind;
     char *sql;
     int nparams;
@@ -42,43 +42,7 @@ typedef struct request {
     double deadline;
 } request;
 
-struct ut_my_conn {
-    /* first: the watcher leads back to the connection */
-    ev_io io;
-    ut_my_pool *pool;
-    MYSQL *mysql;
-    int state;
-    int op;
-    request *query;
-    /* the query as sent, its ? replaced */
-    char *text;
-    /* the first result */
-    MYSQL_RES *res;
-    uint64_t affected_rows;
-    uint64_t insert_id;
-    /* the timeout of the query on it or of the connect, or when to connect
-     * again */
-    nw_timer timer;
-    nw_dns_query *dns;
-    bool held;
-    bool lost;
-    char hostaddr[INET6_ADDRSTRLEN];
-};
 
-struct ut_my_pool {
-    struct ev_loop *loop;
-    ut_my_cfg cfg;
-    /* the host to look up, NULL if there is none */
-    bool lookup;
-    ut_my_conn *conns;
-    request *head;
-    request *tail;
-    uint32_t waiting;
-    nw_timer tick;
-    nw_timer kick;
-    bool releasing;
-    ut_my_stats stats;
-};
 
 static void conn_connect(ut_my_conn *c);
 static void conn_next(ut_my_conn *c);
@@ -826,7 +790,7 @@ void ut_my_conn_release(ut_my_conn *c)
 
 void ut_my_get_stats(ut_my_pool *pool, ut_my_stats *stats)
 {
-    *stats = pool->stats;
+    memset(stats, 0, sizeof(*stats));
     stats->size = pool->cfg.size;
     stats->up = stats->busy = stats->held = 0;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {

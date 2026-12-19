@@ -39,62 +39,6 @@
 
 enum { CLOSED, HANDSHAKE, OPEN, CLOSING };
 
-struct ut_ws {
-    nw_clt *clt;
-    ut_ws_cfg cfg;
-    ut_ws_type type;
-    void *privdata;
-    /* what the url gave */
-    char *host;
-    char *path;
-    int port;
-    char *protocol;
-    char **headers;
-    int state;
-    /* ut_ws_stop: stay closed */
-    bool stopped;
-    /* the connection is dropped on purpose: connect again after reconnect */
-    bool restart;
-    /* on_open was called for this connection */
-    bool opened;
-    char accept[32];
-    char *chosen;
-    /* permessage-deflate agreed on; the server compresses each message on
-     * its own */
-    bool deflate;
-    bool server_no_takeover;
-    z_stream inflater;
-    bool inflater_ready;
-    z_stream deflater;
-    bool deflater_ready;
-    /* what decode_pkg found wrong, for on_recv_pkg to act on */
-    char error[96];
-    /* the frame decode_pkg found */
-    uint32_t header_size;
-    uint32_t payload_size;
-    /* the message being put together */
-    uint8_t *msg;
-    size_t msg_size;
-    size_t msg_cap;
-    uint8_t msg_opcode;
-    bool msg_deflated;
-    bool in_message;
-    uint8_t *inflated;
-    size_t inflated_cap;
-    /* where frames are put together to be sent */
-    uint8_t *out;
-    size_t out_cap;
-    uint8_t *deflated;
-    size_t deflated_cap;
-    uint8_t random[256];
-    size_t random_left;
-    nw_timer ping_timer;
-    /* the handshake, a close to be answered, or when to connect again */
-    nw_timer timer;
-    double last_heard;
-    int close_code;
-    char close_reason[128];
-};
 
 /*
  * the handshake needs base64(sha1(key + guid)), as nw_ws.c does
@@ -225,7 +169,7 @@ static void report(ut_ws *ws, const char *fmt, const char *detail)
     if (ws->type.on_error) {
         char message[256];
         snprintf(message, sizeof(message), fmt, detail);
-        ws->type.on_error(ws, message, ws->privdata);
+        ws->type.on_error(ws, message);
     }
 }
 
@@ -443,7 +387,7 @@ static void on_close(nw_ses *ses)
         ws->inflater_ready = false;
     }
     if (was_open && ws->type.on_close)
-        ws->type.on_close(ws, code, reason, ws->privdata);
+        ws->type.on_close(ws, code, reason);
     /* lost: nw_clt connects again by itself. dropped here: this does */
     if (ws->restart) {
         ws->restart = false;
@@ -569,7 +513,7 @@ static void on_handshake(ut_ws *ws, char *head)
     nw_timer_set(&ws->ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
     nw_timer_start(&ws->ping_timer);
     if (ws->type.on_open)
-        ws->type.on_open(ws, ws->chosen, ws->privdata);
+        ws->type.on_open(ws, ws->chosen);
 }
 
 static int decode_pkg(nw_ses *ses, void *data, size_t max)
@@ -685,7 +629,7 @@ static void deliver(ut_ws *ws)
             fail(ws, "%s", n == -2 ? "a message too big when inflated" : "a compressed message that is broken");
             return;
         }
-        ws->type.on_message(ws, binary, ws->inflated, n, ws->privdata);
+        ws->type.on_message(ws, binary, ws->inflated, n);
         return;
     }
     if (!reserve(&ws->msg, &ws->msg_cap, ws->msg_size + 1)) {
@@ -695,7 +639,7 @@ static void deliver(ut_ws *ws)
     ws->msg[ws->msg_size] = 0;
     size_t size = ws->msg_size;
     ws->msg_size = 0;
-    ws->type.on_message(ws, binary, ws->msg, size, ws->privdata);
+    ws->type.on_message(ws, binary, ws->msg, size);
 }
 
 static void on_frame(ut_ws *ws, uint8_t *frame)

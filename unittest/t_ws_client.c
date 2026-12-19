@@ -139,16 +139,16 @@ typedef struct seen {
     char error[256];
 } seen;
 
-static void on_open(ut_ws *ws, const char *protocol, void *privdata)
+static void on_open(ut_ws *ws, const char *protocol)
 {
-    seen *s = privdata;
+    seen *s = ws->privdata;
     s->opened++;
     snprintf(s->protocol, sizeof(s->protocol), "%s", protocol ? protocol : "(none)");
 }
 
-static void on_message(ut_ws *ws, bool binary, const void *data, size_t size, void *privdata)
+static void on_message(ut_ws *ws, bool binary, const void *data, size_t size)
 {
-    seen *s = privdata;
+    seen *s = ws->privdata;
     s->messages++;
     s->binary = binary;
     free(s->last);
@@ -161,17 +161,17 @@ static void on_message(ut_ws *ws, bool binary, const void *data, size_t size, vo
         CHECK(((const char *)data)[size] == 0);
 }
 
-static void on_close(ut_ws *ws, int code, const char *reason, void *privdata)
+static void on_close(ut_ws *ws, int code, const char *reason)
 {
-    seen *s = privdata;
+    seen *s = ws->privdata;
     s->closed++;
     s->code = code;
     snprintf(s->reason, sizeof(s->reason), "%s", reason);
 }
 
-static void on_error(ut_ws *ws, const char *message, void *privdata)
+static void on_error(ut_ws *ws, const char *message)
 {
-    seen *s = privdata;
+    seen *s = ws->privdata;
     s->errors++;
     snprintf(s->error, sizeof(s->error), "%s", message);
 }

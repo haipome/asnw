@@ -9,6 +9,10 @@
 # include <stdint.h>
 # include <stddef.h>
 # include <stdbool.h>
+# include <curl/curl.h>
+
+# include "nw_loop.h"
+# include "nw_timer.h"
 
 /*
  * for the APIs a service calls often: https, keep-alive, many requests at a
@@ -109,6 +113,24 @@ typedef struct ut_http_cfg {
 typedef struct ut_http_stats {
     uint32_t in_flight;
 } ut_http_stats;
+
+/* a request, a socket of libcurl, inside the client */
+struct ut_http_request;
+struct ut_http_sock;
+
+/* the fields are for reading only */
+struct ut_http {
+    struct ev_loop *loop;
+    CURLM *multi;
+    ut_http_cfg cfg;
+    char *ca_file;
+    /* the one timer libcurl asks for */
+    nw_timer timer;
+    struct ut_http_request *requests;
+    struct ut_http_sock *socks;
+    uint32_t in_flight;
+    bool releasing;
+};
 
 /* return NULL if libcurl can't be set up or memory runs out. cfg is
  * copied */
