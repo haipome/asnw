@@ -3,8 +3,8 @@
  * new handshake each time.
  */
 
-# ifndef _UT_WS_H_
-# define _UT_WS_H_
+# ifndef _UT_WSCLT_H_
+# define _UT_WSCLT_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -26,7 +26,7 @@
  *                 put together
  *   on_close      the connection is over, with the code and reason of the
  *                 server's close frame, or 1006 when none came. the client
- *                 connects again later, unless ut_ws_stop was called
+ *                 connects again later, unless ut_wsclt_stop was called
  *
  * on_open and on_close come in pairs: a connection whose handshake failed
  * has neither, only on_error.
@@ -45,15 +45,15 @@
  *
  * what is not supported:
  *   - wss: TLS is for a proxy in front, as nw_ws says for the server. a
- *     wss:// url is refused by ut_ws_create
+ *     wss:// url is refused by ut_wsclt_create
  *   - the checking of the UTF-8 of text messages, as with nw_ws: the
  *     application does it as it reads them
  *   - an IPv6 address in the url: give a name
  */
 
-typedef struct ut_ws ut_ws;
+typedef struct ut_wsclt ut_wsclt;
 
-typedef struct ut_ws_cfg {
+typedef struct ut_wsclt_cfg {
     /* must: ws://host[:port][/path][?query] */
     const char *url;
     /* optional: more lines of the handshake request, "Name: value", NULL at
@@ -77,30 +77,30 @@ typedef struct ut_ws_cfg {
     /* seconds before connecting again, however the connection ended or the
      * attempt failed, 0 for 1 */
     double reconnect;
-} ut_ws_cfg;
+} ut_wsclt_cfg;
 
-/* the privdata given to ut_ws_create is ws->privdata in the callbacks */
-typedef struct ut_ws_type {
+/* the privdata given to ut_wsclt_create is ws->privdata in the callbacks */
+typedef struct ut_wsclt_type {
     /* optional: the handshake is done, messages may be sent. protocol is the
      * subprotocol the server chose, or NULL */
-    void (*on_open)(ut_ws *ws, const char *protocol);
+    void (*on_open)(ut_wsclt *ws, const char *protocol);
     /* must: data is only valid during the call; a text message is '\0'
      * terminated too */
-    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size);
+    void (*on_message)(ut_wsclt *ws, bool binary, const void *data, size_t size);
     /* optional: the connection that on_open told of is over: messages can't
      * be sent until the next on_open */
-    void (*on_close)(ut_ws *ws, int code, const char *reason);
+    void (*on_close)(ut_wsclt *ws, int code, const char *reason);
     /* optional: what went wrong, for the log: a server that can't be reached,
      * a handshake refused, the protocol broken, no answer in time */
-    void (*on_error)(ut_ws *ws, const char *message);
-} ut_ws_type;
+    void (*on_error)(ut_wsclt *ws, const char *message);
+} ut_wsclt_type;
 
 /* the fields are for reading only */
-struct ut_ws {
+struct ut_wsclt {
     nw_clt *clt;
-    ut_ws_cfg cfg;
-    ut_ws_type type;
-    /* the one given to ut_ws_create */
+    ut_wsclt_cfg cfg;
+    ut_wsclt_type type;
+    /* the one given to ut_wsclt_create */
     void *privdata;
     /* what the url gave */
     char *host;
@@ -109,9 +109,9 @@ struct ut_ws {
     char *protocol;
     char **headers;
     int state;
-    /* ut_ws_stop: stay closed */
+    /* ut_wsclt_stop: stay closed */
     bool stopped;
-    /* on_close is running; and ut_ws_start was called from it */
+    /* on_close is running; and ut_wsclt_start was called from it */
     bool in_close;
     bool started_in_close;
     /* on_open was called for this connection */
@@ -157,26 +157,26 @@ struct ut_ws {
 
 /* return NULL if the url is not ws://, a must callback is missing, or memory
  * runs out. cfg, its strings and type are copied. nothing is connected yet */
-ut_ws *ut_ws_create(ut_ws_cfg *cfg, ut_ws_type *type, void *privdata);
+ut_wsclt *ut_wsclt_create(ut_wsclt_cfg *cfg, ut_wsclt_type *type, void *privdata);
 
-/* start connecting, or start again after ut_ws_stop. no callback is called
+/* start connecting, or start again after ut_wsclt_stop. no callback is called
  * from inside it. return 0, or -1 */
-int ut_ws_start(ut_ws *ws);
+int ut_wsclt_start(ut_wsclt *ws);
 
 /* close and stay closed: a close frame (1000) to an open connection, which is
  * then closed when the server answers, or after timeout; on_close comes
  * then. may be called from a callback */
-void ut_ws_stop(ut_ws *ws);
+void ut_wsclt_stop(ut_wsclt *ws);
 
 /* send a message, compressed if deflate was agreed on and it is worth it.
  * return 0, or -1 if the connection is not open (between on_open and
  * on_close), the message is bigger than max_message_size, or it can't be
  * queued */
-int ut_ws_send_text(ut_ws *ws, const char *text);
-int ut_ws_send_binary(ut_ws *ws, const void *data, size_t size);
+int ut_wsclt_send_text(ut_wsclt *ws, const char *text);
+int ut_wsclt_send_binary(ut_wsclt *ws, const void *data, size_t size);
 
 /* close at once, without on_close, and free the client. not from a callback
  * of it */
-void ut_ws_release(ut_ws *ws);
+void ut_wsclt_release(ut_wsclt *ws);
 
 # endif

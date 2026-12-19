@@ -56,8 +56,8 @@ MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/us
 MYSQL_LIB  := $(B)/libut_mysql.a
 HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 HTTP_LIB := $(B)/libut_http.a
-# ut_ws needs nothing more than asnw and zlib
-WS_LIB  := $(B)/libut_ws.a
+# ut_wsclt needs nothing more than asnw and zlib
+WSCLT_LIB := $(B)/libut_wsclt.a
 REDIS_LIB := $(B)/libut_redis.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
@@ -98,7 +98,7 @@ $(HTTP_LIB): $(B)/clients/ut_http.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(WS_LIB): $(B)/clients/ut_ws.o
+$(WSCLT_LIB): $(B)/clients/ut_wsclt.o
 	rm -f $@
 	ar rcs $@ $^
 
@@ -123,9 +123,9 @@ HTTP_USERS := $(B)/unittest/t_http_client
 $(B)/clients/ut_http.o $(patsubst %,%.o,$(HTTP_USERS)): CFLAGS += $(HTTP_CFLAGS)
 $(HTTP_USERS): $(HTTP_LIB)
 $(HTTP_USERS): LDLIBS := $(HTTP_LIB) $(LIB) -lcurl $(LDLIBS)
-WS_USERS := $(B)/unittest/t_ws_client
-$(WS_USERS): $(WS_LIB)
-$(WS_USERS): LDLIBS := $(WS_LIB) $(LIB) $(LDLIBS)
+WSCLT_USERS := $(B)/unittest/t_wsclt
+$(WSCLT_USERS): $(WSCLT_LIB)
+$(WSCLT_USERS): LDLIBS := $(WSCLT_LIB) $(LIB) $(LDLIBS)
 REDIS_USERS := $(B)/unittest/t_redis
 $(REDIS_USERS): $(REDIS_LIB)
 $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
