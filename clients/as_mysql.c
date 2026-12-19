@@ -1,5 +1,5 @@
 /*
- * MySQL / MariaDB client on the loop, see ut_mysql.h.
+ * MySQL / MariaDB client on the loop, see as_mysql.h.
  */
 
 # include <stdio.h>
@@ -13,7 +13,7 @@
 # include "nw_loop.h"
 # include "nw_timer.h"
 # include "nw_dns.h"
-# include "ut_mysql.h"
+# include "as_mysql.h"
 
 # define DEFAULT_SIZE        4
 # define DEFAULT_MAX_WAITING 10000
@@ -28,14 +28,14 @@ enum { DOWN, START, RESOLVING, CONNECTING, IDLE, BUSY };
 enum { OP_NONE, OP_CONNECT, OP_QUERY, OP_STORE, OP_NEXT, OP_STORE_MORE };
 enum { QUERY, ACQUIRE };
 
-typedef struct ut_mysql_request {
-    struct ut_mysql_request *next;
+typedef struct as_mysql_request {
+    struct as_mysql_request *next;
     int kind;
     char *sql;
     int nparams;
     char **params;
-    ut_mysql_callback callback;
-    ut_mysql_acquire_callback acquire;
+    as_mysql_callback callback;
+    as_mysql_acquire_callback acquire;
     void *privdata;
     /* nw_loop_monotonic() when it was asked for, by when it times out */
     double start;
@@ -44,8 +44,8 @@ typedef struct ut_mysql_request {
 
 
 
-static void conn_connect(ut_mysql_conn *c);
-static void conn_next(ut_mysql_conn *c);
+static void conn_connect(as_mysql_conn *c);
+static void conn_next(as_mysql_conn *c);
 
 /*
  * the ? of a query
@@ -134,7 +134,7 @@ static void request_free(request *q)
     free(q);
 }
 
-static request *request_new(ut_mysql_pool *pool, const char *sql, int nparams, const char *const *params)
+static request *request_new(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params)
 {
     request *q = calloc(1, sizeof(request));
     if (q == NULL)
@@ -161,7 +161,7 @@ static request *request_new(ut_mysql_pool *pool, const char *sql, int nparams, c
     return q;
 }
 
-static void request_answer(ut_mysql_pool *pool, request *q, ut_mysql_reply *reply)
+static void request_answer(as_mysql_pool *pool, request *q, as_mysql_reply *reply)
 {
     if (q->kind == QUERY && pool->cfg.on_done)
         pool->cfg.on_done(reply->status, nw_loop_monotonic() - q->start, q->sql, reply->message);
@@ -172,13 +172,13 @@ static void request_answer(ut_mysql_pool *pool, request *q, ut_mysql_reply *repl
     request_free(q);
 }
 
-static void request_fail(ut_mysql_pool *pool, request *q, ut_mysql_status status, const char *message)
+static void request_fail(as_mysql_pool *pool, request *q, as_mysql_status status, const char *message)
 {
-    ut_mysql_reply reply = { status, NULL, 0, 0, 0, "", message ? message : "" };
+    as_mysql_reply reply = { status, NULL, 0, 0, 0, "", message ? message : "" };
     request_answer(pool, q, &reply);
 }
 
-static void queue_push(ut_mysql_pool *pool, request *q)
+static void queue_push(as_mysql_pool *pool, request *q)
 {
     q->next = NULL;
     if (pool->queue.tail)
@@ -189,7 +189,7 @@ static void queue_push(ut_mysql_pool *pool, request *q)
     pool->queue.waiting++;
 }
 
-static request *queue_pop(ut_mysql_pool *pool)
+static request *queue_pop(as_mysql_pool *pool)
 {
     request *q = pool->queue.head;
     if (q) {
@@ -201,7 +201,7 @@ static request *queue_pop(ut_mysql_pool *pool)
     return q;
 }
 
-static void fail_waiting(ut_mysql_pool *pool, ut_mysql_status status, const char *message)
+static void fail_waiting(as_mysql_pool *pool, as_mysql_status status, const char *message)
 {
     request *q = pool->queue.head;
     pool->queue.head = pool->queue.tail = NULL;
@@ -213,7 +213,7 @@ static void fail_waiting(ut_mysql_pool *pool, ut_mysql_status status, const char
     }
 }
 
-static bool pool_up(ut_mysql_pool *pool)
+static bool pool_up(as_mysql_pool *pool)
 {
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         if (pool->conns[i].state != DOWN)
@@ -224,7 +224,7 @@ static bool pool_up(ut_mysql_pool *pool)
 
 static void on_tick(nw_timer *timer, void *privdata)
 {
-    ut_mysql_pool *pool = privdata;
+    as_mysql_pool *pool = privdata;
     double now = nw_loop_monotonic();
     request *expired = NULL, **tail = &expired;
     request **slot = &pool->queue.head;
@@ -244,7 +244,7 @@ static void on_tick(nw_timer *timer, void *privdata)
     }
     while (expired) {
         request *next = expired->next;
-        request_fail(pool, expired, UT_MYSQL_TIMEOUT, "waited too long for a connection");
+        request_fail(pool, expired, AS_MYSQL_TIMEOUT, "waited too long for a connection");
         expired = next;
     }
 }
@@ -254,7 +254,7 @@ static void on_tick(nw_timer *timer, void *privdata)
  */
 
 /* wait for what the client library asked for */
-static void watch(ut_mysql_conn *c, int wait)
+static void watch(as_mysql_conn *c, int wait)
 {
     int events = 0;
     if (wait & (MYSQL_WAIT_READ | MYSQL_WAIT_EXCEPT))
@@ -287,9 +287,9 @@ static void mysql_drop(MYSQL *mysql, bool graceful)
 
 /* closed: the query on it, if any, is told with status. connected again
  * after reconnect seconds; 0: in the next turn of the loop, still up */
-static void conn_close(ut_mysql_conn *c, ut_mysql_status status, const char *message, double reconnect)
+static void conn_close(as_mysql_conn *c, as_mysql_status status, const char *message, double reconnect)
 {
-    ut_mysql_pool *pool = c->pool;
+    as_mysql_pool *pool = c->pool;
     ev_io_stop(pool->loop, &c->io);
     nw_timer_stop(&c->timer);
     if (c->addr.dns) {
@@ -318,9 +318,9 @@ static void conn_close(ut_mysql_conn *c, ut_mysql_status status, const char *mes
         request_fail(pool, q, status, message);
 }
 
-static void conn_fail(ut_mysql_conn *c, ut_mysql_status status, const char *what, const char *detail)
+static void conn_fail(as_mysql_conn *c, as_mysql_status status, const char *what, const char *detail)
 {
-    ut_mysql_pool *pool = c->pool;
+    as_mysql_pool *pool = c->pool;
     char message[512];
     snprintf(message, sizeof(message), "%s: %s", what, detail ? detail : c->mysql ? mysql_error(c->mysql) : "out of memory");
     if ((c->state == RESOLVING || c->state == CONNECTING) && c->addr.next < c->addr.count) {
@@ -332,7 +332,7 @@ static void conn_fail(ut_mysql_conn *c, ut_mysql_status status, const char *what
         pool->cfg.on_error(message);
     conn_close(c, status, message, pool->cfg.retry);
     if (!pool_up(pool))
-        fail_waiting(pool, UT_MYSQL_CONN_LOST, message);
+        fail_waiting(pool, AS_MYSQL_CONN_LOST, message);
 }
 
 static void on_retry(nw_timer *timer, void *privdata)
@@ -342,22 +342,22 @@ static void on_retry(nw_timer *timer, void *privdata)
 
 static void on_timeout(nw_timer *timer, void *privdata)
 {
-    ut_mysql_conn *c = privdata;
+    as_mysql_conn *c = privdata;
     if (c->state == CONNECTING) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "connect", "no answer in time");
+        conn_fail(c, AS_MYSQL_CONN_LOST, "connect", "no answer in time");
         return;
     }
     /* closing it is the one way to stop it that does not block */
-    conn_close(c, UT_MYSQL_TIMEOUT, "no answer in time", 0);
+    conn_close(c, AS_MYSQL_TIMEOUT, "no answer in time", 0);
 }
 
 /* an error of the client library (2000 to 2999: the connection) or of the
  * server (the statement, the connection is fine) */
-static void conn_error(ut_mysql_conn *c, const char *what)
+static void conn_error(as_mysql_conn *c, const char *what)
 {
     unsigned int error = mysql_errno(c->mysql);
     if (error >= CR_MIN_ERROR && error <= CR_MAX_ERROR) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, what, NULL);
+        conn_fail(c, AS_MYSQL_CONN_LOST, what, NULL);
         return;
     }
     request *q = c->query.request;
@@ -376,7 +376,7 @@ static void conn_error(ut_mysql_conn *c, const char *what)
         mysql_free_result(c->query.res);
         c->query.res = NULL;
     }
-    ut_mysql_reply reply = { UT_MYSQL_SQL_ERROR, NULL, 0, 0, error, sqlstate, message };
+    as_mysql_reply reply = { AS_MYSQL_SQL_ERROR, NULL, 0, 0, error, sqlstate, message };
     request_answer(c->pool, q, &reply);
     conn_next(c);
 }
@@ -384,7 +384,7 @@ static void conn_error(ut_mysql_conn *c, const char *what)
 /* the answer is all there */
 /* inside a transaction, or with autocommit off, so that the next statement
  * opens one: not for the next user as it is */
-static bool in_transaction(ut_mysql_conn *c)
+static bool in_transaction(as_mysql_conn *c)
 {
     unsigned int status = 0;
     if (mariadb_get_infov(c->mysql, MARIADB_CONNECTION_SERVER_STATUS, &status) != 0)
@@ -392,7 +392,7 @@ static bool in_transaction(ut_mysql_conn *c)
     return (status & SERVER_STATUS_IN_TRANS) != 0 || (status & SERVER_STATUS_AUTOCOMMIT) == 0;
 }
 
-static void conn_done(ut_mysql_conn *c)
+static void conn_done(as_mysql_conn *c)
 {
     request *q = c->query.request;
     MYSQL_RES *res = c->query.res;
@@ -404,7 +404,7 @@ static void conn_done(ut_mysql_conn *c)
     watch(c, MYSQL_WAIT_READ);
     free(c->query.text);
     c->query.text = NULL;
-    ut_mysql_reply reply = { UT_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
+    as_mysql_reply reply = { AS_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
     request_answer(c->pool, q, &reply);
     if (res)
         mysql_free_result(res);
@@ -415,7 +415,7 @@ static void conn_done(ut_mysql_conn *c)
             "acquired connection), closed";
         if (c->pool->cfg.on_error)
             c->pool->cfg.on_error(message);
-        conn_close(c, UT_MYSQL_CONN_LOST, message, 0);
+        conn_close(c, AS_MYSQL_CONN_LOST, message, 0);
         return;
     }
     /* the callback may have put a query on it already */
@@ -424,7 +424,7 @@ static void conn_done(ut_mysql_conn *c)
 
 /* the steps of a query, each started or continued: wait is what the
  * library still waits for, 0 when the step is done */
-static void conn_step(ut_mysql_conn *c, int ready)
+static void conn_step(as_mysql_conn *c, int ready)
 {
     for (;;) {
         int wait = 0, ret = 0;
@@ -490,7 +490,7 @@ static void conn_step(ut_mysql_conn *c, int ready)
 }
 
 /* the query is put together and started; from the loop */
-static void conn_begin(ut_mysql_conn *c)
+static void conn_begin(as_mysql_conn *c)
 {
     request *q = c->query.request;
     double left = q->deadline - nw_loop_monotonic();
@@ -499,7 +499,7 @@ static void conn_begin(ut_mysql_conn *c)
     nw_timer_start(&c->timer);
     c->query.text = build_text(c->mysql, q);
     if (c->query.text == NULL) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "query", "out of memory");
+        conn_fail(c, AS_MYSQL_CONN_LOST, "query", "out of memory");
         return;
     }
     c->query.op = OP_QUERY;
@@ -512,8 +512,8 @@ static void on_begin(nw_timer *timer, void *privdata)
 }
 
 /* now, from the loop; later, in the next turn of it, from a call of the
- * caller (ut_mysql_conn_query), whose callback must not be called inside it */
-static void conn_send(ut_mysql_conn *c, request *q, bool now)
+ * caller (as_mysql_conn_query), whose callback must not be called inside it */
+static void conn_send(as_mysql_conn *c, request *q, bool now)
 {
     c->query.request = q;
     c->state = BUSY;
@@ -527,7 +527,7 @@ static void conn_send(ut_mysql_conn *c, request *q, bool now)
     nw_timer_start(&c->timer);
 }
 
-static void conn_connected(ut_mysql_conn *c)
+static void conn_connected(as_mysql_conn *c)
 {
     /* up: the next connect looks the name up again */
     c->addr.next = c->addr.count;
@@ -538,9 +538,9 @@ static void conn_connected(ut_mysql_conn *c)
     conn_next(c);
 }
 
-static void conn_connect_step(ut_mysql_conn *c, int ready)
+static void conn_connect_step(as_mysql_conn *c, int ready)
 {
-    ut_mysql_cfg *cfg = &c->pool->cfg;
+    as_mysql_cfg *cfg = &c->pool->cfg;
     MYSQL *ret = NULL;
     int wait;
     if (ready < 0) {
@@ -555,7 +555,7 @@ static void conn_connect_step(ut_mysql_conn *c, int ready)
         return;
     }
     if (ret == NULL) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "connect", NULL);
+        conn_fail(c, AS_MYSQL_CONN_LOST, "connect", NULL);
         return;
     }
     conn_connected(c);
@@ -563,7 +563,7 @@ static void conn_connect_step(ut_mysql_conn *c, int ready)
 
 static void on_io(struct ev_loop *loop, ev_io *io, int events)
 {
-    ut_mysql_conn *c = (ut_mysql_conn *)io;
+    as_mysql_conn *c = (as_mysql_conn *)io;
     int ready = (events & EV_READ ? MYSQL_WAIT_READ : 0) | (events & EV_WRITE ? MYSQL_WAIT_WRITE : 0);
     switch (c->state) {
     case CONNECTING:
@@ -575,17 +575,17 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
     case IDLE:
         /* nothing is waited for: the server closed it (wait_timeout), or
          * broke it. connected again at once */
-        conn_close(c, UT_MYSQL_CONN_LOST, "closed by the server", 0);
+        conn_close(c, AS_MYSQL_CONN_LOST, "closed by the server", 0);
         break;
     }
 }
 
-static void conn_start(ut_mysql_conn *c)
+static void conn_start(as_mysql_conn *c)
 {
-    ut_mysql_pool *pool = c->pool;
+    as_mysql_pool *pool = c->pool;
     c->mysql = mysql_init(NULL);
     if (c->mysql == NULL) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "connect", "out of memory");
+        conn_fail(c, AS_MYSQL_CONN_LOST, "connect", "out of memory");
         return;
     }
     mysql_options(c->mysql, MYSQL_OPT_NONBLOCK, 0);
@@ -598,7 +598,7 @@ static void conn_start(ut_mysql_conn *c)
 }
 
 /* the addresses of a lookup, kept, to try one after the other */
-static bool keep_addrs(ut_mysql_conn *c, nw_addr *addrs, uint32_t count)
+static bool keep_addrs(as_mysql_conn *c, nw_addr *addrs, uint32_t count)
 {
     free(c->addr.list);
     c->addr.list = malloc(count * sizeof(nw_addr));
@@ -610,7 +610,7 @@ static bool keep_addrs(ut_mysql_conn *c, nw_addr *addrs, uint32_t count)
 }
 
 /* the next address to try, into hostaddr */
-static void next_addr(ut_mysql_conn *c)
+static void next_addr(as_mysql_conn *c)
 {
     nw_addr *a = &c->addr.list[c->addr.next++];
     const void *ip = a->family == AF_INET6 ? (const void *)&a->in6.sin6_addr : (const void *)&a->in.sin_addr;
@@ -619,23 +619,23 @@ static void next_addr(ut_mysql_conn *c)
 
 static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdata)
 {
-    ut_mysql_conn *c = privdata;
+    as_mysql_conn *c = privdata;
     c->addr.dns = NULL;
     if (error) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "lookup", nw_dns_strerror(error));
+        conn_fail(c, AS_MYSQL_CONN_LOST, "lookup", nw_dns_strerror(error));
         return;
     }
     if (!keep_addrs(c, addrs, count)) {
-        conn_fail(c, UT_MYSQL_CONN_LOST, "lookup", "out of memory");
+        conn_fail(c, AS_MYSQL_CONN_LOST, "lookup", "out of memory");
         return;
     }
     next_addr(c);
     conn_start(c);
 }
 
-static void conn_connect(ut_mysql_conn *c)
+static void conn_connect(as_mysql_conn *c)
 {
-    ut_mysql_pool *pool = c->pool;
+    as_mysql_pool *pool = c->pool;
     if (!pool->connect.lookup) {
         conn_start(c);
         return;
@@ -650,16 +650,16 @@ static void conn_connect(ut_mysql_conn *c)
     c->state = RESOLVING;
     c->addr.dns = nw_dns_resolve(pool->cfg.host, 0, on_resolved, c);
     if (c->addr.dns == NULL)
-        conn_fail(c, UT_MYSQL_CONN_LOST, "lookup", pool->cfg.host);
+        conn_fail(c, AS_MYSQL_CONN_LOST, "lookup", pool->cfg.host);
 }
 
-static void conn_next(ut_mysql_conn *c)
+static void conn_next(as_mysql_conn *c)
 {
-    ut_mysql_pool *pool = c->pool;
+    as_mysql_pool *pool = c->pool;
     while (c->state == IDLE && !c->held && pool->queue.head) {
         request *q = queue_pop(pool);
         if (q->deadline <= nw_loop_monotonic()) {
-            request_fail(pool, q, UT_MYSQL_TIMEOUT, "waited too long for a connection");
+            request_fail(pool, q, AS_MYSQL_TIMEOUT, "waited too long for a connection");
             continue;
         }
         if (q->kind == QUERY) {
@@ -679,12 +679,12 @@ static void conn_next(ut_mysql_conn *c)
 
 static void on_kick(nw_timer *timer, void *privdata)
 {
-    ut_mysql_pool *pool = privdata;
+    as_mysql_pool *pool = privdata;
     for (uint32_t i = 0; i < pool->cfg.size && pool->queue.head; ++i)
         conn_next(&pool->conns[i]);
 }
 
-static void kick(ut_mysql_pool *pool)
+static void kick(as_mysql_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
@@ -706,7 +706,7 @@ static char *copy(const char *s)
     return s ? strdup(s) : NULL;
 }
 
-static void cfg_free(ut_mysql_cfg *cfg)
+static void cfg_free(as_mysql_cfg *cfg)
 {
     free((char *)cfg->host);
     free((char *)cfg->user);
@@ -716,17 +716,17 @@ static void cfg_free(ut_mysql_cfg *cfg)
     free((char *)cfg->charset);
 }
 
-ut_mysql_pool *ut_mysql_create(ut_mysql_cfg *cfg)
+as_mysql_pool *as_mysql_create(as_mysql_cfg *cfg)
 {
     if (cfg->host == NULL || cfg->user == NULL)
         return NULL;
     nw_loop_init();
-    ut_mysql_pool *pool = calloc(1, sizeof(ut_mysql_pool));
+    as_mysql_pool *pool = calloc(1, sizeof(as_mysql_pool));
     if (pool == NULL)
         return NULL;
     pool->loop = nw_default_loop;
     pool->cfg = *cfg;
-    ut_mysql_cfg *c = &pool->cfg;
+    as_mysql_cfg *c = &pool->cfg;
     c->host = copy(cfg->host);
     c->user = copy(cfg->user);
     c->password = copy(cfg->password);
@@ -743,7 +743,7 @@ ut_mysql_pool *ut_mysql_create(ut_mysql_cfg *cfg)
         c->retry = DEFAULT_RETRY;
     if (c->port == 0)
         c->port = DEFAULT_PORT;
-    pool->conns = calloc(c->size, sizeof(ut_mysql_conn));
+    pool->conns = calloc(c->size, sizeof(as_mysql_conn));
     if (pool->conns == NULL || c->host == NULL || c->user == NULL || c->charset == NULL ||
             (cfg->password && c->password == NULL) || (cfg->database && c->database == NULL) ||
             (cfg->unix_socket && c->unix_socket == NULL)) {
@@ -758,7 +758,7 @@ ut_mysql_pool *ut_mysql_create(ut_mysql_cfg *cfg)
     nw_timer_start(&pool->timer.tick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     for (uint32_t i = 0; i < c->size; ++i) {
-        ut_mysql_conn *conn = &pool->conns[i];
+        as_mysql_conn *conn = &pool->conns[i];
         conn->pool = pool;
         conn->state = DOWN;
         ev_io_init(&conn->io, on_io, -1, EV_READ);
@@ -769,8 +769,8 @@ ut_mysql_pool *ut_mysql_create(ut_mysql_cfg *cfg)
     return pool;
 }
 
-int ut_mysql_query(ut_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
-        ut_mysql_callback callback, void *privdata)
+int as_mysql_query(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
+        as_mysql_callback callback, void *privdata)
 {
     if (pool->releasing || sql == NULL || nparams < 0 || count_marks(sql) != nparams ||
             pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
@@ -785,7 +785,7 @@ int ut_mysql_query(ut_mysql_pool *pool, const char *sql, int nparams, const char
     return 0;
 }
 
-int ut_mysql_acquire(ut_mysql_pool *pool, ut_mysql_acquire_callback callback, void *privdata)
+int as_mysql_acquire(as_mysql_pool *pool, as_mysql_acquire_callback callback, void *privdata)
 {
     if (pool->releasing || pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
@@ -800,8 +800,8 @@ int ut_mysql_acquire(ut_mysql_pool *pool, ut_mysql_acquire_callback callback, vo
     return 0;
 }
 
-int ut_mysql_conn_query(ut_mysql_conn *c, const char *sql, int nparams, const char *const *params,
-        ut_mysql_callback callback, void *privdata)
+int as_mysql_conn_query(as_mysql_conn *c, const char *sql, int nparams, const char *const *params,
+        as_mysql_callback callback, void *privdata)
 {
     if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0 ||
             count_marks(sql) != nparams)
@@ -815,7 +815,7 @@ int ut_mysql_conn_query(ut_mysql_conn *c, const char *sql, int nparams, const ch
     return 0;
 }
 
-void ut_mysql_conn_release(ut_mysql_conn *c)
+void as_mysql_conn_release(as_mysql_conn *c)
 {
     if (!c->held || c->pool->releasing)
         return;
@@ -826,23 +826,23 @@ void ut_mysql_conn_release(ut_mysql_conn *c)
         return;
     }
     if (c->state == BUSY) {
-        conn_close(c, UT_MYSQL_CONN_LOST, "given back with a query on it", 0);
+        conn_close(c, AS_MYSQL_CONN_LOST, "given back with a query on it", 0);
         return;
     }
     if (c->state == IDLE && in_transaction(c)) {
-        conn_close(c, UT_MYSQL_CONN_LOST, "given back inside a transaction", 0);
+        conn_close(c, AS_MYSQL_CONN_LOST, "given back inside a transaction", 0);
         return;
     }
     kick(c->pool);
 }
 
-void ut_mysql_get_stats(ut_mysql_pool *pool, ut_mysql_stats *stats)
+void as_mysql_get_stats(as_mysql_pool *pool, as_mysql_stats *stats)
 {
     memset(stats, 0, sizeof(*stats));
     stats->size = pool->cfg.size;
     stats->up = stats->busy = stats->held = 0;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
-        ut_mysql_conn *c = &pool->conns[i];
+        as_mysql_conn *c = &pool->conns[i];
         stats->up += c->state == IDLE || c->state == BUSY;
         stats->busy += c->state == BUSY;
         stats->held += c->held;
@@ -850,14 +850,14 @@ void ut_mysql_get_stats(ut_mysql_pool *pool, ut_mysql_stats *stats)
     stats->waiting = pool->queue.waiting;
 }
 
-void ut_mysql_release(ut_mysql_pool *pool)
+void as_mysql_release(as_mysql_pool *pool)
 {
     pool->releasing = true;
     nw_timer_stop(&pool->timer.tick);
     nw_timer_stop(&pool->timer.kick);
     request *inflight = NULL;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
-        ut_mysql_conn *c = &pool->conns[i];
+        as_mysql_conn *c = &pool->conns[i];
         ev_io_stop(pool->loop, &c->io);
         nw_timer_stop(&c->timer);
         if (c->addr.dns)
@@ -885,10 +885,10 @@ void ut_mysql_release(ut_mysql_pool *pool)
     }
     while (inflight) {
         request *next = inflight->next;
-        request_fail(pool, inflight, UT_MYSQL_SHUTDOWN, "shutting down");
+        request_fail(pool, inflight, AS_MYSQL_SHUTDOWN, "shutting down");
         inflight = next;
     }
-    fail_waiting(pool, UT_MYSQL_SHUTDOWN, "shutting down");
+    fail_waiting(pool, AS_MYSQL_SHUTDOWN, "shutting down");
     cfg_free(&pool->cfg);
     free(pool->conns);
     free(pool);

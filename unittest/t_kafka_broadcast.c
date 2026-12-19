@@ -1,9 +1,9 @@
-/* clients/ut_kafka, the broadcast consumer, against the mock cluster of
+/* clients/as_kafka, the broadcast consumer, against the mock cluster of
  * librdkafka; and against a real broker too, given ASNW_KAFKA_BROKERS */
 # include "kafka_test.h"
 
 /* the partitions c has now */
-static int assigned(ut_kafka_consumer *c)
+static int assigned(as_kafka_consumer *c)
 {
     rd_kafka_topic_partition_list_t *list = NULL;
     int count = -1;
@@ -14,15 +14,15 @@ static int assigned(ut_kafka_consumer *c)
     return count;
 }
 
-static void check_broadcast(const char *brokers, ut_kafka_producer *p, const char *topic, const char *other,
+static void check_broadcast(const char *brokers, as_kafka_producer *p, const char *topic, const char *other,
         int partitions, const char *const *tuning)
 {
     /* every consumer gets every message from its start on, none of before;
      * one started again gets the new ones only */
     produce_values(p, topic, 0, 5);
     got a, b;
-    ut_kafka_consumer *ca = broadcaster(brokers, topic, tuning, &a);
-    ut_kafka_consumer *cb = broadcaster(brokers, topic, tuning, &b);
+    as_kafka_consumer *ca = broadcaster(brokers, topic, tuning, &a);
+    as_kafka_consumer *cb = broadcaster(brokers, topic, tuning, &b);
     CHECK(strcmp(ca->cfg.group, cb->cfg.group) != 0);
     wait_assigned(ca, partitions, 20);
     wait_assigned(cb, partitions, 20);
@@ -36,9 +36,9 @@ static void check_broadcast(const char *brokers, ut_kafka_producer *p, const cha
         CHECK_EQ(a.seen[i], i >= 5);
         CHECK_EQ(b.seen[i], i >= 5);
     }
-    CHECK_EQ(ut_kafka_ack(ca, topic, 0, 0), 0);
+    CHECK_EQ(as_kafka_ack(ca, topic, 0, 0), 0);
 
-    ut_kafka_consumer_release(ca);
+    as_kafka_consumer_release(ca);
     ca = broadcaster(brokers, topic, tuning, &a);
     wait_assigned(ca, partitions, 20);
     produce_values(p, topic, 15, 3);
@@ -54,7 +54,7 @@ static void check_broadcast(const char *brokers, ut_kafka_producer *p, const cha
      * more, cb gives its partitions back and gets them again; what is
      * produced while it has none comes all the same, once */
     const char *both[] = { topic, other };
-    CHECK_EQ(ut_kafka_subscribe(cb, both, 2), 0);
+    CHECK_EQ(as_kafka_subscribe(cb, both, 2), 0);
     double end = now() + 20;
     while (assigned(cb) != 0 && now() < end)
         ev_run(nw_default_loop, EVRUN_ONCE);
@@ -65,20 +65,20 @@ static void check_broadcast(const char *brokers, ut_kafka_producer *p, const cha
     CHECK_EQ(b.count, 18);
     for (int i = 18; i < 23; ++i)
         CHECK_EQ(b.seen[i], 1);
-    ut_kafka_consumer_release(ca);
-    ut_kafka_consumer_release(cb);
+    as_kafka_consumer_release(ca);
+    as_kafka_consumer_release(cb);
 }
 
 static void test_broadcast(void)
 {
     done_count = errors = 0;
-    ut_kafka_producer *p = producer(5, 1, NULL);
+    as_kafka_producer *p = producer(5, 1, NULL);
     CHECK_EQ(rd_kafka_mock_topic_create(rd_kafka_handle_mock_cluster(p->rk), "t_bcast", 3, 1), 0);
     CHECK_EQ(rd_kafka_mock_topic_create(rd_kafka_handle_mock_cluster(p->rk), "t_bcast2", 1, 1), 0);
     double start = now();
     check_broadcast(bootstraps(p), p, "t_bcast", "t_bcast2", 3, mock_group);
     fprintf(stderr, "broadcast on the mock: %.2fs\n", now() - start);
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
 }
 
 /* on a real broker (ASNW_KAFKA_BROKERS): the same */
@@ -90,11 +90,11 @@ static void test_real(void)
         return;
     }
     done_count = errors = 0;
-    ut_kafka_producer_cfg pcfg;
+    as_kafka_producer_cfg pcfg;
     memset(&pcfg, 0, sizeof(pcfg));
     pcfg.brokers = brokers;
     pcfg.on_done = on_done;
-    ut_kafka_producer *p = ut_kafka_producer_create(&pcfg);
+    as_kafka_producer *p = as_kafka_producer_create(&pcfg);
     CHECK(p != NULL);
     char topic[64];
     /* made by the first produce, with the partitions of the broker; the
@@ -113,7 +113,7 @@ static void test_real(void)
     double start = now();
     check_broadcast(brokers, p, topic, other, partitions, NULL);
     fprintf(stderr, "broadcast on the real broker, %d partitions: %.2fs\n", partitions, now() - start);
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
 }
 
 int main(void)

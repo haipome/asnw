@@ -49,17 +49,17 @@ RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/librpc.a
 
 # the clients of other services, a library each, as each needs a client
-# library of its own: libut_pgsql.a needs libpq
+# library of its own: libas_pgsql.a needs libpq
 PGSQL_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
-PGSQL_LIB  := $(B)/libut_pgsql.a
+PGSQL_LIB  := $(B)/libas_pgsql.a
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
-MYSQL_LIB  := $(B)/libut_mysql.a
+MYSQL_LIB  := $(B)/libas_mysql.a
 HTTP_CLT_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
-HTTP_CLT_LIB := $(B)/libut_http_clt.a
-# ut_ws_clt needs nothing more than asnw and zlib
-WS_CLT_LIB := $(B)/libut_ws_clt.a
-REDIS_LIB := $(B)/libut_redis.a
-KAFKA_LIB := $(B)/libut_kafka.a
+HTTP_CLT_LIB := $(B)/libas_http_clt.a
+# as_ws_clt needs nothing more than asnw and zlib
+WS_CLT_LIB := $(B)/libas_ws_clt.a
+REDIS_LIB := $(B)/libas_redis.a
+KAFKA_LIB := $(B)/libas_kafka.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -87,27 +87,27 @@ $(RPC_LIB): $(RPC_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
-$(PGSQL_LIB): $(B)/clients/ut_pgsql.o
+$(PGSQL_LIB): $(B)/clients/as_pgsql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(MYSQL_LIB): $(B)/clients/ut_mysql.o
+$(MYSQL_LIB): $(B)/clients/as_mysql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(HTTP_CLT_LIB): $(B)/clients/ut_http_clt.o
+$(HTTP_CLT_LIB): $(B)/clients/as_http_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(WS_CLT_LIB): $(B)/clients/ut_ws_clt.o
+$(WS_CLT_LIB): $(B)/clients/as_ws_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(REDIS_LIB): $(B)/clients/ut_redis.o
+$(REDIS_LIB): $(B)/clients/as_redis.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(KAFKA_LIB): $(B)/clients/ut_kafka.o
+$(KAFKA_LIB): $(B)/clients/as_kafka.o
 	rm -f $@
 	ar rcs $@ $^
 
@@ -115,17 +115,17 @@ $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/example/shortlink: LDLIBS += -lsqlite3
-# what uses ut_pgsql: libasnw.a again after it, which it needs
+# what uses as_pgsql: libasnw.a again after it, which it needs
 PGSQL_USERS := $(B)/example/pgsql_async $(B)/unittest/t_pgsql
-$(B)/clients/ut_pgsql.o $(patsubst %,%.o,$(PGSQL_USERS)): CFLAGS += $(PGSQL_CFLAGS)
+$(B)/clients/as_pgsql.o $(patsubst %,%.o,$(PGSQL_USERS)): CFLAGS += $(PGSQL_CFLAGS)
 $(PGSQL_USERS): $(PGSQL_LIB)
 $(PGSQL_USERS): LDLIBS := $(PGSQL_LIB) $(LIB) -lpq $(LDLIBS)
 MYSQL_USERS := $(B)/unittest/t_mysql
-$(B)/clients/ut_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
+$(B)/clients/as_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
 $(MYSQL_USERS): $(MYSQL_LIB)
 $(MYSQL_USERS): LDLIBS := $(MYSQL_LIB) $(LIB) -lmariadb $(LDLIBS)
 HTTP_CLT_USERS := $(B)/unittest/t_http_clt
-$(B)/clients/ut_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
+$(B)/clients/as_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
 $(HTTP_CLT_USERS): $(HTTP_CLT_LIB)
 $(HTTP_CLT_USERS): LDLIBS := $(HTTP_CLT_LIB) $(LIB) -lcurl $(LDLIBS)
 WS_CLT_USERS := $(B)/unittest/t_ws_clt

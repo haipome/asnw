@@ -3,8 +3,8 @@
  * hiredis, pipelined on a few connections, without threads.
  */
 
-# ifndef _UT_REDIS_H_
-# define _UT_REDIS_H_
+# ifndef _AS_REDIS_H_
+# define _AS_REDIS_H_
 
 # include <stdint.h>
 # include <stdbool.h>
@@ -23,14 +23,14 @@
  * not to be used from another thread; with a nw_hub, every worker creates a
  * pool of its own in on_thread_start.
  *
- *   ut_redis_create       connects, in the background: commands may be
+ *   as_redis_create       connects, in the background: commands may be
  *                         given at once and wait for a connection
- *   ut_redis_command      a command, on the connection with the fewest
+ *   as_redis_command      a command, on the connection with the fewest
  *                         commands on it
- *   ut_redis_batch_send   a few commands, one after the other on one
+ *   as_redis_batch_send   a few commands, one after the other on one
  *                         connection, with one callback for all: MULTI ...
  *                         EXEC is a transaction this way
- *   ut_redis_release      the end; every command not answered is told so
+ *   as_redis_release      the end; every command not answered is told so
  *
  * a connection takes many commands at a time, as Redis answers them in the
  * order they came (pipelining): so a few connections are enough, and a slow
@@ -69,40 +69,40 @@
  * the callbacks may give commands, but not release the pool.
  */
 
-typedef struct ut_redis_pool ut_redis_pool;
-typedef struct ut_redis_conn ut_redis_conn;
+typedef struct as_redis_pool as_redis_pool;
+typedef struct as_redis_conn as_redis_conn;
 
-typedef enum ut_redis_status {
+typedef enum as_redis_status {
     /* the server answered, and no answer is an error */
-    UT_REDIS_OK,
+    AS_REDIS_OK,
     /* the server answered, and an answer is an error (-ERR, -WRONGTYPE
      * ...): message says the first. the answers are there all the same */
-    UT_REDIS_ERROR,
+    AS_REDIS_ERROR,
     /* the connection broke while the command was on it: done or not,
      * nobody knows */
-    UT_REDIS_CONN_LOST,
+    AS_REDIS_CONN_LOST,
     /* no answer within timeout: if it was sent, done or not, nobody knows */
-    UT_REDIS_TIMEOUT,
+    AS_REDIS_TIMEOUT,
     /* the pool is being released */
-    UT_REDIS_SHUTDOWN,
-} ut_redis_status;
+    AS_REDIS_SHUTDOWN,
+} as_redis_status;
 
-typedef struct ut_redis_reply {
-    ut_redis_status status;
-    /* with UT_REDIS_OK and UT_REDIS_ERROR: the answer of the command, or of
+typedef struct as_redis_reply {
+    as_redis_status status;
+    /* with AS_REDIS_OK and AS_REDIS_ERROR: the answer of the command, or of
      * the last command of a batch (EXEC, in a transaction). NULL otherwise */
     redisReply *reply;
     /* the answers of all the commands, count of them; 1 for a command */
     redisReply **replies;
     uint32_t count;
-    /* what went wrong, "" with UT_REDIS_OK */
+    /* what went wrong, "" with AS_REDIS_OK */
     const char *message;
-} ut_redis_reply;
+} as_redis_reply;
 
 /* the reply and all it points to are only valid during the call */
-typedef void (*ut_redis_callback)(ut_redis_reply *reply, void *privdata);
+typedef void (*as_redis_callback)(as_redis_reply *reply, void *privdata);
 
-typedef struct ut_redis_cfg {
+typedef struct as_redis_cfg {
     /* must: a name, an address, or the path of a unix socket */
     const char *host;
     /* 0 for 6379 */
@@ -115,7 +115,7 @@ typedef struct ut_redis_cfg {
     /* connections, 0 for 2 */
     uint32_t size;
     /* commands not answered yet, waiting or sent, 0 for 100000. beyond it
-     * ut_redis_command and ut_redis_batch_send return -1 */
+     * as_redis_command and as_redis_batch_send return -1 */
     uint32_t max_pending;
     /* seconds a command may take, waiting for a connection included, and a
      * connect may take. 0 for 5 */
@@ -127,16 +127,16 @@ typedef struct ut_redis_cfg {
      * nothing is printed otherwise */
     void (*on_error)(const char *message);
     /* optional: every command or batch when it ends, with its status, the
-     * seconds it took from ut_redis_command on (the wait for a connection
+     * seconds it took from as_redis_command on (the wait for a connection
      * included), the command in words (cut short, "; " between the commands
      * of a batch) and what went wrong ("" if nothing did): for the log of
      * slow or failed commands, or for counts of your own. called before the
      * callback */
-    void (*on_done)(ut_redis_status status, double seconds, const char *command, const char *message);
-} ut_redis_cfg;
+    void (*on_done)(as_redis_status status, double seconds, const char *command, const char *message);
+} as_redis_cfg;
 
 /* how it stands now: counts over time are on_done's */
-typedef struct ut_redis_stats {
+typedef struct as_redis_stats {
     uint32_t size;
     /* connected */
     uint32_t up;
@@ -144,11 +144,11 @@ typedef struct ut_redis_stats {
     uint32_t sent;
     /* not sent yet */
     uint32_t waiting;
-} ut_redis_stats;
+} as_redis_stats;
 
 /* a few commands, to send on one connection: the fields are for reading
  * only */
-typedef struct ut_redis_batch {
+typedef struct as_redis_batch {
     /* in the form of the protocol, as redisFormatCommand makes them */
     char **cmds;
     size_t *lens;
@@ -156,16 +156,16 @@ typedef struct ut_redis_batch {
     uint32_t cap;
     /* an add failed: the batch is not sent */
     bool bad;
-} ut_redis_batch;
+} as_redis_batch;
 
 /* a command or a batch, inside the pool */
-struct ut_redis_request;
+struct as_redis_request;
 
 /* the fields are for reading only */
-struct ut_redis_conn {
+struct as_redis_conn {
     /* for the user */
 
-    ut_redis_pool *pool;
+    as_redis_pool *pool;
     int state;
 
     /* the rest is internal, grouped by what it is for */
@@ -185,8 +185,8 @@ struct ut_redis_conn {
     } life;
     /* what was sent on it, oldest first: answered in that order */
     struct {
-        struct ut_redis_request *head;
-        struct ut_redis_request *tail;
+        struct as_redis_request *head;
+        struct as_redis_request *tail;
         uint32_t count;
     } sent;
     /* the lookup of the host, and the address it gave to connect to */
@@ -201,12 +201,12 @@ struct ut_redis_conn {
     } addr;
 };
 
-struct ut_redis_pool {
+struct as_redis_pool {
     /* for the user */
     /* with the defaults filled in, its strings NULL: see connect */
-    ut_redis_cfg cfg;
+    as_redis_cfg cfg;
     /* cfg.size of them */
-    ut_redis_conn *conns;
+    as_redis_conn *conns;
 
     /* the rest is internal, grouped by what it is for */
     struct ev_loop *loop;
@@ -222,8 +222,8 @@ struct ut_redis_pool {
     /* the requests that wait for a connection, oldest first; and the count
      * of all not answered yet */
     struct {
-        struct ut_redis_request *head;
-        struct ut_redis_request *tail;
+        struct as_redis_request *head;
+        struct as_redis_request *tail;
         uint32_t waiting;
         /* waiting and sent */
         uint32_t pending;
@@ -241,42 +241,42 @@ struct ut_redis_pool {
 
 /* create the pool and start connecting. cfg is copied, its strings too.
  * return NULL without a host, or if memory runs out */
-ut_redis_pool *ut_redis_create(ut_redis_cfg *cfg);
+as_redis_pool *as_redis_create(as_redis_cfg *cfg);
 
 /* send a command, in the format of redisCommand: "SET %s %b", key, value,
  * len. callback is called once, on this thread, never inside this call.
  * return 0, or -1 if the command is refused (see above) or can't be made,
  * too many are pending, or no connection is up and none is coming up:
  * callback is then not called */
-int ut_redis_command(ut_redis_pool *pool, ut_redis_callback callback, void *privdata, const char *format, ...);
+int as_redis_command(as_redis_pool *pool, as_redis_callback callback, void *privdata, const char *format, ...);
 
 /* the same, with the arguments given one by one: argvlen NULL for strings
  * that end with 0 */
-int ut_redis_command_argv(ut_redis_pool *pool, ut_redis_callback callback, void *privdata,
+int as_redis_command_argv(as_redis_pool *pool, as_redis_callback callback, void *privdata,
         int argc, const char **argv, const size_t *argvlen);
 
 /* NULL if memory runs out */
-ut_redis_batch *ut_redis_batch_new(void);
+as_redis_batch *as_redis_batch_new(void);
 
-/* add a command, as ut_redis_command and ut_redis_command_argv take it.
+/* add a command, as as_redis_command and as_redis_command_argv take it.
  * return 0, or -1 if it can't be made: the batch is then bad, and won't be
  * sent */
-int ut_redis_batch_add(ut_redis_batch *batch, const char *format, ...);
-int ut_redis_batch_add_argv(ut_redis_batch *batch, int argc, const char **argv, const size_t *argvlen);
+int as_redis_batch_add(as_redis_batch *batch, const char *format, ...);
+int as_redis_batch_add_argv(as_redis_batch *batch, int argc, const char **argv, const size_t *argvlen);
 
 /* send the commands of batch, one after the other on one connection; the
  * callback once, with all the answers. the batch is freed, sent or not.
- * return 0, or -1 as ut_redis_command, or if the batch is empty or bad */
-int ut_redis_batch_send(ut_redis_pool *pool, ut_redis_batch *batch, ut_redis_callback callback, void *privdata);
+ * return 0, or -1 as as_redis_command, or if the batch is empty or bad */
+int as_redis_batch_send(as_redis_pool *pool, as_redis_batch *batch, as_redis_callback callback, void *privdata);
 
 /* free a batch that will not be sent */
-void ut_redis_batch_free(ut_redis_batch *batch);
+void as_redis_batch_free(as_redis_batch *batch);
 
-void ut_redis_get_stats(ut_redis_pool *pool, ut_redis_stats *stats);
+void as_redis_get_stats(as_redis_pool *pool, as_redis_stats *stats);
 
 /* close the connections and free the pool. every command not answered yet
- * is, with UT_REDIS_SHUTDOWN. not from a callback of the pool */
-void ut_redis_release(ut_redis_pool *pool);
+ * is, with AS_REDIS_SHUTDOWN. not from a callback of the pool */
+void as_redis_release(as_redis_pool *pool);
 
 # endif
 
