@@ -54,10 +54,10 @@ PGSQL_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/inc
 PGSQL_LIB  := $(B)/libut_pgsql.a
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
 MYSQL_LIB  := $(B)/libut_mysql.a
-HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
-HTTP_LIB := $(B)/libut_http.a
-# ut_wsclt needs nothing more than asnw and zlib
-WSCLT_LIB := $(B)/libut_wsclt.a
+HTTP_CLT_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
+HTTP_CLT_LIB := $(B)/libut_http_clt.a
+# ut_ws_clt needs nothing more than asnw and zlib
+WS_CLT_LIB := $(B)/libut_ws_clt.a
 REDIS_LIB := $(B)/libut_redis.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
@@ -94,11 +94,11 @@ $(MYSQL_LIB): $(B)/clients/ut_mysql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(HTTP_LIB): $(B)/clients/ut_http.o
+$(HTTP_CLT_LIB): $(B)/clients/ut_http_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(WSCLT_LIB): $(B)/clients/ut_wsclt.o
+$(WS_CLT_LIB): $(B)/clients/ut_ws_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
@@ -119,13 +119,13 @@ MYSQL_USERS := $(B)/unittest/t_mysql
 $(B)/clients/ut_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
 $(MYSQL_USERS): $(MYSQL_LIB)
 $(MYSQL_USERS): LDLIBS := $(MYSQL_LIB) $(LIB) -lmariadb $(LDLIBS)
-HTTP_USERS := $(B)/unittest/t_http_client
-$(B)/clients/ut_http.o $(patsubst %,%.o,$(HTTP_USERS)): CFLAGS += $(HTTP_CFLAGS)
-$(HTTP_USERS): $(HTTP_LIB)
-$(HTTP_USERS): LDLIBS := $(HTTP_LIB) $(LIB) -lcurl $(LDLIBS)
-WSCLT_USERS := $(B)/unittest/t_wsclt
-$(WSCLT_USERS): $(WSCLT_LIB)
-$(WSCLT_USERS): LDLIBS := $(WSCLT_LIB) $(LIB) $(LDLIBS)
+HTTP_CLT_USERS := $(B)/unittest/t_http_clt
+$(B)/clients/ut_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
+$(HTTP_CLT_USERS): $(HTTP_CLT_LIB)
+$(HTTP_CLT_USERS): LDLIBS := $(HTTP_CLT_LIB) $(LIB) -lcurl $(LDLIBS)
+WS_CLT_USERS := $(B)/unittest/t_ws_clt
+$(WS_CLT_USERS): $(WS_CLT_LIB)
+$(WS_CLT_USERS): LDLIBS := $(WS_CLT_LIB) $(LIB) $(LDLIBS)
 REDIS_USERS := $(B)/unittest/t_redis
 $(REDIS_USERS): $(REDIS_LIB)
 $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)

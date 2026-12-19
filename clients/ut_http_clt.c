@@ -1,5 +1,5 @@
 /*
- * HTTP client on the loop, see ut_http.h.
+ * HTTP client on the loop, see ut_http_clt.h.
  */
 
 # include <stdio.h>
@@ -11,7 +11,7 @@
 
 # include "nw_loop.h"
 # include "nw_timer.h"
-# include "ut_http.h"
+# include "ut_http_clt.h"
 
 # define DEFAULT_CONNECTIONS      64
 # define DEFAULT_HOST_CONNECTIONS 8
@@ -20,22 +20,22 @@
 # define DEFAULT_BODY_SIZE        (16 * 1024 * 1024)
 
 /* a socket of libcurl, watched on the loop */
-typedef struct ut_http_sock {
+typedef struct ut_http_clt_sock {
     /* first: the watcher leads back to the socket */
     ev_io io;
-    ut_http *h;
+    ut_http_clt *h;
     curl_socket_t fd;
-    struct ut_http_sock *prev;
-    struct ut_http_sock *next;
+    struct ut_http_clt_sock *prev;
+    struct ut_http_clt_sock *next;
 } sock;
 
-typedef struct ut_http_request {
-    struct ut_http_request *prev;
-    struct ut_http_request *next;
-    ut_http *h;
+typedef struct ut_http_clt_request {
+    struct ut_http_clt_request *prev;
+    struct ut_http_clt_request *next;
+    ut_http_clt *h;
     CURL *easy;
     struct curl_slist *headers;
-    ut_http_callback callback;
+    ut_http_clt_callback callback;
     void *privdata;
     /* nw_loop_monotonic() when it was asked for */
     double start;
@@ -126,9 +126,9 @@ static size_t on_header(char *data, size_t size, size_t n, void *userp)
     return total;
 }
 
-static void check_done(ut_http *h);
+static void check_done(ut_http_clt *h);
 
-static void report(ut_http *h, const char *what, const char *detail)
+static void report(ut_http_clt *h, const char *what, const char *detail)
 {
     if (h->cfg.on_error) {
         char message[256];
@@ -137,7 +137,7 @@ static void report(ut_http *h, const char *what, const char *detail)
     }
 }
 
-static void socket_action(ut_http *h, curl_socket_t fd, int flags)
+static void socket_action(ut_http_clt *h, curl_socket_t fd, int flags)
 {
     int running;
     CURLMcode ret = curl_multi_socket_action(h->multi, fd, flags, &running);
@@ -153,7 +153,7 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
     socket_action(s->h, s->fd, flags);
 }
 
-static void sock_free(ut_http *h, sock *s)
+static void sock_free(ut_http_clt *h, sock *s)
 {
     ev_io_stop(h->loop, &s->io);
     if (s->prev)
@@ -168,7 +168,7 @@ static void sock_free(ut_http *h, sock *s)
 /* what to wait for on a socket, or nothing more */
 static int on_socket(CURL *easy, curl_socket_t fd, int what, void *userp, void *socketp)
 {
-    ut_http *h = userp;
+    ut_http_clt *h = userp;
     sock *s = socketp;
     if (what == CURL_POLL_REMOVE) {
         if (s) {
@@ -209,7 +209,7 @@ static void on_timer(nw_timer *timer, void *privdata)
  * 0 does it in the next turn of the loop */
 static int on_timeout_change(CURLM *multi, long timeout_ms, void *userp)
 {
-    ut_http *h = userp;
+    ut_http_clt *h = userp;
     nw_timer_stop(&h->timer);
     /* removing the transfers at the end asks for one too: not any more */
     if (timeout_ms >= 0 && !h->releasing) {
@@ -223,7 +223,7 @@ static int on_timeout_change(CURLM *multi, long timeout_ms, void *userp)
  * requests
  */
 
-static void request_unlink(ut_http *h, request *r)
+static void request_unlink(ut_http_clt *h, request *r)
 {
     if (r->prev)
         r->prev->next = r->next;
@@ -245,20 +245,20 @@ static void request_free(request *r)
     free(r);
 }
 
-static void request_answer(ut_http *h, request *r, ut_http_status status, const char *message)
+static void request_answer(ut_http_clt *h, request *r, ut_http_clt_status status, const char *message)
 {
     long code = 0;
-    if (status == UT_HTTP_OK)
+    if (status == UT_HTTP_CLT_OK)
         curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &code);
     if (r->lines)
         r->lines[r->line_count] = NULL;
     static const char *const no_lines[] = { NULL };
-    ut_http_reply reply = {
+    ut_http_clt_reply reply = {
         .status = status,
         .code = (int)code,
-        .headers = status == UT_HTTP_OK && r->lines ? (const char *const *)r->lines : no_lines,
-        .body = status == UT_HTTP_OK && r->body ? r->body : "",
-        .body_size = status == UT_HTTP_OK ? r->body_size : 0,
+        .headers = status == UT_HTTP_CLT_OK && r->lines ? (const char *const *)r->lines : no_lines,
+        .body = status == UT_HTTP_CLT_OK && r->body ? r->body : "",
+        .body_size = status == UT_HTTP_CLT_OK ? r->body_size : 0,
         .message = message ? message : "",
     };
     if (h->cfg.on_done) {
@@ -270,7 +270,7 @@ static void request_answer(ut_http *h, request *r, ut_http_status status, const 
 }
 
 /* the transfers that are over: answered, taken off */
-static void check_done(ut_http *h)
+static void check_done(ut_http_clt *h)
 {
     CURLMsg *msg;
     int left;
@@ -285,15 +285,15 @@ static void check_done(ut_http *h)
         request_unlink(h, r);
 
         char message[CURL_ERROR_SIZE + 64];
-        ut_http_status status;
+        ut_http_clt_status status;
         if (result == CURLE_OK) {
-            status = UT_HTTP_OK;
+            status = UT_HTTP_CLT_OK;
             message[0] = 0;
         } else if (r->too_big) {
-            status = UT_HTTP_TOO_BIG;
+            status = UT_HTTP_CLT_TOO_BIG;
             snprintf(message, sizeof(message), "the body is bigger than %zu bytes", h->cfg.max_body_size);
         } else {
-            status = result == CURLE_OPERATION_TIMEDOUT ? UT_HTTP_TIMEOUT : UT_HTTP_ERROR;
+            status = result == CURLE_OPERATION_TIMEDOUT ? UT_HTTP_CLT_TIMEOUT : UT_HTTP_CLT_ERROR;
             snprintf(message, sizeof(message), "%s%s%s", curl_easy_strerror(result),
                     r->error[0] ? ": " : "", r->error);
         }
@@ -303,13 +303,13 @@ static void check_done(ut_http *h)
     }
 }
 
-ut_http *ut_http_create(ut_http_cfg *cfg)
+ut_http_clt *ut_http_clt_create(ut_http_clt_cfg *cfg)
 {
     pthread_once(&global_once, global_init);
     if (global_result != CURLE_OK)
         return NULL;
     nw_loop_init();
-    ut_http *h = calloc(1, sizeof(ut_http));
+    ut_http_clt *h = calloc(1, sizeof(ut_http_clt));
     if (h == NULL)
         return NULL;
     h->loop = nw_default_loop;
@@ -348,7 +348,7 @@ ut_http *ut_http_create(ut_http_cfg *cfg)
     return h;
 }
 
-int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, void *privdata)
+int ut_http_clt_request(ut_http_clt *h, ut_http_clt_req *req, ut_http_clt_callback callback, void *privdata)
 {
     if (h->releasing || req->url == NULL || h->in_flight >= h->cfg.max_requests)
         return -1;
@@ -421,7 +421,7 @@ int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, voi
     return 0;
 }
 
-const char *ut_http_get_header(ut_http_reply *reply, const char *name)
+const char *ut_http_clt_get_header(ut_http_clt_reply *reply, const char *name)
 {
     size_t len = strlen(name);
     for (const char *const *p = reply->headers; p && *p; ++p) {
@@ -436,12 +436,12 @@ const char *ut_http_get_header(ut_http_reply *reply, const char *name)
     return NULL;
 }
 
-void ut_http_get_stats(ut_http *h, ut_http_stats *stats)
+void ut_http_clt_get_stats(ut_http_clt *h, ut_http_clt_stats *stats)
 {
     stats->in_flight = h->in_flight;
 }
 
-void ut_http_release(ut_http *h)
+void ut_http_clt_release(ut_http_clt *h)
 {
     h->releasing = true;
     nw_timer_stop(&h->timer);
@@ -449,7 +449,7 @@ void ut_http_release(ut_http *h)
         request *r = h->requests;
         curl_multi_remove_handle(h->multi, r->easy);
         request_unlink(h, r);
-        request_answer(h, r, UT_HTTP_SHUTDOWN, "shutting down");
+        request_answer(h, r, UT_HTTP_CLT_SHUTDOWN, "shutting down");
         request_free(r);
     }
     curl_multi_cleanup(h->multi);

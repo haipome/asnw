@@ -3,8 +3,8 @@
  * many at a time, without threads of its own.
  */
 
-# ifndef _UT_HTTP_H_
-# define _UT_HTTP_H_
+# ifndef _UT_HTTP_CLT_H_
+# define _UT_HTTP_CLT_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -29,46 +29,46 @@
  * with nothing to link but asnw.
  *
  * a response with any status is a response: 404 and 500 come with
- * UT_HTTP_OK and their code. redirects are not followed, a 3xx is handed
+ * UT_HTTP_CLT_OK and their code. redirects are not followed, a 3xx is handed
  * back as it is. nothing is sent again: a request that failed or timed out
  * after it was sent may have been done (a POST ...), the caller knows
  * whether to try again.
  */
 
-typedef struct ut_http ut_http;
+typedef struct ut_http_clt ut_http_clt;
 
-typedef enum ut_http_status {
+typedef enum ut_http_clt_status {
     /* a response came: code, headers, body */
-    UT_HTTP_OK,
+    UT_HTTP_CLT_OK,
     /* none came: no connection, a name not found, TLS refused, the
      * connection broken ... message says which */
-    UT_HTTP_ERROR,
+    UT_HTTP_CLT_ERROR,
     /* none came in time: if it was sent, done or not, nobody knows */
-    UT_HTTP_TIMEOUT,
+    UT_HTTP_CLT_TIMEOUT,
     /* the body would have been bigger than max_body_size */
-    UT_HTTP_TOO_BIG,
+    UT_HTTP_CLT_TOO_BIG,
     /* the client is being released */
-    UT_HTTP_SHUTDOWN,
-} ut_http_status;
+    UT_HTTP_CLT_SHUTDOWN,
+} ut_http_clt_status;
 
-typedef struct ut_http_reply {
-    ut_http_status status;
+typedef struct ut_http_clt_reply {
+    ut_http_clt_status status;
     /* the status code of the response, 0 when none came */
     int code;
     /* "Name: value", in the order they came, NULL at the end; see
-     * ut_http_get_header */
+     * ut_http_clt_get_header */
     const char *const *headers;
     /* not '\0' terminated */
     const char *body;
     size_t body_size;
-    /* what went wrong, "" with UT_HTTP_OK */
+    /* what went wrong, "" with UT_HTTP_CLT_OK */
     const char *message;
-} ut_http_reply;
+} ut_http_clt_reply;
 
 /* the reply and all it points to are only valid during the call */
-typedef void (*ut_http_callback)(ut_http_reply *reply, void *privdata);
+typedef void (*ut_http_clt_callback)(ut_http_clt_reply *reply, void *privdata);
 
-typedef struct ut_http_req {
+typedef struct ut_http_clt_req {
     /* "GET", "POST", "PUT", "DELETE" ...; NULL for GET */
     const char *method;
     /* http:// or https:// */
@@ -80,16 +80,16 @@ typedef struct ut_http_req {
     size_t body_size;
     /* seconds for the whole request, 0 for the timeout of the cfg */
     double timeout;
-} ut_http_req;
+} ut_http_clt_req;
 
-typedef struct ut_http_cfg {
+typedef struct ut_http_clt_cfg {
     /* connections open at a time, 0 for 64; to one host, 0 for 8. more
      * requests than that wait in libcurl for a connection, their time
      * counting */
     uint32_t max_connections;
     uint32_t max_host_connections;
     /* requests in flight, waiting ones included, 0 for 10000; beyond it
-     * ut_http_request returns -1 */
+     * ut_http_clt_request returns -1 */
     uint32_t max_requests;
     /* seconds for a request, 0 for 10 */
     double timeout;
@@ -102,54 +102,54 @@ typedef struct ut_http_cfg {
      * log */
     void (*on_error)(const char *message);
     /* optional: every request when it ends, with its status, the code of the
-     * response (0 if none came), the seconds it took from ut_http_request
+     * response (0 if none came), the seconds it took from ut_http_clt_request
      * on, its url and what went wrong ("" if nothing did): for the log of
      * slow or failed requests, or for counts of your own. called before the
      * callback */
-    void (*on_done)(ut_http_status status, int code, double seconds, const char *url, const char *message);
-} ut_http_cfg;
+    void (*on_done)(ut_http_clt_status status, int code, double seconds, const char *url, const char *message);
+} ut_http_clt_cfg;
 
 /* how it stands now: counts over time are on_done's */
-typedef struct ut_http_stats {
+typedef struct ut_http_clt_stats {
     uint32_t in_flight;
-} ut_http_stats;
+} ut_http_clt_stats;
 
 /* a request, a socket of libcurl, inside the client */
-struct ut_http_request;
-struct ut_http_sock;
+struct ut_http_clt_request;
+struct ut_http_clt_sock;
 
 /* the fields are for reading only */
-struct ut_http {
+struct ut_http_clt {
     struct ev_loop *loop;
     CURLM *multi;
-    ut_http_cfg cfg;
+    ut_http_clt_cfg cfg;
     char *ca_file;
     /* the one timer libcurl asks for */
     nw_timer timer;
-    struct ut_http_request *requests;
-    struct ut_http_sock *socks;
+    struct ut_http_clt_request *requests;
+    struct ut_http_clt_sock *socks;
     uint32_t in_flight;
     bool releasing;
 };
 
 /* return NULL if libcurl can't be set up or memory runs out. cfg is
  * copied */
-ut_http *ut_http_create(ut_http_cfg *cfg);
+ut_http_clt *ut_http_clt_create(ut_http_clt_cfg *cfg);
 
 /* send a request; req and all it points to are copied. callback is called
  * once, on this thread, never inside this call. return 0, or -1 if url is
  * missing, too many are in flight, or libcurl refuses it: callback is then
  * not called */
-int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, void *privdata);
+int ut_http_clt_request(ut_http_clt *h, ut_http_clt_req *req, ut_http_clt_callback callback, void *privdata);
 
 /* the value of a header of the reply, by name, case insensitive; the first
  * if it came several times, NULL if it did not come */
-const char *ut_http_get_header(ut_http_reply *reply, const char *name);
+const char *ut_http_clt_get_header(ut_http_clt_reply *reply, const char *name);
 
-void ut_http_get_stats(ut_http *h, ut_http_stats *stats);
+void ut_http_clt_get_stats(ut_http_clt *h, ut_http_clt_stats *stats);
 
-/* end every request in flight, with UT_HTTP_SHUTDOWN, and free the client.
+/* end every request in flight, with UT_HTTP_CLT_SHUTDOWN, and free the client.
  * not from a callback of it */
-void ut_http_release(ut_http *h);
+void ut_http_clt_release(ut_http_clt *h);
 
 # endif

@@ -1,11 +1,11 @@
-/* clients/ut_http against a nw_http server on the same loop. with
+/* clients/ut_http_clt against a nw_http server on the same loop. with
  * ASNW_HTTPS_URL (and ASNW_HTTPS_CA, a CA file, if the system ones won't
  * do), one https request too */
 # include "common.h"
 # include <time.h>
 # include <unistd.h>
 # include "nw_http.h"
-# include "ut_http.h"
+# include "ut_http_clt.h"
 
 static nw_http_svr *svr;
 static char base[64];
@@ -27,11 +27,11 @@ static void done_reset(void)
     done_longest = 0;
 }
 
-static void on_done(ut_http_status status, int code, double seconds, const char *url, const char *message)
+static void on_done(ut_http_clt_status status, int code, double seconds, const char *url, const char *message)
 {
     CHECK(url != NULL && message != NULL && seconds >= 0);
-    CHECK((status == UT_HTTP_OK) == (message[0] == 0));
-    CHECK((status == UT_HTTP_OK) == (code != 0));
+    CHECK((status == UT_HTTP_CLT_OK) == (message[0] == 0));
+    CHECK((status == UT_HTTP_CLT_OK) == (code != 0));
     told[status]++;
     done_404 += code == 404;
     if (seconds > done_longest)
@@ -115,7 +115,7 @@ static void on_open(nw_ses *ses)
 
 typedef struct seen {
     int count;
-    ut_http_status status;
+    ut_http_clt_status status;
     int code;
     char body[256];
     size_t body_size;
@@ -123,7 +123,7 @@ typedef struct seen {
     char message[256];
 } seen;
 
-static void on_reply(ut_http_reply *r, void *privdata)
+static void on_reply(ut_http_clt_reply *r, void *privdata)
 {
     seen *s = privdata;
     s->count++;
@@ -131,32 +131,32 @@ static void on_reply(ut_http_reply *r, void *privdata)
     s->code = r->code;
     s->body_size = r->body_size;
     snprintf(s->body, sizeof(s->body), "%.*s", (int)(r->body_size < 255 ? r->body_size : 255), r->body);
-    const char *x = ut_http_get_header(r, "x-test");
+    const char *x = ut_http_clt_get_header(r, "x-test");
     snprintf(s->header, sizeof(s->header), "%s", x ? x : "");
     snprintf(s->message, sizeof(s->message), "%s", r->message);
 }
 
-static int get(ut_http *h, const char *path, double timeout, seen *s)
+static int get(ut_http_clt *h, const char *path, double timeout, seen *s)
 {
     char url[128];
     snprintf(url, sizeof(url), "%s%s", base, path);
-    ut_http_req req;
+    ut_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.url = url;
     req.timeout = timeout;
     memset(s, 0, sizeof(*s));
-    return ut_http_request(h, &req, on_reply, s);
+    return ut_http_clt_request(h, &req, on_reply, s);
 }
 
-static ut_http *client(size_t max_body, uint32_t max_requests, uint32_t host_connections)
+static ut_http_clt *client(size_t max_body, uint32_t max_requests, uint32_t host_connections)
 {
-    ut_http_cfg cfg;
+    ut_http_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.max_body_size = max_body;
     cfg.max_requests = max_requests;
     cfg.max_host_connections = host_connections;
     cfg.on_done = on_done;
-    ut_http *h = ut_http_create(&cfg);
+    ut_http_clt *h = ut_http_clt_create(&cfg);
     CHECK(h != NULL);
     return h;
 }
@@ -164,14 +164,14 @@ static ut_http *client(size_t max_body, uint32_t max_requests, uint32_t host_con
 static void test_requests(void)
 {
     done_reset();
-    ut_http *h = client(0, 0, 0);
+    ut_http_clt *h = client(0, 0, 0);
     seen a, b, c;
 
     /* never from inside the call */
     CHECK_EQ(get(h, "/hello", 0, &a), 0);
     CHECK_EQ(a.count, 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, UT_HTTP_OK);
+    CHECK_EQ(a.status, UT_HTTP_CLT_OK);
     CHECK_EQ(a.code, 200);
     CHECK(strcmp(a.body, "hello") == 0);
     CHECK(strcmp(a.header, "yes") == 0);
@@ -182,7 +182,7 @@ static void test_requests(void)
     snprintf(header, sizeof(header), "X-Echo: %s", "abc");
     snprintf(body, sizeof(body), "%s", "the body");
     const char *headers[] = { header, NULL };
-    ut_http_req req;
+    ut_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.method = "PUT";
     req.url = url;
@@ -190,7 +190,7 @@ static void test_requests(void)
     req.body = body;
     req.body_size = strlen(body);
     memset(&b, 0, sizeof(b));
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &b), 0);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &b), 0);
     memset(url, 0, sizeof(url));
     memset(header, 0, sizeof(header));
     memset(body, 0, sizeof(body));
@@ -205,7 +205,7 @@ static void test_requests(void)
     req.url = url;
     req.body = "";
     req.body_size = 0;
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &b), 0);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &b), 0);
     memset(&b, 0, sizeof(b));
     wait_for(&b.count, 1, 5);
     CHECK(strcmp(b.body, "POST\n\n") == 0);
@@ -213,54 +213,54 @@ static void test_requests(void)
     /* a 404 is a response */
     CHECK_EQ(get(h, "/missing", 0, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, UT_HTTP_OK);
+    CHECK_EQ(c.status, UT_HTTP_CLT_OK);
     CHECK_EQ(c.code, 404);
 
     /* none came in time */
     double t0 = now();
     CHECK_EQ(get(h, "/slow", 0.3, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, UT_HTTP_TIMEOUT);
+    CHECK_EQ(c.status, UT_HTTP_CLT_TIMEOUT);
     CHECK(now() - t0 < 0.9);
 
     /* no server there */
     memset(&req, 0, sizeof(req));
     req.url = "http://127.0.0.1:1/";
     memset(&c, 0, sizeof(c));
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &c), 0);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, UT_HTTP_ERROR);
+    CHECK_EQ(c.status, UT_HTTP_CLT_ERROR);
     CHECK(c.message[0] != 0);
 
     /* not http */
     req.url = "file:///etc/passwd";
     memset(&c, 0, sizeof(c));
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &c), 0);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, UT_HTTP_ERROR);
+    CHECK_EQ(c.status, UT_HTTP_CLT_ERROR);
     req.url = NULL;
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &c), -1);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &c), -1);
 
-    ut_http_stats st;
-    ut_http_get_stats(h, &st);
+    ut_http_clt_stats st;
+    ut_http_clt_get_stats(h, &st);
     CHECK_EQ(st.in_flight, 0u);
     /* each told once; the one refused by the call (no url) never */
-    CHECK_EQ(told[UT_HTTP_OK], 4);
+    CHECK_EQ(told[UT_HTTP_CLT_OK], 4);
     CHECK_EQ(done_404, 1);
-    CHECK_EQ(told[UT_HTTP_TIMEOUT], 1);
-    CHECK_EQ(told[UT_HTTP_ERROR], 2);
+    CHECK_EQ(told[UT_HTTP_CLT_TIMEOUT], 1);
+    CHECK_EQ(told[UT_HTTP_CLT_ERROR], 2);
     CHECK(done_longest >= 0.25);
-    ut_http_release(h);
+    ut_http_clt_release(h);
 }
 
 static void test_limits(void)
 {
     /* a body over the limit */
-    ut_http *h = client(1000, 2, 0);
+    ut_http_clt *h = client(1000, 2, 0);
     seen a, b, c;
     CHECK_EQ(get(h, "/big", 0, &a), 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, UT_HTTP_TOO_BIG);
+    CHECK_EQ(a.status, UT_HTTP_CLT_TOO_BIG);
 
     /* two in flight at most */
     CHECK_EQ(get(h, "/hello", 0, &a), 0);
@@ -269,22 +269,22 @@ static void test_limits(void)
     wait_for(&b.count, 1, 5);
     wait_for(&a.count, 1, 5);
     CHECK_EQ(c.count, 0);
-    ut_http_release(h);
+    ut_http_clt_release(h);
 
     /* a whole big one */
     h = client(0, 0, 0);
     CHECK_EQ(get(h, "/big", 0, &a), 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, UT_HTTP_OK);
+    CHECK_EQ(a.status, UT_HTTP_CLT_OK);
     CHECK_EQ(a.body_size, 100000u);
-    ut_http_release(h);
+    ut_http_clt_release(h);
 }
 
 static void test_many(void)
 {
     /* 300 at once on 4 connections: all answered, and the connections
      * reused */
-    ut_http *h = client(0, 0, 4);
+    ut_http_clt *h = client(0, 0, 4);
     static seen s[300];
     int before = opened;
     for (int i = 0; i < 300; ++i)
@@ -301,23 +301,23 @@ static void test_many(void)
     for (int i = 0; i < 300; ++i)
         CHECK_EQ(s[i].code, 200);
     CHECK(opened - before <= 4);
-    ut_http_release(h);
+    ut_http_clt_release(h);
 }
 
 static void test_release(void)
 {
     done_reset();
-    ut_http *h = client(0, 0, 0);
+    ut_http_clt *h = client(0, 0, 0);
     seen a, b;
     CHECK_EQ(get(h, "/slow", 5, &a), 0);
     CHECK_EQ(get(h, "/slow", 5, &b), 0);
     int never = 0;
     wait_for(&never, 1, 0.2);
-    ut_http_release(h);
+    ut_http_clt_release(h);
     CHECK_EQ(a.count, 1);
-    CHECK_EQ(a.status, UT_HTTP_SHUTDOWN);
-    CHECK_EQ(b.status, UT_HTTP_SHUTDOWN);
-    CHECK_EQ(told[UT_HTTP_SHUTDOWN], 2);
+    CHECK_EQ(a.status, UT_HTTP_CLT_SHUTDOWN);
+    CHECK_EQ(b.status, UT_HTTP_CLT_SHUTDOWN);
+    CHECK_EQ(told[UT_HTTP_CLT_SHUTDOWN], 2);
     /* the server answers them later, to nobody */
     wait_for(&never, 1, 1.2);
 }
@@ -329,23 +329,23 @@ static void test_https(void)
         printf("https not checked: ASNW_HTTPS_URL is not set\n");
         return;
     }
-    ut_http_cfg cfg;
+    ut_http_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.ca_file = getenv("ASNW_HTTPS_CA");
-    ut_http *h = ut_http_create(&cfg);
+    ut_http_clt *h = ut_http_clt_create(&cfg);
     CHECK(h != NULL);
-    ut_http_req req;
+    ut_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.url = url;
     seen s;
     memset(&s, 0, sizeof(s));
-    CHECK_EQ(ut_http_request(h, &req, on_reply, &s), 0);
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, &s), 0);
     wait_for(&s.count, 1, 20);
-    if (s.status != UT_HTTP_OK)
+    if (s.status != UT_HTTP_CLT_OK)
         printf("https: %s\n", s.message);
-    CHECK_EQ(s.status, UT_HTTP_OK);
+    CHECK_EQ(s.status, UT_HTTP_CLT_OK);
     CHECK(s.code >= 200 && s.code < 400);
-    ut_http_release(h);
+    ut_http_clt_release(h);
 }
 
 int main(void)
