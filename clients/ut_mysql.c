@@ -323,6 +323,11 @@ static void conn_fail(ut_mysql_conn *c, ut_mysql_status status, const char *what
     ut_mysql_pool *pool = c->pool;
     char message[512];
     snprintf(message, sizeof(message), "%s: %s", what, detail ? detail : c->mysql ? mysql_error(c->mysql) : "out of memory");
+    if ((c->state == RESOLVING || c->state == CONNECTING) && c->addr_next < c->addr_count) {
+        /* the next address of the lookup, in the next turn of the loop */
+        conn_close(c, status, message, 0);
+        return;
+    }
     if (pool->cfg.on_error)
         pool->cfg.on_error(message);
     conn_close(c, status, message, pool->cfg.retry);
@@ -377,6 +382,16 @@ static void conn_error(ut_mysql_conn *c, const char *what)
 }
 
 /* the answer is all there */
+/* inside a transaction, or with autocommit off, so that the next statement
+ * opens one: not for the next user as it is */
+static bool in_transaction(ut_mysql_conn *c)
+{
+    unsigned int status = 0;
+    if (mariadb_get_infov(c->mysql, MARIADB_CONNECTION_SERVER_STATUS, &status) != 0)
+        return true;
+    return (status & SERVER_STATUS_IN_TRANS) != 0 || (status & SERVER_STATUS_AUTOCOMMIT) == 0;
+}
+
 static void conn_done(ut_mysql_conn *c)
 {
     request *q = c->query;
@@ -393,6 +408,16 @@ static void conn_done(ut_mysql_conn *c)
     request_answer(c->pool, q, &reply);
     if (res)
         mysql_free_result(res);
+    if (!c->held && c->state == IDLE && in_transaction(c)) {
+        /* a BEGIN on the pool, not on an acquired connection: what comes
+         * next on it, from anyone, would be inside that transaction */
+        char message[] = "query: left its connection inside a transaction (BEGIN goes on an "
+            "acquired connection), closed";
+        if (c->pool->cfg.on_error)
+            c->pool->cfg.on_error(message);
+        conn_close(c, UT_MYSQL_CONN_LOST, message, 0);
+        return;
+    }
     /* the callback may have put a query on it already */
     conn_next(c);
 }
@@ -504,6 +529,8 @@ static void conn_send(ut_mysql_conn *c, request *q, bool now)
 
 static void conn_connected(ut_mysql_conn *c)
 {
+    /* up: the next connect looks the name up again */
+    c->addr_next = c->addr_count;
     c->op = OP_NONE;
     c->state = IDLE;
     nw_timer_stop(&c->timer);
@@ -570,6 +597,26 @@ static void conn_start(ut_mysql_conn *c)
     conn_connect_step(c, -1);
 }
 
+/* the addresses of a lookup, kept, to try one after the other */
+static bool keep_addrs(ut_mysql_conn *c, nw_addr *addrs, uint32_t count)
+{
+    free(c->addrs);
+    c->addrs = malloc(count * sizeof(nw_addr));
+    c->addr_count = c->addrs ? count : 0;
+    c->addr_next = 0;
+    if (c->addrs)
+        memcpy(c->addrs, addrs, count * sizeof(nw_addr));
+    return c->addrs != NULL;
+}
+
+/* the next address to try, into hostaddr */
+static void next_addr(ut_mysql_conn *c)
+{
+    nw_addr *a = &c->addrs[c->addr_next++];
+    const void *ip = a->family == AF_INET6 ? (const void *)&a->in6.sin6_addr : (const void *)&a->in.sin_addr;
+    inet_ntop(a->family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->hostaddr, sizeof(c->hostaddr));
+}
+
 static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdata)
 {
     ut_mysql_conn *c = privdata;
@@ -578,9 +625,11 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
         conn_fail(c, UT_MYSQL_CONN_LOST, "lookup", nw_dns_strerror(error));
         return;
     }
-    const void *ip = addrs[0].family == AF_INET6 ? (const void *)&addrs[0].in6.sin6_addr
-        : (const void *)&addrs[0].in.sin_addr;
-    inet_ntop(addrs[0].family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->hostaddr, sizeof(c->hostaddr));
+    if (!keep_addrs(c, addrs, count)) {
+        conn_fail(c, UT_MYSQL_CONN_LOST, "lookup", "out of memory");
+        return;
+    }
+    next_addr(c);
     conn_start(c);
 }
 
@@ -591,6 +640,13 @@ static void conn_connect(ut_mysql_conn *c)
         conn_start(c);
         return;
     }
+    if (c->addr_next < c->addr_count) {
+        /* the one before failed */
+        next_addr(c);
+        conn_start(c);
+        return;
+    }
+    c->addr_count = c->addr_next = 0;
     c->state = RESOLVING;
     c->dns = nw_dns_resolve(pool->cfg.host, 0, on_resolved, c);
     if (c->dns == NULL)
@@ -759,17 +815,9 @@ int ut_mysql_conn_query(ut_mysql_conn *c, const char *sql, int nparams, const ch
     return 0;
 }
 
-static bool in_transaction(ut_mysql_conn *c)
-{
-    unsigned int status = 0;
-    if (mariadb_get_infov(c->mysql, MARIADB_CONNECTION_SERVER_STATUS, &status) != 0)
-        return true;
-    return (status & SERVER_STATUS_IN_TRANS) != 0;
-}
-
 void ut_mysql_conn_release(ut_mysql_conn *c)
 {
-    if (!c->held)
+    if (!c->held || c->pool->releasing)
         return;
     c->held = false;
     if (c->lost) {
@@ -819,9 +867,20 @@ void ut_mysql_release(ut_mysql_pool *pool)
         free(c->text);
         if (c->mysql)
             mysql_drop(c->mysql, c->state == IDLE);
+        /* cleared before any callback: one may give its connection back */
+        c->res = NULL;
+        c->text = NULL;
+        c->mysql = NULL;
+        c->dns = NULL;
+        free(c->addrs);
+        c->addrs = NULL;
+        c->state = DOWN;
+        c->held = false;
+        c->lost = false;
         if (c->query) {
             c->query->next = inflight;
             inflight = c->query;
+            c->query = NULL;
         }
     }
     while (inflight) {

@@ -2,6 +2,7 @@
  * ("127.0.0.1:6379"); without it, nothing is checked and the test passes,
  * as there is no server to check against */
 # include "common.h"
+# include <netdb.h>
 # include <time.h>
 # include "ut_redis.h"
 
@@ -165,6 +166,18 @@ static void test_commands(void)
     CHECK_EQ(ut_redis_command(pool, on_reply, &c, "WATCH k"), -1);
     CHECK_EQ(ut_redis_command(pool, on_reply, &c, "AUTH x"), -1);
     CHECK_EQ(ut_redis_command(pool, on_reply, &c, ""), -1);
+    /* a CLIENT that would change it too: with no answer to a command, every
+     * answer after it would go to the one before */
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "CLIENT REPLY SKIP"), -1);
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "client reply off"), -1);
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "CLIENT TRACKING on"), -1);
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "CLIENT SETNAME x"), -1);
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "CLIENT"), -1);
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "READONLY"), -1);
+    memset(&c, 0, sizeof(c));
+    CHECK_EQ(ut_redis_command(pool, on_reply, &c, "client id"), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK_EQ(c.status, UT_REDIS_OK);
     ut_redis_release(pool);
 }
 
@@ -501,6 +514,71 @@ static void test_release(void)
     CHECK_EQ(told[UT_REDIS_SHUTDOWN], 2);
 }
 
+/* a name of two addresses, from ASNW_TWO_ADDRS: in /etc/hosts, say,
+ * "127.0.0.1 asnw-two" then "127.0.0.2 asnw-two". a socket listens on the
+ * second, nothing on the first: a connect that tries only the first never
+ * gets there. return the socket, its port in *port; -1 without the name */
+static int listen_on_second(const char **name, int *port)
+{
+    *name = getenv("ASNW_TWO_ADDRS");
+    if (*name == NULL || (*name)[0] == 0)
+        return -1;
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    CHECK_EQ(getaddrinfo(*name, NULL, &hints, &res), 0);
+    CHECK(res->ai_next != NULL && res->ai_next->ai_family == AF_INET);
+    struct sockaddr_in addr;
+    memcpy(&addr, res->ai_next->ai_addr, sizeof(addr));
+    freeaddrinfo(res);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    CHECK(fd >= 0);
+    addr.sin_port = 0;
+    CHECK_EQ(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(fd, 16), 0);
+    socklen_t len = sizeof(addr);
+    CHECK_EQ(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+/* a connect comes to fd within max seconds */
+static bool accepted(int fd, double max)
+{
+    double end = now() + max;
+    while (now() < end) {
+        int s = accept(fd, NULL, NULL);
+        if (s >= 0) {
+            close(s);
+            return true;
+        }
+        ev_run(nw_default_loop, EVRUN_ONCE);
+    }
+    return false;
+}
+
+static void test_two_addrs(void)
+{
+    /* a name of two addresses: the first refuses, the second is tried */
+    const char *name;
+    int port_two;
+    int fd = listen_on_second(&name, &port_two);
+    if (fd < 0)
+        return;
+    ut_redis_cfg cfg;
+    cfg_init(&cfg, 1, 2);
+    cfg.host = name;
+    cfg.port = port_two;
+    cfg.retry = 5;
+    done_reset();
+    ut_redis_pool *pool = ut_redis_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    ut_redis_release(pool);
+    close(fd);
+}
+
 int main(void)
 {
     const char *where = getenv("ASNW_REDIS");
@@ -526,6 +604,7 @@ int main(void)
     test_lookup();
     test_connect_timeout();
     test_no_server();
+    test_two_addrs();
     test_release();
     nw_timer_stop(&beat);
     nw_loop_release();

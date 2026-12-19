@@ -52,13 +52,19 @@
  *
  * what changes the connection itself is refused, as it is shared:
  * SUBSCRIBE and the like, MONITOR, SELECT (give db), AUTH and HELLO (give
- * user and password), WATCH, QUIT, RESET; MULTI, EXEC and DISCARD only in
+ * user and password), WATCH, QUIT, RESET, READONLY; CLIENT but for ID,
+ * INFO, LIST, KILL, GETNAME, PAUSE, UNPAUSE, UNBLOCK, GETREDIR,
+ * TRACKINGINFO and HELP (CLIENT REPLY OFF would leave the answers of all
+ * that follows to the wrong callers); MULTI, EXEC and DISCARD only in
  * a batch, a MULTI ended by its EXEC or DISCARD there. for what WATCH is
  * for, read and write in one EVAL.
  *
  * a host given by name is looked up with nw_dns on each connect, as hiredis
  * would block the loop to do it. a host that starts with '/' is a unix
  * socket.
+ * its addresses are tried in turn (an IPv6 one first, often, that the
+ * server may not listen on), each within timeout, and on_error is told
+ * only when the last fails.
  *
  * the callbacks may give commands, but not release the pool.
  */
@@ -175,6 +181,11 @@ struct ut_redis_conn {
     /* why it was closed, for what was on it; or why AUTH or SELECT failed */
     char why[256];
     char addr[INET6_ADDRSTRLEN];
+    /* the addresses of the last lookup, and the next to try: a connect
+     * that fails goes on to the next address before it gives up */
+    nw_addr *addrs;
+    uint32_t addr_count;
+    uint32_t addr_next;
 };
 
 struct ut_redis_pool {

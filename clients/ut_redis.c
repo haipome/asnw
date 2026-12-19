@@ -84,33 +84,60 @@ static const char *first_arg(const char *cmd, size_t len, long *argc)
     return after + 2;
 }
 
-/* the name of the command, upper case, cut to size */
-static void cmd_name(const char *cmd, size_t len, char *name, size_t size)
+/* an argument of the command, upper case, cut to size: 0 its name, 1 the
+ * first after it ... "" if there is none */
+static void cmd_word(const char *cmd, size_t len, int index, char *word, size_t size)
 {
-    name[0] = 0;
+    word[0] = 0;
     long argc;
     const char *p = first_arg(cmd, len, &argc);
     const char *arg;
     size_t n;
-    if (p == NULL || !next_arg(&p, cmd + len, &arg, &n))
+    if (p == NULL)
         return;
+    for (int i = 0; i <= index; ++i) {
+        if (!next_arg(&p, cmd + len, &arg, &n))
+            return;
+    }
     if (n >= size)
         n = size - 1;
     for (size_t i = 0; i < n; ++i)
-        name[i] = toupper((unsigned char)arg[i]);
-    name[n] = 0;
+        word[i] = toupper((unsigned char)arg[i]);
+    word[n] = 0;
 }
 
+static bool word_in(const char *word, const char *const *list, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (strcmp(word, list[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+# define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
 /* the connection is the pool's, so what changes it is refused */
-static bool cmd_refused(const char *name)
+static bool cmd_refused(const char *cmd, size_t len, const char *name)
 {
     static const char *const refused[] = {
         "SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE",
         "MONITOR", "SELECT", "AUTH", "HELLO", "WATCH", "UNWATCH", "QUIT", "RESET", "SYNC", "PSYNC",
+        "READONLY", "READWRITE", "ASKING",
     };
-    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
-        if (strcmp(name, refused[i]) == 0)
-            return true;
+    /* CLIENT: only what looks and does not change the connection it is
+     * on. CLIENT REPLY OFF or SKIP would leave a command without an answer,
+     * and every answer after it would go to the one before */
+    static const char *const client_ok[] = {
+        "ID", "INFO", "LIST", "KILL", "GETNAME", "PAUSE", "UNPAUSE", "UNBLOCK", "GETREDIR",
+        "TRACKINGINFO", "HELP",
+    };
+    if (word_in(name, refused, COUNT(refused)))
+        return true;
+    if (strcmp(name, "CLIENT") == 0) {
+        char sub[16];
+        cmd_word(cmd, len, 1, sub, sizeof(sub));
+        return !word_in(sub, client_ok, COUNT(client_ok));
     }
     return false;
 }
@@ -121,8 +148,8 @@ static bool cmds_allowed(char **cmds, size_t *lens, uint32_t count)
     bool in_multi = false;
     for (uint32_t i = 0; i < count; ++i) {
         char name[16];
-        cmd_name(cmds[i], lens[i], name, sizeof(name));
-        if (name[0] == 0 || cmd_refused(name))
+        cmd_word(cmds[i], lens[i], 0, name, sizeof(name));
+        if (name[0] == 0 || cmd_refused(cmds[i], lens[i], name))
             return false;
         if (strcmp(name, "MULTI") == 0) {
             if (in_multi)
@@ -296,6 +323,11 @@ static void conn_fail(ut_redis_conn *c, const char *what, const char *detail)
     ut_redis_pool *pool = c->pool;
     char message[512];
     snprintf(message, sizeof(message), "%s: %s", what, detail ? detail : "out of memory");
+    if ((c->state == RESOLVING || c->state == CONNECTING) && c->addr_next < c->addr_count) {
+        /* the next address of the lookup, in the next turn of the loop */
+        conn_close(c, message, 0);
+        return;
+    }
     if (pool->cfg.on_error)
         pool->cfg.on_error(message);
     conn_close(c, message, pool->cfg.retry);
@@ -408,6 +440,8 @@ static void on_connect(const redisAsyncContext *ac, int status)
         conn_fail(c, "connect", ac->errstr);
         return;
     }
+    /* up: the next connect looks the name up again */
+    c->addr_next = c->addr_count;
     c->state = HELLO;
     c->hello = 0;
     redisAsyncContext *nac = c->ac;
@@ -502,6 +536,26 @@ static void conn_start(ut_redis_conn *c, const char *addr)
     nw_timer_start(&c->timer);
 }
 
+/* the addresses of a lookup, kept, to try one after the other */
+static bool keep_addrs(ut_redis_conn *c, nw_addr *addrs, uint32_t count)
+{
+    free(c->addrs);
+    c->addrs = malloc(count * sizeof(nw_addr));
+    c->addr_count = c->addrs ? count : 0;
+    c->addr_next = 0;
+    if (c->addrs)
+        memcpy(c->addrs, addrs, count * sizeof(nw_addr));
+    return c->addrs != NULL;
+}
+
+/* the next address to try, into addr */
+static void next_addr(ut_redis_conn *c)
+{
+    nw_addr *a = &c->addrs[c->addr_next++];
+    const void *ip = a->family == AF_INET6 ? (const void *)&a->in6.sin6_addr : (const void *)&a->in.sin_addr;
+    inet_ntop(a->family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->addr, sizeof(c->addr));
+}
+
 static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdata)
 {
     ut_redis_conn *c = privdata;
@@ -510,9 +564,11 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
         conn_fail(c, "lookup", nw_dns_strerror(error));
         return;
     }
-    const void *ip = addrs[0].family == AF_INET6 ? (const void *)&addrs[0].in6.sin6_addr
-        : (const void *)&addrs[0].in.sin_addr;
-    inet_ntop(addrs[0].family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->addr, sizeof(c->addr));
+    if (!keep_addrs(c, addrs, count)) {
+        conn_fail(c, "lookup", "out of memory");
+        return;
+    }
+    next_addr(c);
     conn_start(c, c->addr);
 }
 
@@ -523,6 +579,13 @@ static void conn_connect(ut_redis_conn *c)
         conn_start(c, pool->host);
         return;
     }
+    if (c->addr_next < c->addr_count) {
+        /* the one before failed */
+        next_addr(c);
+        conn_start(c, c->addr);
+        return;
+    }
+    c->addr_count = c->addr_next = 0;
     c->state = RESOLVING;
     c->dns = nw_dns_resolve(pool->host, 0, on_resolved, c);
     if (c->dns == NULL)
@@ -870,6 +933,7 @@ void ut_redis_release(ut_redis_pool *pool)
         /* what is on it is told UT_REDIS_SHUTDOWN, inside this */
         conn_close(c, "shutting down", 0);
         nw_timer_stop(&c->timer);
+        free(c->addrs);
     }
     fail_waiting(pool, UT_REDIS_SHUTDOWN, "shutting down");
     free(pool->host);

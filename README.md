@@ -480,7 +480,7 @@ make coverage         # line coverage per source file
 make lint             # gcc -Wextra and cppcheck
 ```
 
-The tests live in `unittest/`, one executable per test. `t_pgsql` needs a PostgreSQL to talk to, given as `ASNW_PGSQL_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`, and `t_mysql` a MySQL or MariaDB, as `ASNW_MYSQL_CONN='host=127.0.0.1 user=... password=... database=...'`, and `t_redis` a Redis, as `ASNW_REDIS=127.0.0.1:6379`; without them they check nothing and pass. `t_http_clt` runs a server of its own, and makes one https request too if given `ASNW_HTTPS_URL` (and `ASNW_HTTPS_CA`, a CA file, if the system ones won't do).
+The tests live in `unittest/`, one executable per test. `t_pgsql` needs a PostgreSQL to talk to, given as `ASNW_PGSQL_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`, and `t_mysql` a MySQL or MariaDB, as `ASNW_MYSQL_CONN='host=127.0.0.1 user=... password=... database=...'`, and `t_redis` a Redis, as `ASNW_REDIS=127.0.0.1:6379`; without them they check nothing and pass. With `ASNW_TWO_ADDRS` too, a name of two addresses (say `127.0.0.1 asnw-two` and `127.0.0.2 asnw-two` in /etc/hosts), these three also check that a connect goes on to the second address when the first refuses. `t_http_clt` runs a server of its own, and makes one https request too if given `ASNW_HTTPS_URL` (and `ASNW_HTTPS_CA`, a CA file, if the system ones won't do).
 
 ## License
 

@@ -2,6 +2,7 @@
  * ("host=127.0.0.1 user=... password=... dbname=..."); without it, nothing
  * is checked and the test passes, as there is no server to check against */
 # include "common.h"
+# include <netdb.h>
 # include <time.h>
 # include "ut_pgsql.h"
 
@@ -395,6 +396,140 @@ static void test_connect_timeout(void)
     close(fd);
 }
 
+/* a callback that gives a connection back, as the header allows: from
+ * inside the release of the pool too */
+typedef struct give_back {
+    ut_pgsql_conn *conn;
+    int count;
+    ut_pgsql_status status;
+} give_back;
+
+static void on_give_back(ut_pgsql_reply *r, void *privdata)
+{
+    give_back *g = privdata;
+    g->count++;
+    g->status = r->status;
+    ut_pgsql_conn_release(g->conn);
+}
+
+static void test_release_in_callback(void)
+{
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 2, 5, 0);
+    tx busy, idle;
+    memset(&busy, 0, sizeof(busy));
+    memset(&idle, 0, sizeof(idle));
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &busy), 0);
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &idle), 0);
+    wait_for(&busy.acquired, 1, 5);
+    wait_for(&idle.acquired, 1, 5);
+    tx_query(&idle, "BEGIN");
+    /* held with a query on it, held and idle inside a transaction, and a
+     * query that waits for one of them */
+    give_back g1 = { busy.conn, 0, 0 }, g2 = { idle.conn, 0, 0 };
+    CHECK_EQ(ut_pgsql_conn_query(busy.conn, "SELECT pg_sleep(5)", 0, NULL, on_give_back, &g1), 0);
+    CHECK_EQ(ut_pgsql_query(pool, "SELECT 1", 0, NULL, on_give_back, &g2), 0);
+    run_for(0.1);
+    ut_pgsql_release(pool);
+    CHECK_EQ(g1.count, 1);
+    CHECK_EQ(g1.status, UT_PGSQL_SHUTDOWN);
+    CHECK_EQ(g2.count, 1);
+    CHECK_EQ(g2.status, UT_PGSQL_SHUTDOWN);
+}
+
+static void test_transaction_on_pool(void)
+{
+    /* a BEGIN on the pool, not on an acquired connection: what follows on
+     * that connection, from anyone, would be inside it. it is closed, and
+     * said so */
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen s;
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char id[64];
+    snprintf(id, sizeof(id), "%s", s.value);
+    CHECK_EQ(query(pool, "BEGIN", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, UT_PGSQL_OK);
+    CHECK_EQ(errors, 1);
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, UT_PGSQL_OK);
+    CHECK(strcmp(s.value, id) != 0);
+    ut_pgsql_release(pool);
+}
+
+/* a name of two addresses, from ASNW_TWO_ADDRS: in /etc/hosts, say,
+ * "127.0.0.1 asnw-two" then "127.0.0.2 asnw-two". a socket listens on the
+ * second, nothing on the first: a connect that tries only the first never
+ * gets there. return the socket, its port in *port; -1 without the name */
+static int listen_on_second(const char **name, int *port)
+{
+    *name = getenv("ASNW_TWO_ADDRS");
+    if (*name == NULL || (*name)[0] == 0)
+        return -1;
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    CHECK_EQ(getaddrinfo(*name, NULL, &hints, &res), 0);
+    CHECK(res->ai_next != NULL && res->ai_next->ai_family == AF_INET);
+    struct sockaddr_in addr;
+    memcpy(&addr, res->ai_next->ai_addr, sizeof(addr));
+    freeaddrinfo(res);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    CHECK(fd >= 0);
+    addr.sin_port = 0;
+    CHECK_EQ(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(fd, 16), 0);
+    socklen_t len = sizeof(addr);
+    CHECK_EQ(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+/* a connect comes to fd within max seconds */
+static bool accepted(int fd, double max)
+{
+    double end = now() + max;
+    while (now() < end) {
+        int s = accept(fd, NULL, NULL);
+        if (s >= 0) {
+            close(s);
+            return true;
+        }
+        ev_run(nw_default_loop, EVRUN_ONCE);
+    }
+    return false;
+}
+
+static void test_two_addrs(void)
+{
+    /* a name of two addresses: the first refuses, the second is tried */
+    const char *name;
+    int port;
+    int fd = listen_on_second(&name, &port);
+    if (fd < 0)
+        return;
+    char info[256];
+    snprintf(info, sizeof(info), "host=%s port=%d user=asnw dbname=asnw", name, port);
+    ut_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    cfg.timeout = 2;
+    cfg.retry = 5;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
+    ut_pgsql_pool *pool = ut_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    ut_pgsql_release(pool);
+    close(fd);
+}
+
 int main(void)
 {
     conninfo = getenv("ASNW_PGSQL_CONNINFO");
@@ -408,6 +543,9 @@ int main(void)
     test_transactions();
     test_name_and_release();
     test_no_server();
+    test_two_addrs();
+    test_release_in_callback();
+    test_transaction_on_pool();
     test_idle_loss();
     test_connect_timeout();
     nw_loop_release();

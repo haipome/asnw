@@ -69,7 +69,8 @@ typedef struct ut_http_clt_reply {
 typedef void (*ut_http_clt_callback)(ut_http_clt_reply *reply, void *privdata);
 
 typedef struct ut_http_clt_req {
-    /* "GET", "POST", "PUT", "DELETE" ...; NULL for GET */
+    /* "GET", "POST", "PUT", "DELETE" ..., in any case; NULL for GET. a
+     * POST, PUT or PATCH without a body is sent with Content-Length: 0 */
     const char *method;
     /* http:// or https:// */
     const char *url;

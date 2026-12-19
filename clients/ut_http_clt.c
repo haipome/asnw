@@ -5,6 +5,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <ctype.h>
 # include <strings.h>
 # include <pthread.h>
 # include <curl/curl.h>
@@ -364,7 +365,12 @@ int ut_http_clt_request(ut_http_clt *h, ut_http_clt_req *req, ut_http_clt_callba
         return -1;
     }
     CURL *e = r->easy;
-    const char *method = req->method ? req->method : "GET";
+    /* methods are upper case: "head" is a HEAD, not a method of its own
+     * that waits for a body */
+    char method[32];
+    snprintf(method, sizeof(method), "%s", req->method ? req->method : "GET");
+    for (char *m = method; *m; ++m)
+        *m = toupper((unsigned char)*m);
     double timeout = req->timeout > 0 ? req->timeout : h->cfg.timeout;
     bool ok = curl_easy_setopt(e, CURLOPT_URL, req->url) == CURLE_OK;
     curl_easy_setopt(e, CURLOPT_PRIVATE, r);
@@ -387,6 +393,13 @@ int ut_http_clt_request(ut_http_clt *h, ut_http_clt_req *req, ut_http_clt_callba
         curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req->body_size);
         ok = ok && curl_easy_setopt(e, CURLOPT_COPYPOSTFIELDS, req->body) == CURLE_OK;
         /* POSTFIELDS makes it a POST: the method asked for, again */
+        if (strcmp(method, "POST") != 0)
+            curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method);
+    } else if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 || strcmp(method, "PATCH") == 0) {
+        /* no body, but a method that has one: Content-Length: 0, as some
+         * servers answer 411 without it */
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)0);
+        ok = ok && curl_easy_setopt(e, CURLOPT_COPYPOSTFIELDS, "") == CURLE_OK;
         if (strcmp(method, "POST") != 0)
             curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method);
     }

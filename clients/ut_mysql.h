@@ -34,7 +34,10 @@
  *
  * a query string holds one statement. its result is read whole
  * (mysql_store_result) and handed to the callback; the further results of a
- * CALL are read and dropped.
+ * CALL are read and dropped. a transaction goes on a connection that was
+ * acquired: a query on the pool that leaves its connection inside one (a
+ * BEGIN, or autocommit = 0) is answered, then the connection is closed and
+ * on_error told, so that nobody else's query goes into it.
  *
  * the rest is as with ut_pgsql: a connection that breaks is connected again by
  * itself, retry seconds later; a query that was on it, or that timed out,
@@ -47,6 +50,9 @@
  * a host given by name is looked up with nw_dns on each connect, as the
  * client library would block the loop to do it. "localhost" is not: for
  * MySQL it is the unix socket.
+ * its addresses are tried in turn (an IPv6 one first, often, that the
+ * server may not listen on), each within timeout, and on_error is told
+ * only when the last fails.
  *
  * the callbacks may query, acquire and release a connection, but not release
  * the pool.
@@ -159,6 +165,11 @@ struct ut_mysql_conn {
     bool held;
     bool lost;
     char hostaddr[INET6_ADDRSTRLEN];
+    /* the addresses of the last lookup, and the next to try: a connect
+     * that fails goes on to the next address before it gives up */
+    nw_addr *addrs;
+    uint32_t addr_count;
+    uint32_t addr_next;
 };
 
 struct ut_mysql_pool {
@@ -198,8 +209,8 @@ int ut_mysql_acquire(ut_mysql_pool *pool, ut_mysql_acquire_callback callback, vo
 int ut_mysql_conn_query(ut_mysql_conn *conn, const char *sql, int nparams, const char *const *params,
         ut_mysql_callback callback, void *privdata);
 
-/* give an acquired connection back. one still inside its transaction, or
- * with a query on it, is closed and connected again, never handed on as it
+/* give an acquired connection back. one still inside its transaction (or
+ * with autocommit off), or with a query on it, is closed and connected again, never handed on as it
  * is: what it began is rolled back by the server. a query still on it is
  * told UT_MYSQL_CONN_LOST, from inside this call: the one case where a
  * callback is */

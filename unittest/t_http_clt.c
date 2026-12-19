@@ -91,6 +91,12 @@ static void on_request(nw_ses *ses, nw_http_request *req)
         int len = snprintf(body, sizeof(body), "%s\n%s\n%.*s", req->method, x ? x : "",
                 (int)req->body_size, (const char *)req->body);
         nw_http_reply_body(ses, 200, "text/plain", body, len);
+    } else if (strcmp(req->path, "/length") == 0) {
+        /* the method, and the Content-Length it came with */
+        char body[256];
+        const char *cl = nw_http_get_header(req, "Content-Length");
+        int len = snprintf(body, sizeof(body), "%s\n%s", req->method, cl ? cl : "-");
+        nw_http_reply_body(ses, 200, "text/plain", body, len);
     } else if (strcmp(req->path, "/missing") == 0) {
         nw_http_reply_body(ses, 404, "text/plain", "no\n", 3);
     } else if (strcmp(req->path, "/slow") == 0) {
@@ -348,6 +354,47 @@ static void test_https(void)
     ut_http_clt_release(h);
 }
 
+/* one request of a method, with a body or not: what came back */
+static void method_request(ut_http_clt *h, const char *method, const char *path, const char *body, seen *s)
+{
+    char url[128];
+    snprintf(url, sizeof(url), "%s%s", base, path);
+    ut_http_clt_req req;
+    memset(&req, 0, sizeof(req));
+    req.method = method;
+    req.url = url;
+    req.body = body;
+    req.body_size = body ? strlen(body) : 0;
+    req.timeout = 2;
+    memset(s, 0, sizeof(*s));
+    CHECK_EQ(ut_http_clt_request(h, &req, on_reply, s), 0);
+    wait_for(&s->count, 1, 5);
+}
+
+static void test_methods(void)
+{
+    ut_http_clt *h = client(0, 0, 0);
+    seen s;
+    /* a POST or a PUT without a body says so: some servers want a length */
+    method_request(h, "POST", "/length", NULL, &s);
+    CHECK_EQ(s.status, UT_HTTP_CLT_OK);
+    CHECK(strcmp(s.body, "POST\n0") == 0);
+    method_request(h, "PUT", "/length", NULL, &s);
+    CHECK(strcmp(s.body, "PUT\n0") == 0);
+    method_request(h, "GET", "/length", NULL, &s);
+    CHECK(strcmp(s.body, "GET\n-") == 0);
+    /* a method in any case */
+    method_request(h, "post", "/length", "x", &s);
+    CHECK(strcmp(s.body, "POST\n1") == 0);
+    double start = now();
+    method_request(h, "head", "/hello", NULL, &s);
+    CHECK_EQ(s.status, UT_HTTP_CLT_OK);
+    CHECK_EQ(s.code, 200);
+    CHECK_EQ(s.body_size, 0);
+    CHECK(now() - start < 1);
+    ut_http_clt_release(h);
+}
+
 int main(void)
 {
     nw_loop_init();
@@ -373,6 +420,7 @@ int main(void)
     nw_timer_set(&beat, 0.01, true, on_beat, NULL);
     nw_timer_start(&beat);
     test_requests();
+    test_methods();
     test_limits();
     test_many();
     test_release();

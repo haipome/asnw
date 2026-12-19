@@ -30,7 +30,10 @@
  *
  * a connection does one query at a time. a query string holds one statement
  * (PQsendQueryParams): BEGIN, the statements and COMMIT of a transaction are
- * as many queries, on a connection that was acquired.
+ * as many queries, on a connection that was acquired. a query on the pool
+ * that leaves its connection inside a transaction (a BEGIN there) is
+ * answered, then the connection is closed and on_error told, so that
+ * nobody else's query goes into that transaction.
  *
  * a connection that the server closes while nothing is on it is connected
  * again at once; one that breaks otherwise, or does not come up within
@@ -46,6 +49,9 @@
  * would block the loop to do it, and given to libpq as hostaddr (host stays,
  * for the checks of TLS). a list of hosts (host=a,b) is not looked up: give
  * addresses there.
+ * its addresses are tried in turn (an IPv6 one first, often, that the
+ * server may not listen on), each within timeout, and on_error is told
+ * only when the last fails.
  *
  * the callbacks may query, acquire and release a connection, but not release
  * the pool.
@@ -146,6 +152,11 @@ struct ut_pgsql_conn {
     bool held;
     bool lost;
     char hostaddr[INET6_ADDRSTRLEN];
+    /* the addresses of the last lookup, and the next to try: a connect
+     * that fails goes on to the next address before it gives up */
+    nw_addr *addrs;
+    uint32_t addr_count;
+    uint32_t addr_next;
 };
 
 struct ut_pgsql_pool {
