@@ -447,7 +447,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | Program | What it shows |
 |---------|---------------|
 | `example/echo_server` | Echo server on any number of addresses, of any kind: `echo_server 'tcp@127.0.0.1:1234' 'stream@/tmp/echo.sock'`, then `nc 127.0.0.1 1234` or `nc -U /tmp/echo.sock` (the file shows the commands for udp, unix dgram and seqpacket too) |
-| `example/http_server` | HTTP server, try it with curl: `http_server 'tcp@127.0.0.1:8080'`. `http_server 4 'tcp@...'` runs it on 4 threads |
+| `example/http_server` | HTTP server, try it with curl: `http_server 'tcp@127.0.0.1:8080'`. `http_server 4 'tcp@...'` runs it on 4 threads. Its log (`nw_log`) has a line for each request, from the thread that has it: to stderr, or with `'log=logs/http'` to a file of each day; `kill -USR1` turns one level more on (the headers at debug), `kill -USR2` one less |
 | `example/cli_server` | An echo server with a command line to look at and close its connections: `cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'`, then `telnet 127.0.0.1 1235` |
 | `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals. With `'cli=tcp@127.0.0.1:1235'` as a last argument it has a command line that asks the threads what they have |
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
