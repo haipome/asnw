@@ -24,6 +24,7 @@ all:
 	gcc memcached.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -ljemalloc -std=gnu11 -g -o memcached
 	gcc redis_list.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -ljemalloc -std=gnu11 -g -o redis_list
 	gcc shortlink.c -I ../asnw/ -L ../asnw/ -lasnw -lev -lpthread -lz -lsqlite3 -std=gnu11 -g -o shortlink
+	gcc pg_async.c -I ../asnw/ -I /usr/include/postgresql -L ../asnw/ -lasnw -lev -lpthread -lz -lpq -std=gnu11 -g -o pg_async
 
 clean:
-	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server push_server rpc_server rpc_clt state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt memcached redis_list shortlink
+	rm -rf echo_server ping_clt listener_worker http_server ws_server hub_server req_get tcp_proxy reuse_port_server cli_server exe_server push_server rpc_server rpc_clt state timer tcp_clt udp_clt unix_dgram_clt unix_fd_clt unix_seqpacket_clt unix_stream_clt memcached redis_list shortlink pg_async
