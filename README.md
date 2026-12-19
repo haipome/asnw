@@ -58,10 +58,12 @@ What the others are made of:
 It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, `clients/as_pgsql` with pgsql_async and kafka_pgsql libpq, `clients/as_mysql` libmariadb, `clients/as_http_clt` libcurl, `clients/as_redis` hiredis, and `clients/as_kafka` librdkafka.
 
 ```
-sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev libcurl4-openssl-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev libcurl4-openssl-dev libhiredis-dev librdkafka-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
+
+A program that uses a client builds only that one, with the library: `make as_redis` (or `as_pgsql`, `as_mysql`, `as_http_clt`, `as_ws_clt`, `as_kafka`; `make clients` for all of them) gives `build/debug/libasnw.a` and `build/debug/libas_redis.a`. Add `asnw/` and `clients/` to the include path, and link the client before the library and its client library after them: `-las_redis -lasnw -lhiredis -lev -lpthread -lz`.
 
 The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`, and for a server that runs for long `-ljemalloc` too: see [The allocator](#servers).
 

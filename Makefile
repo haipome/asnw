@@ -2,6 +2,10 @@
 # their own; this one adds out-of-tree builds, sanitizer variants and tests.
 #
 #   make                  library + rpc + examples + unit tests (debug)
+#   make clients          the library and every client (libas_*.a), whose
+#                         client libraries must all be installed
+#   make as_redis         the library and one client: as_pgsql, as_mysql,
+#                         as_http_clt, as_ws_clt, as_redis or as_kafka
 #   make check            run unit tests (debug build)
 #   make check-asan       same under AddressSanitizer + UBSan, plus the
 #                         reproducers for open bugs (unittest/kb_*.c), if any
@@ -60,6 +64,7 @@ HTTP_CLT_LIB := $(B)/libas_http_clt.a
 WS_CLT_LIB := $(B)/libas_ws_clt.a
 REDIS_LIB := $(B)/libas_redis.a
 KAFKA_LIB := $(B)/libas_kafka.a
+CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(HTTP_CLT_LIB) $(WS_CLT_LIB) $(REDIS_LIB) $(KAFKA_LIB)
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -68,10 +73,20 @@ UT_SRC := $(wildcard unittest/*.c)
 UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 
 .PHONY: all lib examples tests check check-asan check-tsan check-valgrind coverage lint clean check-shrink
+.PHONY: clients as_pgsql as_mysql as_http_clt as_ws_clt as_redis as_kafka
 .SECONDARY:
 
 all: lib examples tests
 lib: $(LIB) $(RPC_LIB)
+# a client, with the library it is used with: what a program that links it
+# needs, and no client library it does not use
+clients: $(LIB) $(CLIENT_LIBS)
+as_pgsql: $(LIB) $(PGSQL_LIB)
+as_mysql: $(LIB) $(MYSQL_LIB)
+as_http_clt: $(LIB) $(HTTP_CLT_LIB)
+as_ws_clt: $(LIB) $(WS_CLT_LIB)
+as_redis: $(LIB) $(REDIS_LIB)
+as_kafka: $(LIB) $(KAFKA_LIB)
 examples: $(EXAMPLES)
 tests: $(UT_BIN) $(B)/unittest/clock_jump.so
 
