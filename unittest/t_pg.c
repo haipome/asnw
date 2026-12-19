@@ -7,6 +7,34 @@
 
 static const char *conninfo;
 
+/* what on_done and on_error were told */
+static int told[8];
+static double done_longest;
+static int errors;
+
+static void done_reset(void)
+{
+    memset(told, 0, sizeof(told));
+    done_longest = 0;
+    errors = 0;
+}
+
+static void on_done(ut_pg_status status, double seconds, const char *sql, const char *message)
+{
+    CHECK(sql != NULL && sql[0] != 0);
+    CHECK(message != NULL);
+    CHECK(seconds >= 0);
+    CHECK((status == UT_PG_OK) == (message[0] == 0));
+    told[status]++;
+    if (seconds > done_longest)
+        done_longest = seconds;
+}
+
+static void on_error(const char *message)
+{
+    errors++;
+}
+
 static double now(void)
 {
     struct timespec ts;
@@ -38,6 +66,8 @@ static ut_pg_pool *pool_new(const char *extra, uint32_t size, double timeout, ui
     cfg.size = size;
     cfg.timeout = timeout;
     cfg.max_waiting = max_waiting;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
     ut_pg_pool *pool = ut_pg_create(&cfg);
     CHECK(pool != NULL);
     return pool;
@@ -72,6 +102,7 @@ static int query(ut_pg_pool *pool, const char *sql, seen *s)
 
 static void test_queries(void)
 {
+    done_reset();
     ut_pg_pool *pool = pool_new(NULL, 2, 5, 0);
     seen a, b, c;
 
@@ -117,14 +148,19 @@ static void test_queries(void)
     ut_pg_get_stats(pool, &st);
     CHECK_EQ(st.size, 2u);
     CHECK_EQ(st.up, 2u);
-    CHECK(st.queries >= 13);
-    CHECK_EQ(st.sql_errors, 1u);
+    CHECK_EQ(st.busy, 0u);
+    CHECK_EQ(st.waiting, 0u);
+    /* each query told once; the last of the ten waited for a connection */
+    CHECK_EQ(told[UT_PG_OK], 12);
+    CHECK_EQ(told[UT_PG_SQL_ERROR], 1);
+    CHECK(done_longest >= 0.45);
     ut_pg_release(pool);
 }
 
 static void test_timeouts(void)
 {
     /* margins wide enough for valgrind */
+    done_reset();
     ut_pg_pool *pool = pool_new(NULL, 1, 0.5, 2);
     seen slow, waits, third, after;
 
@@ -151,9 +187,8 @@ static void test_timeouts(void)
     run_for(0.1);
     CHECK_EQ(third.count, 0);
 
-    ut_pg_stats st;
-    ut_pg_get_stats(pool, &st);
-    CHECK_EQ(st.timeouts, 2u);
+    CHECK_EQ(told[UT_PG_TIMEOUT], 2);
+    CHECK(done_longest >= 0.45);
     ut_pg_release(pool);
 }
 
@@ -271,6 +306,9 @@ static void test_no_server(void)
     memset(&cfg, 0, sizeof(cfg));
     cfg.conninfo = "host=127.0.0.1 port=1 connect_timeout=2";
     cfg.size = 1;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
     ut_pg_pool *pool = ut_pg_create(&cfg);
     CHECK(pool != NULL);
     seen a;
@@ -280,7 +318,8 @@ static void test_no_server(void)
     CHECK_EQ(query(pool, "SELECT 1", &a), -1);
     ut_pg_stats st;
     ut_pg_get_stats(pool, &st);
-    CHECK(st.failures >= 1);
+    CHECK(errors >= 1);
+    CHECK_EQ(told[UT_PG_CONN_LOST], 1);
     CHECK_EQ(st.up, 0u);
     ut_pg_release(pool);
 }

@@ -10,6 +10,34 @@
 
 static char host[128], user[64], password[64], database[64];
 
+/* what on_done and on_error were told */
+static int told[8];
+static double done_longest;
+static int errors;
+
+static void done_reset(void)
+{
+    memset(told, 0, sizeof(told));
+    done_longest = 0;
+    errors = 0;
+}
+
+static void on_done(ut_my_status status, double seconds, const char *sql, const char *message)
+{
+    CHECK(sql != NULL && sql[0] != 0);
+    CHECK(message != NULL);
+    CHECK(seconds >= 0);
+    CHECK((status == UT_MY_OK) == (message[0] == 0));
+    told[status]++;
+    if (seconds > done_longest)
+        done_longest = seconds;
+}
+
+static void on_error(const char *message)
+{
+    errors++;
+}
+
 static double now(void)
 {
     struct timespec ts;
@@ -60,6 +88,8 @@ static ut_my_pool *pool_new(const char *h, uint32_t size, double timeout, uint32
     cfg.size = size;
     cfg.timeout = timeout;
     cfg.max_waiting = max_waiting;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
     ut_my_pool *pool = ut_my_create(&cfg);
     CHECK(pool != NULL);
     return pool;
@@ -113,6 +143,7 @@ static void must(ut_my_pool *pool, const char *sql)
 
 static void test_queries(void)
 {
+    done_reset();
     ut_my_pool *pool = pool_new(NULL, 2, 5, 0);
     seen a, b, c;
 
@@ -192,13 +223,20 @@ static void test_queries(void)
     ut_my_get_stats(pool, &st);
     CHECK_EQ(st.size, 2u);
     CHECK_EQ(st.up, 2u);
-    CHECK_EQ(st.sql_errors, 2u);
+    CHECK_EQ(st.busy, 0u);
+    CHECK_EQ(st.waiting, 0u);
+    /* each query told once: the two refused, the ones refused by the call
+     * (wrong number of ?) never; the last of the ten waited */
+    CHECK_EQ(told[UT_MY_SQL_ERROR], 2);
+    CHECK_EQ(told[UT_MY_OK], 23);
+    CHECK(done_longest >= 0.45);
     ut_my_release(pool);
 }
 
 static void test_timeouts(void)
 {
     /* margins wide enough for valgrind */
+    done_reset();
     ut_my_pool *pool = pool_new(NULL, 1, 0.5, 2);
     seen slow, waits, third, after;
 
@@ -222,9 +260,8 @@ static void test_timeouts(void)
     run_for(0.1);
     CHECK_EQ(third.count, 0);
 
-    ut_my_stats st;
-    ut_my_get_stats(pool, &st);
-    CHECK_EQ(st.timeouts, 2u);
+    CHECK_EQ(told[UT_MY_TIMEOUT], 2);
+    CHECK(done_longest >= 0.45);
     ut_my_release(pool);
 }
 
@@ -370,6 +407,9 @@ static void test_no_server(void)
     cfg.user = "nobody";
     cfg.size = 1;
     cfg.timeout = 2;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
     ut_my_pool *pool = ut_my_create(&cfg);
     CHECK(pool != NULL);
     seen a;
@@ -379,7 +419,8 @@ static void test_no_server(void)
     CHECK_EQ(query(pool, "SELECT 1", &a), -1);
     ut_my_stats st;
     ut_my_get_stats(pool, &st);
-    CHECK(st.failures >= 1);
+    CHECK(errors >= 1);
+    CHECK_EQ(told[UT_MY_CONN_LOST], 1);
     CHECK_EQ(st.up, 0u);
     ut_my_release(pool);
 }

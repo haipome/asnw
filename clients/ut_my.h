@@ -114,20 +114,20 @@ typedef struct ut_my_cfg {
     double retry;
     /* optional: a connect that failed, a connection that broke, for the log */
     void (*on_error)(const char *message);
+    /* optional: every query when it ends, with its status, the seconds it
+     * took from ut_my_query on (the wait for a connection included), its sql
+     * and what went wrong ("" if nothing did): for the log of slow or failed
+     * queries, or for counts of your own. called before the callback */
+    void (*on_done)(ut_my_status status, double seconds, const char *sql, const char *message);
 } ut_my_cfg;
 
+/* how it stands now: counts over time are on_done's */
 typedef struct ut_my_stats {
     uint32_t size;
     uint32_t up;
     uint32_t busy;
     uint32_t held;
     uint32_t waiting;
-    uint64_t queries;
-    uint64_t sql_errors;
-    uint64_t lost;
-    uint64_t timeouts;
-    /* connects that failed, connections that broke */
-    uint64_t failures;
 } ut_my_stats;
 
 /* create the pool and start connecting. cfg and its strings are copied.

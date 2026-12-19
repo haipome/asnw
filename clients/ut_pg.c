@@ -33,7 +33,8 @@ typedef struct request {
     ut_pg_callback callback;
     ut_pg_acquire_callback acquire;
     void *privdata;
-    /* nw_loop_monotonic() by which it times out */
+    /* nw_loop_monotonic() when it was asked for, by when it times out */
+    double start;
     double deadline;
 } request;
 
@@ -100,7 +101,8 @@ static request *request_new(ut_pg_pool *pool, const char *sql, int nparams, cons
     if (q == NULL)
         return NULL;
     q->kind = QUERY;
-    q->deadline = nw_loop_monotonic() + pool->cfg.timeout;
+    q->start = nw_loop_monotonic();
+    q->deadline = q->start + pool->cfg.timeout;
     if (sql == NULL)
         return q;
     q->sql = strdup(sql);
@@ -124,19 +126,8 @@ static request *request_new(ut_pg_pool *pool, const char *sql, int nparams, cons
 static void request_answer(ut_pg_pool *pool, request *q, ut_pg_status status, PGresult *res,
         const char *sqlstate, const char *message)
 {
-    switch (status) {
-    case UT_PG_SQL_ERROR:
-        pool->stats.sql_errors++;
-        break;
-    case UT_PG_CONN_LOST:
-        pool->stats.lost++;
-        break;
-    case UT_PG_TIMEOUT:
-        pool->stats.timeouts++;
-        break;
-    default:
-        break;
-    }
+    if (q->kind == QUERY && pool->cfg.on_done)
+        pool->cfg.on_done(status, nw_loop_monotonic() - q->start, q->sql, message ? message : "");
     if (q->kind == ACQUIRE) {
         q->acquire(NULL, message, q->privdata);
     } else {
@@ -280,7 +271,6 @@ static void conn_fail(ut_pg_conn *c, ut_pg_status status, const char *what, cons
     ut_pg_pool *pool = c->pool;
     char message[512];
     conn_message(c, what, detail, message, sizeof(message));
-    pool->stats.failures++;
     if (pool->cfg.on_error)
         pool->cfg.on_error(message);
     conn_close(c, status, message, pool->cfg.retry);
@@ -323,7 +313,6 @@ static void conn_send(ut_pg_conn *c, request *q)
 {
     c->query = q;
     c->state = BUSY;
-    c->pool->stats.queries++;
     double left = q->deadline - nw_loop_monotonic();
     nw_timer_stop(&c->timer);
     if (!PQsendQueryParams(c->conn, q->sql, q->nparams, NULL, (const char *const *)q->params, NULL, NULL, 0) ||

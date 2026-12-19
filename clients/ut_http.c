@@ -37,6 +37,8 @@ typedef struct request {
     struct curl_slist *headers;
     ut_http_callback callback;
     void *privdata;
+    /* nw_loop_monotonic() when it was asked for */
+    double start;
     /* the response */
     char *body;
     size_t body_size;
@@ -59,7 +61,6 @@ struct ut_http {
     sock *socks;
     uint32_t in_flight;
     bool releasing;
-    ut_http_stats stats;
 };
 
 static pthread_once_t global_once = PTHREAD_ONCE_INIT;
@@ -139,14 +140,29 @@ static size_t on_header(char *data, size_t size, size_t n, void *userp)
 
 static void check_done(ut_http *h);
 
+static void report(ut_http *h, const char *what, const char *detail)
+{
+    if (h->cfg.on_error) {
+        char message[256];
+        snprintf(message, sizeof(message), "%s: %s", what, detail);
+        h->cfg.on_error(message);
+    }
+}
+
+static void socket_action(ut_http *h, curl_socket_t fd, int flags)
+{
+    int running;
+    CURLMcode ret = curl_multi_socket_action(h->multi, fd, flags, &running);
+    if (ret != CURLM_OK)
+        report(h, "curl_multi_socket_action", curl_multi_strerror(ret));
+    check_done(h);
+}
+
 static void on_io(struct ev_loop *loop, ev_io *io, int events)
 {
     sock *s = (sock *)io;
-    ut_http *h = s->h;
     int flags = (events & EV_READ ? CURL_CSELECT_IN : 0) | (events & EV_WRITE ? CURL_CSELECT_OUT : 0);
-    int running;
-    curl_multi_socket_action(h->multi, s->fd, flags, &running);
-    check_done(h);
+    socket_action(s->h, s->fd, flags);
 }
 
 static void sock_free(ut_http *h, sock *s)
@@ -175,8 +191,10 @@ static int on_socket(CURL *easy, curl_socket_t fd, int what, void *userp, void *
     }
     if (s == NULL) {
         s = calloc(1, sizeof(sock));
-        if (s == NULL)
+        if (s == NULL) {
+            report(h, "socket", "out of memory");
             return -1;
+        }
         s->h = h;
         s->fd = fd;
         s->next = h->socks;
@@ -195,10 +213,7 @@ static int on_socket(CURL *easy, curl_socket_t fd, int what, void *userp, void *
 
 static void on_timer(nw_timer *timer, void *privdata)
 {
-    ut_http *h = privdata;
-    int running;
-    curl_multi_socket_action(h->multi, CURL_SOCKET_TIMEOUT, 0, &running);
-    check_done(h);
+    socket_action(privdata, CURL_SOCKET_TIMEOUT, 0);
 }
 
 /* libcurl wants to be called after timeout_ms; -1: not. never from in
@@ -258,18 +273,10 @@ static void request_answer(ut_http *h, request *r, ut_http_status status, const 
         .body_size = status == UT_HTTP_OK ? r->body_size : 0,
         .message = message ? message : "",
     };
-    switch (status) {
-    case UT_HTTP_OK:
-        h->stats.responses++;
-        break;
-    case UT_HTTP_TIMEOUT:
-        h->stats.timeouts++;
-        break;
-    case UT_HTTP_SHUTDOWN:
-        break;
-    default:
-        h->stats.errors++;
-        break;
+    if (h->cfg.on_done) {
+        char *url = NULL;
+        curl_easy_getinfo(r->easy, CURLINFO_EFFECTIVE_URL, &url);
+        h->cfg.on_done(status, reply.code, nw_loop_monotonic() - r->start, url ? url : "", reply.message);
     }
     r->callback(&reply, r->privdata);
 }
@@ -422,7 +429,7 @@ int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, voi
         h->requests->prev = r;
     h->requests = r;
     h->in_flight++;
-    h->stats.requests++;
+    r->start = nw_loop_monotonic();
     return 0;
 }
 
@@ -443,7 +450,6 @@ const char *ut_http_get_header(ut_http_reply *reply, const char *name)
 
 void ut_http_get_stats(ut_http *h, ut_http_stats *stats)
 {
-    *stats = h->stats;
     stats->in_flight = h->in_flight;
 }
 

@@ -15,6 +15,29 @@ static uint64_t slow_ids[64];
 static int slow_count;
 static nw_timer slow_timer;
 
+/* what on_done was told */
+static int told[8];
+static int done_404;
+static double done_longest;
+
+static void done_reset(void)
+{
+    memset(told, 0, sizeof(told));
+    done_404 = 0;
+    done_longest = 0;
+}
+
+static void on_done(ut_http_status status, int code, double seconds, const char *url, const char *message)
+{
+    CHECK(url != NULL && message != NULL && seconds >= 0);
+    CHECK((status == UT_HTTP_OK) == (message[0] == 0));
+    CHECK((status == UT_HTTP_OK) == (code != 0));
+    told[status]++;
+    done_404 += code == 404;
+    if (seconds > done_longest)
+        done_longest = seconds;
+}
+
 static double now(void)
 {
     struct timespec ts;
@@ -132,6 +155,7 @@ static ut_http *client(size_t max_body, uint32_t max_requests, uint32_t host_con
     cfg.max_body_size = max_body;
     cfg.max_requests = max_requests;
     cfg.max_host_connections = host_connections;
+    cfg.on_done = on_done;
     ut_http *h = ut_http_create(&cfg);
     CHECK(h != NULL);
     return h;
@@ -139,6 +163,7 @@ static ut_http *client(size_t max_body, uint32_t max_requests, uint32_t host_con
 
 static void test_requests(void)
 {
+    done_reset();
     ut_http *h = client(0, 0, 0);
     seen a, b, c;
 
@@ -219,8 +244,12 @@ static void test_requests(void)
     ut_http_stats st;
     ut_http_get_stats(h, &st);
     CHECK_EQ(st.in_flight, 0u);
-    CHECK_EQ(st.timeouts, 1u);
-    CHECK_EQ(st.errors, 2u);
+    /* each told once; the one refused by the call (no url) never */
+    CHECK_EQ(told[UT_HTTP_OK], 4);
+    CHECK_EQ(done_404, 1);
+    CHECK_EQ(told[UT_HTTP_TIMEOUT], 1);
+    CHECK_EQ(told[UT_HTTP_ERROR], 2);
+    CHECK(done_longest >= 0.25);
     ut_http_release(h);
 }
 
@@ -277,6 +306,7 @@ static void test_many(void)
 
 static void test_release(void)
 {
+    done_reset();
     ut_http *h = client(0, 0, 0);
     seen a, b;
     CHECK_EQ(get(h, "/slow", 5, &a), 0);
@@ -287,6 +317,7 @@ static void test_release(void)
     CHECK_EQ(a.count, 1);
     CHECK_EQ(a.status, UT_HTTP_SHUTDOWN);
     CHECK_EQ(b.status, UT_HTTP_SHUTDOWN);
+    CHECK_EQ(told[UT_HTTP_SHUTDOWN], 2);
     /* the server answers them later, to nobody */
     wait_for(&never, 1, 1.2);
 }

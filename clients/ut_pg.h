@@ -101,8 +101,14 @@ typedef struct ut_pg_cfg {
     /* optional: a connect that failed, a connection that broke, for the log.
      * nothing is printed otherwise */
     void (*on_error)(const char *message);
+    /* optional: every query when it ends, with its status, the seconds it
+     * took from ut_pg_query on (the wait for a connection included), its sql
+     * and what went wrong ("" if nothing did): for the log of slow or failed
+     * queries, or for counts of your own. called before the callback */
+    void (*on_done)(ut_pg_status status, double seconds, const char *sql, const char *message);
 } ut_pg_cfg;
 
+/* how it stands now: counts over time are on_done's */
 typedef struct ut_pg_stats {
     uint32_t size;
     /* connected */
@@ -112,12 +118,6 @@ typedef struct ut_pg_stats {
     /* acquired */
     uint32_t held;
     uint32_t waiting;
-    uint64_t queries;
-    uint64_t sql_errors;
-    uint64_t lost;
-    uint64_t timeouts;
-    /* connects that failed, connections that broke */
-    uint64_t failures;
 } ut_pg_stats;
 
 /* create the pool and start connecting. cfg is copied. return NULL if the

@@ -94,14 +94,20 @@ typedef struct ut_http_cfg {
     /* optional: a file of CA certificates to check servers with, in place
      * of the system ones */
     const char *ca_file;
+    /* optional: what went wrong in libcurl outside of any request, for the
+     * log */
+    void (*on_error)(const char *message);
+    /* optional: every request when it ends, with its status, the code of the
+     * response (0 if none came), the seconds it took from ut_http_request
+     * on, its url and what went wrong ("" if nothing did): for the log of
+     * slow or failed requests, or for counts of your own. called before the
+     * callback */
+    void (*on_done)(ut_http_status status, int code, double seconds, const char *url, const char *message);
 } ut_http_cfg;
 
+/* how it stands now: counts over time are on_done's */
 typedef struct ut_http_stats {
     uint32_t in_flight;
-    uint64_t requests;
-    uint64_t responses;
-    uint64_t errors;
-    uint64_t timeouts;
 } ut_http_stats;
 
 /* return NULL if libcurl can't be set up or memory runs out. cfg is

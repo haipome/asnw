@@ -37,6 +37,8 @@ typedef struct request {
     ut_my_callback callback;
     ut_my_acquire_callback acquire;
     void *privdata;
+    /* nw_loop_monotonic() when it was asked for, by when it times out */
+    double start;
     double deadline;
 } request;
 
@@ -174,7 +176,8 @@ static request *request_new(ut_my_pool *pool, const char *sql, int nparams, cons
     if (q == NULL)
         return NULL;
     q->kind = QUERY;
-    q->deadline = nw_loop_monotonic() + pool->cfg.timeout;
+    q->start = nw_loop_monotonic();
+    q->deadline = q->start + pool->cfg.timeout;
     if (sql == NULL)
         return q;
     q->sql = strdup(sql);
@@ -196,19 +199,8 @@ static request *request_new(ut_my_pool *pool, const char *sql, int nparams, cons
 
 static void request_answer(ut_my_pool *pool, request *q, ut_my_reply *reply)
 {
-    switch (reply->status) {
-    case UT_MY_SQL_ERROR:
-        pool->stats.sql_errors++;
-        break;
-    case UT_MY_CONN_LOST:
-        pool->stats.lost++;
-        break;
-    case UT_MY_TIMEOUT:
-        pool->stats.timeouts++;
-        break;
-    default:
-        break;
-    }
+    if (q->kind == QUERY && pool->cfg.on_done)
+        pool->cfg.on_done(reply->status, nw_loop_monotonic() - q->start, q->sql, reply->message);
     if (q->kind == ACQUIRE)
         q->acquire(NULL, reply->message, q->privdata);
     else
@@ -367,7 +359,6 @@ static void conn_fail(ut_my_conn *c, ut_my_status status, const char *what, cons
     ut_my_pool *pool = c->pool;
     char message[512];
     snprintf(message, sizeof(message), "%s: %s", what, detail ? detail : c->mysql ? mysql_error(c->mysql) : "out of memory");
-    pool->stats.failures++;
     if (pool->cfg.on_error)
         pool->cfg.on_error(message);
     conn_close(c, status, message, pool->cfg.retry);
@@ -537,7 +528,6 @@ static void conn_send(ut_my_conn *c, request *q, bool now)
 {
     c->query = q;
     c->state = BUSY;
-    c->pool->stats.queries++;
     c->affected_rows = c->insert_id = 0;
     if (now) {
         conn_begin(c);
