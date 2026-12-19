@@ -32,8 +32,12 @@ void nw_timer_start(nw_timer *timer)
 
 void nw_timer_stop(nw_timer *timer)
 {
-    if (ev_is_active(&timer->ev))
-        ev_timer_stop(timer->loop, &timer->ev);
+    /* not only when active: a one shot timer that fired is no longer active,
+     * but may still wait in this turn of the loop to be called, and
+     * ev_timer_stop takes it out of that too. never set: nothing to stop */
+    if (timer->loop == NULL)
+        return;
+    ev_timer_stop(timer->loop, &timer->ev);
 }
 
 bool nw_timer_active(nw_timer *timer)

@@ -226,10 +226,11 @@ static void on_producer_log(const rd_kafka_t *rk, int level, const char *fac, co
 static void serve_producer(as_kafka_producer *p)
 {
     rd_kafka_poll(p->rk, 0);
-    if (!p->releasing && rd_kafka_queue_length(p->wakeup.queue) > 0 && !nw_timer_active(&p->more)) {
-        nw_timer_set(&p->more, 0, false, p->more.callback, p);
+    /* the timer is of interval 0, set once at the create: started again it
+     * fires at once. not set again here: it may have fired in this turn and
+     * wait to be called, which a set would make libev forget */
+    if (!p->releasing && rd_kafka_queue_length(p->wakeup.queue) > 0)
         nw_timer_start(&p->more);
-    }
 }
 
 static void on_producer_wakeup(struct ev_loop *loop, ev_io *io, int events)
@@ -454,10 +455,9 @@ static void consume(as_kafka_consumer *c)
         deliver(c, m);
         rd_kafka_message_destroy(m);
     }
-    if (!c->releasing && !nw_timer_active(&c->more)) {
-        nw_timer_set(&c->more, 0, false, c->more.callback, c);
+    /* as in serve_producer: started again, not set again */
+    if (!c->releasing)
         nw_timer_start(&c->more);
-    }
 }
 
 static void on_consumer_wakeup(struct ev_loop *loop, ev_io *io, int events)
