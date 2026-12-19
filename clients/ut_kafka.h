@@ -164,6 +164,8 @@ struct ut_kafka_producer {
     struct ev_loop *loop;
     struct ut_kafka_wakeup wakeup;
     uint32_t pending;
+    /* the rest of the queue, next turn */
+    nw_timer more;
     bool releasing;
 };
 
@@ -231,6 +233,11 @@ void ut_kafka_producer_release(ut_kafka_producer *p);
  * the same transaction as what the message did (the offset of another
  * partition says nothing; and a producer's second copy has an offset of
  * its own, only a key catches it).
+ *
+ * group.instance.id (static membership) is not to be used: a member whose
+ * id another member took gets a fatal error, reads nothing more, and with
+ * librdkafka 2.3 never comes back from its destroy (seen in a test):
+ * ut_kafka_consumer_release would hang.
  *
  * the strategy of the assignment is librdkafka's own (range,roundrobin).
  * cooperative-sticky (partition.assignment.strategy in config) moves fewer

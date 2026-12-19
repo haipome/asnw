@@ -218,15 +218,30 @@ static void on_producer_log(const rd_kafka_t *rk, int level, const char *fac, co
         tell(p->cfg.on_error, "kafka %s: %s", fac, buf);
 }
 
-/* what is in the queue is served, all of it: the pipe is written to again
- * only once it was empty */
+/* what was in the queue when this turn of the loop came to it is served
+ * (rd_kafka_poll takes what is there when called); what came since, in
+ * the next turn, so that a steady flow of reports leaves the loop time for
+ * the rest. the pipe is written to again only once the queue was empty:
+ * till then a timer comes back for it */
+static void serve_producer(ut_kafka_producer *p)
+{
+    rd_kafka_poll(p->rk, 0);
+    if (!p->releasing && rd_kafka_queue_length(p->wakeup.queue) > 0 && !nw_timer_active(&p->more)) {
+        nw_timer_set(&p->more, 0, false, p->more.callback, p);
+        nw_timer_start(&p->more);
+    }
+}
+
 static void on_producer_wakeup(struct ev_loop *loop, ev_io *io, int events)
 {
     ut_kafka_producer *p = io->data;
     wakeup_drain(&p->wakeup);
-    /* what comes while this runs is served by this loop as well */
-    while (rd_kafka_poll(p->rk, 0) > 0 || rd_kafka_queue_length(p->wakeup.queue) > 0)
-        ;
+    serve_producer(p);
+}
+
+static void on_producer_more(nw_timer *timer, void *privdata)
+{
+    serve_producer(privdata);
 }
 
 /* the headers of a message, as librdkafka takes them; NULL without any */
@@ -298,6 +313,7 @@ ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg)
     if (p == NULL)
         return NULL;
     p->loop = nw_default_loop;
+    nw_timer_set(&p->more, 0, false, on_producer_more, p);
     p->cfg = *cfg;
     p->cfg.config = NULL;
     p->cfg.brokers = strdup(cfg->brokers);
@@ -359,6 +375,7 @@ void ut_kafka_producer_get_stats(ut_kafka_producer *p, ut_kafka_producer_stats *
 void ut_kafka_producer_release(ut_kafka_producer *p)
 {
     p->releasing = true;
+    nw_timer_stop(&p->more);
     /* what can still be written within flush_timeout is: flush serves the
      * queue meanwhile, the callbacks are called from here */
     rd_kafka_flush(p->rk, (int)(p->cfg.flush_timeout * 1000));
