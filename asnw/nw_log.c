@@ -1,6 +1,5 @@
 /*
- * The log, see nw_log.h. The rotation and the expiry of the files are
- * those of dlog.
+ * The log, see nw_log.h.
  */
 
 # define _GNU_SOURCE

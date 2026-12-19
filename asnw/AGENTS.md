@@ -32,7 +32,7 @@ it; do not guess a signature.
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
-| `nw_log` | A log: a line costs the thread that logs it no lock and no system call; a thread of the library writes, rotates and expires the files. The macros of dlog (`log_error` ...) | Any thread logs, without waiting for the disk. Created after any fork |
+| `nw_log` | A log: a line costs the thread that logs it no lock and no system call; a thread of the library writes, rotates and expires the files. Macros for each level (`log_error` ...) | Any thread logs, without waiting for the disk. Created after any fork |
 | `nw_ses` | A session: one socket and its buffers | You receive it in callbacks; `nw_ses_send` and flow control live here |
 | `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release`, `nw_loop_signal` | |
 | `nw_sock` | Addresses: `nw_sock_addr_parse("tcp@127.0.0.1:80")`, socket options | |

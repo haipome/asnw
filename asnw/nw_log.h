@@ -64,9 +64,6 @@
  *
  * on a crash, catch the signal with SA_RESETHAND and call
  * nw_log_flush_all_signal, then nw_log_backtrace_signal: see them below.
- *
- * the macros take the names of dlog: a program that used dlog changes the
- * lines that create the log and set its levels, not those that log.
  */
 
 enum {
@@ -181,8 +178,8 @@ void nw_log_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 # define nw_log_on(level) (__atomic_load_n(&nw_log_levels, __ATOMIC_RELAXED) & (level))
 
-/* the names of dlog, and maybe of another header: these are the ones,
- * whatever came before */
+/* names that another header may have too: these are the ones, whatever
+ * came before */
 # undef loga
 # define loga(fmt, args...) nw_log_line(fmt, ##args)
 
