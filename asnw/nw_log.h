@@ -136,8 +136,8 @@ enum {
 /* the log of the macros; NULL: they write to stderr */
 extern nw_log *nw_log_default;
 /* the levels of the macros, NW_LOG_FATAL | NW_LOG_ERROR ...; fatal,
- * error, warn and info by default. it may be changed at any time, by any thread or a signal
- * handler (nw_log_level_up on SIGUSR1, say) */
+ * error, warn and info by default. it may be changed at any time, by any
+ * thread or a signal handler (nw_log_level_up on SIGUSR1, say) */
 extern int nw_log_levels;
 
 /* "fatal, error, info": the levels named, any case, by commas or spaces */
