@@ -363,8 +363,11 @@ void ut_kafka_consumer_pause(ut_kafka_consumer *c);
 void ut_kafka_consumer_resume(ut_kafka_consumer *c);
 
 /* leave the group, after a last commit of what was acked, and free the
- * consumer. it blocks for that (the loop does not run meanwhile), up to a
- * few seconds if the brokers do not answer. no on_message comes from
+ * consumer. it blocks for that (the loop does not run meanwhile): a moment,
+ * but if no broker answers, session.timeout.ms (45 s by default), which
+ * librdkafka waits for them whatever it is told; a shorter session
+ * (session.timeout.ms in config, 6 s at least on a broker) shortens it,
+ * and finds a member that is gone sooner too. no on_message comes from
  * inside. not from a callback of the consumer */
 void ut_kafka_consumer_release(ut_kafka_consumer *c);
 

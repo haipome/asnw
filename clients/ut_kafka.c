@@ -888,7 +888,9 @@ void ut_kafka_consumer_release(ut_kafka_consumer *c)
      * the close */
     wakeup_stop(&c->wakeup, c->loop);
     /* the last commit, and out of the group: what it gets meanwhile is not
-     * handed over */
+     * handed over. with no broker to answer, librdkafka gives up on them
+     * after session.timeout.ms, in the close or in the destroy, whatever it
+     * is told: a wait of its own, which can't be cut shorter from here */
     rd_kafka_consumer_close(c->rk);
     rd_kafka_destroy(c->rk);
     free((char *)c->cfg.brokers);

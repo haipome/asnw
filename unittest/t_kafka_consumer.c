@@ -192,6 +192,31 @@ static void test_headers(void)
     ut_kafka_producer_release(p);
 }
 
+static void test_release_broker_down(void)
+{
+    /* released while no broker answers: it can't commit or leave the
+     * group, and librdkafka gives up after session.timeout.ms (3 s here),
+     * not later */
+    done_count = errors = 0;
+    ut_kafka_producer *p = producer(5, 1, NULL);
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_topic_create(mock, "t_down", 1, 1), 0);
+    produce_values(p, "t_down", 0, 3);
+    got g;
+    ut_kafka_consumer *c = consumer(bootstraps(p), "g7", "t_down", true, 0, mock_group, &g);
+    wait_for(&g.count, 3, 20);
+    CHECK_EQ(g.count, 3);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    run_for(0.5);
+    double start = now();
+    ut_kafka_consumer_release(c);
+    double took = now() - start;
+    fprintf(stderr, "release with the broker down: %.2fs (session.timeout.ms 3 s)\n", took);
+    CHECK(took < 3 + 2);
+    CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
+    ut_kafka_producer_release(p);
+}
+
 static void test_real_restart(void)
 {
     /* on a real broker (ASNW_KAFKA_BROKERS): a member that is released
@@ -275,6 +300,7 @@ int main(void)
     test_idle();
     test_pause();
     test_headers();
+    test_release_broker_down();
     test_consumer_refused();
     test_real_restart();
     kafka_test_end();
