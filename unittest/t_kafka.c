@@ -228,6 +228,80 @@ static void test_fatal(void)
     as_kafka_producer_release(p);
 }
 
+static void test_backpressure(void)
+{
+    /* the broker down, so that what is produced stays in the queue: its
+     * fill and its limits in the stats, ENOBUFS once it is full, all of it
+     * told once the broker is back */
+    done_count = errors = 0;
+    const char *by_count[] = { "queue.buffering.max.messages", "10", "reconnect.backoff.ms", "50",
+        "reconnect.backoff.max.ms", "200", NULL };
+    as_kafka_producer *p = producer(10, 1, by_count);
+    as_kafka_producer_stats st;
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.max_pending, 10);
+    CHECK_EQ(st.max_bytes, 1048576ULL * 1024);
+    CHECK_EQ(st.pending, 0);
+    CHECK_EQ(st.pending_bytes, 0);
+    /* first produce makes the topic: written, before the broker goes */
+    seen first;
+    memset(&first, 0, sizeof(first));
+    CHECK_EQ(produce(p, "t_back", "k", "first", NULL, &first), 0);
+    wait_for(&first.count, 1, 10);
+    CHECK_EQ(first.ok, 1);
+
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    static seen s[10];
+    memset(s, 0, sizeof(s));
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(produce(p, "t_back", "key", "a value", NULL, &s[i]), 0);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.pending, 10);
+    CHECK_EQ(st.pending_bytes, 10 * (3 + 7));
+    seen over;
+    memset(&over, 0, sizeof(over));
+    errno = 0;
+    CHECK_EQ(produce(p, "t_back", "key", "a value", NULL, &over), -1);
+    CHECK_EQ(errno, ENOBUFS);
+    /* the other refusals are not ENOBUFS */
+    errno = 0;
+    CHECK_EQ(produce(p, "", NULL, "v", NULL, &over), -1);
+    CHECK_EQ(errno, EINVAL);
+
+    CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
+    wait_for(&done_count, 1 + 10, 10);
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(s[i].ok, 1);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.pending, 0);
+    CHECK_EQ(st.pending_bytes, 0);
+    as_kafka_producer_release(p);
+
+    /* by bytes: 1 KB, values of 300 */
+    const char *by_bytes[] = { "queue.buffering.max.kbytes", "1", NULL };
+    p = producer(10, 1, by_bytes);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.max_bytes, 1024);
+    mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    static char value[301];
+    memset(value, 'v', 300);
+    static seen b[10];
+    memset(b, 0, sizeof(b));
+    int taken = 0;
+    while (taken < 10 && produce(p, "t_back_bytes", NULL, value, NULL, &b[taken]) == 0)
+        taken++;
+    CHECK_EQ(errno, ENOBUFS);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK(taken >= 1 && taken < 10);
+    CHECK_EQ(st.pending, taken);
+    CHECK_EQ(st.pending_bytes, taken * 300);
+    CHECK(st.pending_bytes + 300 > st.max_bytes);
+    fprintf(stderr, "backpressure: 10 by count, then ENOBUFS; %d of 300 bytes in 1 KB, then ENOBUFS\n", taken);
+    as_kafka_producer_release(p);
+}
+
 int main(void)
 {
 # ifdef __SANITIZE_THREAD__
@@ -243,6 +317,7 @@ int main(void)
     test_broker_down();
     test_release();
     test_fatal();
+    test_backpressure();
     test_bad_config();
     kafka_test_end();
     return 0;

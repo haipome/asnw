@@ -134,12 +134,34 @@ typedef struct as_kafka_producer_cfg {
     void (*on_fatal)(const char *message);
 } as_kafka_producer_cfg;
 
-/* how it stands now: counts over time are on_done's */
+/* how it stands now: counts over time are on_done's.
+ *
+ * pending and pending_bytes against their limits say how full the queue
+ * is: a program that would rather refuse a request than have its messages
+ * refused looks at them before it takes the request in, and refuses it
+ * while they are near the limits. only its own thread adds to the queue,
+ * so the room it saw is still there when it produces; leave enough for
+ * all the messages of a request:
+ *
+ *   as_kafka_producer_get_stats(p, &st);
+ *   if ((st.max_pending && st.pending > st.max_pending / 10 * 8) ||
+ *           st.pending_bytes > st.max_bytes / 10 * 8)
+ *       refuse it, busy;
+ *
+ * pending is counted from as_kafka_produce to the callback, a little longer
+ * than librdkafka counts it: the limits are reached here first */
 typedef struct as_kafka_producer_stats {
     /* given to as_kafka_produce, not told yet */
     uint32_t pending;
     /* of those, still in the queues of librdkafka (rd_kafka_outq_len) */
     int queued;
+    /* the bytes of the key and the value of the pending ones */
+    uint64_t pending_bytes;
+    /* the limits of the queue, as librdkafka took them from config:
+     * queue.buffering.max.messages (0: none) and queue.buffering.max.kbytes,
+     * in bytes */
+    uint32_t max_pending;
+    uint64_t max_bytes;
 } as_kafka_producer_stats;
 
 /* a queue of the handle, and the pipe it writes to when it gets something
@@ -164,6 +186,9 @@ struct as_kafka_producer {
     struct ev_loop *loop;
     struct as_kafka_wakeup wakeup;
     uint32_t pending;
+    uint64_t pending_bytes;
+    uint32_t max_pending;
+    uint64_t max_bytes;
     /* the rest of the queue, next turn */
     nw_timer more;
     bool releasing;
@@ -176,9 +201,10 @@ as_kafka_producer *as_kafka_producer_create(as_kafka_producer_cfg *cfg);
 
 /* produce msg: everything copied. callback (may be NULL) is called once, on
  * this thread, never inside this call. return 0, or -1 if the message
- * can't be taken: its queue is full (queue.buffering.max.messages), it is
- * too big (message.max.bytes), the partition does not exist, the producer
- * is being released. callback is then not called */
+ * can't be taken, callback then not called: errno ENOBUFS, its queue is
+ * full (queue.buffering.max.messages or .kbytes, see the stats to refuse
+ * before it is); EINVAL, it is too big (message.max.bytes), the partition
+ * does not exist, the producer is being released; ENOMEM */
 int as_kafka_produce(as_kafka_producer *p, as_kafka_msg *msg, as_kafka_callback callback, void *privdata);
 
 void as_kafka_producer_get_stats(as_kafka_producer *p, as_kafka_producer_stats *stats);

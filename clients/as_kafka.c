@@ -145,6 +145,8 @@ typedef struct request {
     void *privdata;
     /* nw_loop_monotonic() when it was produced */
     double start;
+    /* key and value, in pending_bytes till it is told */
+    size_t size;
 } request;
 
 /* the callbacks of librdkafka for a producer: all of them are served by
@@ -156,6 +158,7 @@ static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaqu
     as_kafka_producer *p = opaque;
     request *q = m->_private;
     p->pending--;
+    p->pending_bytes -= q->size;
 
     as_kafka_status status = AS_KAFKA_OK;
     const char *message = "";
@@ -267,21 +270,27 @@ static rd_kafka_headers_t *make_headers(const char *const *headers, bool *ok)
 
 int as_kafka_produce(as_kafka_producer *p, as_kafka_msg *msg, as_kafka_callback callback, void *privdata)
 {
-    if (p->releasing || msg->topic == NULL || msg->topic[0] == 0)
+    if (p->releasing || msg->topic == NULL || msg->topic[0] == 0) {
+        errno = EINVAL;
         return -1;
+    }
     bool ok;
     rd_kafka_headers_t *hdrs = make_headers(msg->headers, &ok);
-    if (!ok)
+    if (!ok) {
+        errno = EINVAL;
         return -1;
+    }
     request *q = malloc(sizeof(request));
     if (q == NULL) {
         if (hdrs)
             rd_kafka_headers_destroy(hdrs);
+        errno = ENOMEM;
         return -1;
     }
     q->callback = callback;
     q->privdata = privdata;
     q->start = nw_loop_monotonic();
+    q->size = (msg->key ? msg->key_size : 0) + (msg->value ? msg->value_size : 0);
 
     /* copied (F_COPY), and never told from inside this call: librdkafka
      * reports delivery only through the queue */
@@ -299,10 +308,24 @@ int as_kafka_produce(as_kafka_producer *p, as_kafka_msg *msg, as_kafka_callback 
         if (hdrs)
             rd_kafka_headers_destroy(hdrs);
         free(q);
+        /* the one a program may wait out: told apart from the others */
+        errno = err == RD_KAFKA_RESP_ERR__QUEUE_FULL ? ENOBUFS : EINVAL;
         return -1;
     }
     p->pending++;
+    p->pending_bytes += q->size;
     return 0;
+}
+
+/* a number of the configuration librdkafka uses, defaults and all; 0 if
+ * it can't be read */
+static uint64_t conf_number(rd_kafka_t *rk, const char *name)
+{
+    char value[32];
+    size_t size = sizeof(value);
+    if (rd_kafka_conf_get(rd_kafka_conf(rk), name, value, &size) != RD_KAFKA_CONF_OK)
+        return 0;
+    return strtoull(value, NULL, 10);
 }
 
 as_kafka_producer *as_kafka_producer_create(as_kafka_producer_cfg *cfg)
@@ -364,6 +387,9 @@ as_kafka_producer *as_kafka_producer_create(as_kafka_producer_cfg *cfg)
         free(p);
         return NULL;
     }
+    /* the limits of its queue, as librdkafka took them */
+    p->max_pending = (uint32_t)conf_number(p->rk, "queue.buffering.max.messages");
+    p->max_bytes = conf_number(p->rk, "queue.buffering.max.kbytes") * 1024;
     return p;
 }
 
@@ -371,6 +397,9 @@ void as_kafka_producer_get_stats(as_kafka_producer *p, as_kafka_producer_stats *
 {
     stats->pending = p->pending;
     stats->queued = rd_kafka_outq_len(p->rk);
+    stats->pending_bytes = p->pending_bytes;
+    stats->max_pending = p->max_pending;
+    stats->max_bytes = p->max_bytes;
 }
 
 void as_kafka_producer_release(as_kafka_producer *p)
