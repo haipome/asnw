@@ -145,115 +145,7 @@ typedef struct request {
     void *privdata;
     /* nw_loop_monotonic() when it was produced */
     double start;
-    /* as given: to produce it again on a new handle */
-    int32_t partition;
 } request;
-
-/* a message that was never sent, held after a fatal error until the new
- * handle is there: its own copy of all */
-struct ut_kafka_held {
-    struct ut_kafka_held *next;
-    request *q;
-    char *topic;
-    void *key;
-    size_t key_size;
-    void *value;
-    size_t value_size;
-    rd_kafka_headers_t *headers;
-};
-typedef struct ut_kafka_held held;
-
-/* the message is over: told to on_done and its callback, and forgotten */
-static void report(ut_kafka_producer *p, request *q, ut_kafka_status status, const char *topic, int32_t partition,
-        int64_t offset, int error, const char *message, const void *key, size_t key_size, const void *value,
-        size_t value_size)
-{
-    p->pending--;
-    if (p->cfg.on_done)
-        p->cfg.on_done(status, nw_loop_monotonic() - q->start, topic, message);
-    if (q->callback) {
-        ut_kafka_reply reply = {
-            .status = status,
-            .topic = topic,
-            .partition = partition,
-            .offset = offset,
-            .error = error,
-            .message = message,
-            .key = key,
-            .key_size = key_size,
-            .value = value,
-            .value_size = value_size,
-        };
-        q->callback(&reply, q->privdata);
-    }
-    free(q);
-}
-
-static void *copy_of(const void *data, size_t size)
-{
-    if (data == NULL)
-        return NULL;
-    void *copy = malloc(size ? size : 1);
-    if (copy)
-        memcpy(copy, data, size);
-    return copy;
-}
-
-/* hold a message till the new handle is there, at the end of list: 0, or
- * -1 if memory runs out. headers become the held message's when it works */
-static int hold(struct ut_kafka_held_list *list, request *q, const char *topic, const void *key,
-        size_t key_size, const void *value, size_t value_size, rd_kafka_headers_t *headers)
-{
-    held *h = calloc(1, sizeof(held));
-    if (h == NULL)
-        return -1;
-    h->q = q;
-    h->topic = strdup(topic);
-    h->key = copy_of(key, key_size);
-    h->key_size = key ? key_size : 0;
-    h->value = copy_of(value, value_size);
-    h->value_size = value ? value_size : 0;
-    if (h->topic == NULL || (key && h->key == NULL) || (value && h->value == NULL)) {
-        free(h->topic);
-        free(h->key);
-        free(h->value);
-        free(h);
-        return -1;
-    }
-    h->headers = headers;
-    if (list->last)
-        list->last->next = h;
-    else
-        list->first = h;
-    list->last = h;
-    return 0;
-}
-
-static rd_kafka_resp_err_t send_message(ut_kafka_producer *p, const char *topic, int32_t partition,
-        const void *key, size_t key_size, const void *value, size_t value_size, rd_kafka_headers_t *headers,
-        request *q)
-{
-    /* copied (F_COPY), and never told from inside this call: librdkafka
-     * reports delivery only through the queue */
-    return rd_kafka_producev(p->rk,
-            RD_KAFKA_V_TOPIC(topic),
-            RD_KAFKA_V_PARTITION(partition < 0 ? RD_KAFKA_PARTITION_UA : partition),
-            RD_KAFKA_V_MSGFLAGS(RD_KAFKA_MSG_F_COPY),
-            RD_KAFKA_V_KEY(key, key ? key_size : 0),
-            RD_KAFKA_V_VALUE((void *)value, value ? value_size : 0),
-            RD_KAFKA_V_HEADERS(headers),
-            RD_KAFKA_V_OPAQUE(q),
-            RD_KAFKA_V_END);
-}
-
-/* once per fatal error: what comes while the timer waits, or while it
- * runs, is for this rebuild */
-static void rebuild_soon(ut_kafka_producer *p, double after)
-{
-    p->fatal = true;
-    nw_timer_set(&p->rebuild, after, false, p->rebuild.callback, p);
-    nw_timer_start(&p->rebuild);
-}
 
 /* the callbacks of librdkafka for a producer: all of them are served by
  * rd_kafka_poll on the main queue, so they run on the loop thread */
@@ -263,26 +155,13 @@ static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaqu
 {
     ut_kafka_producer *p = opaque;
     request *q = m->_private;
-    const char *topic = m->rkt ? rd_kafka_topic_name(m->rkt) : "";
-
-    /* given up on by a handle that had a fatal error, never sent: held,
-     * and produced again on the new one */
-    if (p->fatal && !p->releasing && rd_kafka_message_status(m) == RD_KAFKA_MSG_STATUS_NOT_PERSISTED &&
-            (m->err == RD_KAFKA_RESP_ERR__PURGE_QUEUE || m->err == RD_KAFKA_RESP_ERR__PURGE_INFLIGHT ||
-             m->err == RD_KAFKA_RESP_ERR__FATAL)) {
-        rd_kafka_headers_t *headers = NULL, *copy = NULL;
-        if (rd_kafka_message_headers(m, &headers) == RD_KAFKA_RESP_ERR_NO_ERROR)
-            copy = rd_kafka_headers_copy(headers);
-        if (hold(&p->held.given_back, q, topic, m->key, m->key_len, m->payload, m->len, copy) == 0)
-            return;
-        if (copy)
-            rd_kafka_headers_destroy(copy);
-    }
+    p->pending--;
 
     ut_kafka_status status = UT_KAFKA_OK;
     const char *message = "";
     if (m->err) {
         message = rd_kafka_err2str(m->err);
+        /* purged by the release, or by librdkafka after a fatal error */
         if (m->err == RD_KAFKA_RESP_ERR__PURGE_QUEUE)
             status = p->releasing ? UT_KAFKA_SHUTDOWN : UT_KAFKA_ERROR;
         else if (rd_kafka_message_status(m) == RD_KAFKA_MSG_STATUS_NOT_PERSISTED)
@@ -290,13 +169,30 @@ static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaqu
         else
             status = UT_KAFKA_UNKNOWN;
     }
-    /* librdkafka knows the partition only once it chose one */
-    int32_t partition = m->err || m->partition == RD_KAFKA_PARTITION_UA ? -1 : m->partition;
-    report(p, q, status, topic, partition, m->err ? -1 : m->offset, m->err, message, m->key, m->key_len,
-            m->payload, m->len);
+    const char *topic = m->rkt ? rd_kafka_topic_name(m->rkt) : "";
+    if (p->cfg.on_done)
+        p->cfg.on_done(status, nw_loop_monotonic() - q->start, topic, message);
+    if (q->callback) {
+        ut_kafka_reply reply = {
+            .status = status,
+            .topic = topic,
+            /* librdkafka knows the partition only once it chose one */
+            .partition = m->err || m->partition == RD_KAFKA_PARTITION_UA ? -1 : m->partition,
+            .offset = m->err ? -1 : m->offset,
+            .error = m->err,
+            .message = message,
+            .key = m->key,
+            .key_size = m->key_len,
+            .value = m->payload,
+            .value_size = m->len,
+        };
+        q->callback(&reply, q->privdata);
+    }
+    free(q);
 }
 
-/* the brokers, as a whole: all down, a configuration refused ... */
+/* the brokers, as a whole: all down, a configuration refused ... or a
+ * fatal error, after which the handle is good for nothing */
 static void on_producer_error(rd_kafka_t *rk, int err, const char *reason, void *opaque)
 {
     ut_kafka_producer *p = opaque;
@@ -304,13 +200,13 @@ static void on_producer_error(rd_kafka_t *rk, int err, const char *reason, void 
         tell(p->cfg.on_error, "kafka: %s: %s", rd_kafka_err2name(err), reason);
         return;
     }
-    /* the handle can't be used any more: a new one, next turn (not from
-     * inside its poll) */
     char why[512];
     rd_kafka_resp_err_t cause = rd_kafka_fatal_error(rk, why, sizeof(why));
-    tell(p->cfg.on_error, "kafka: fatal: %s: %s, a new producer in its place", rd_kafka_err2name(cause), why);
-    if (!p->releasing && !p->fatal)
-        rebuild_soon(p, 0);
+    char message[640];
+    snprintf(message, sizeof(message), "kafka: fatal: %s: %s", rd_kafka_err2name(cause), why);
+    tell(p->cfg.on_error, "%s", message);
+    if (p->cfg.on_fatal)
+        p->cfg.on_fatal(message);
 }
 
 /* its logs come through the main queue too (log.queue): the warnings and
@@ -370,21 +266,18 @@ int ut_kafka_produce(ut_kafka_producer *p, ut_kafka_msg *msg, ut_kafka_callback 
     q->callback = callback;
     q->privdata = privdata;
     q->start = nw_loop_monotonic();
-    q->partition = msg->partition;
 
-    rd_kafka_resp_err_t err = RD_KAFKA_RESP_ERR__FATAL;
-    if (!p->fatal)
-        err = send_message(p, msg->topic, msg->partition, msg->key, msg->key_size, msg->value, msg->value_size,
-                hdrs, q);
-    /* the handle had a fatal error (maybe not told yet): held for the new
-     * one, after what the old one gives back */
-    if (err == RD_KAFKA_RESP_ERR__FATAL &&
-            hold(&p->held.produced, q, msg->topic, msg->key, msg->key_size, msg->value, msg->value_size,
-                hdrs) == 0) {
-        if (!p->fatal)
-            rebuild_soon(p, 0);
-        err = RD_KAFKA_RESP_ERR_NO_ERROR;
-    }
+    /* copied (F_COPY), and never told from inside this call: librdkafka
+     * reports delivery only through the queue */
+    rd_kafka_resp_err_t err = rd_kafka_producev(p->rk,
+            RD_KAFKA_V_TOPIC(msg->topic),
+            RD_KAFKA_V_PARTITION(msg->partition < 0 ? RD_KAFKA_PARTITION_UA : msg->partition),
+            RD_KAFKA_V_MSGFLAGS(RD_KAFKA_MSG_F_COPY),
+            RD_KAFKA_V_KEY(msg->key, msg->key ? msg->key_size : 0),
+            RD_KAFKA_V_VALUE((void *)msg->value, msg->value ? msg->value_size : 0),
+            RD_KAFKA_V_HEADERS(hdrs),
+            RD_KAFKA_V_OPAQUE(q),
+            RD_KAFKA_V_END);
     if (err) {
         /* the headers stay the caller's when it fails */
         if (hdrs)
@@ -396,72 +289,6 @@ int ut_kafka_produce(ut_kafka_producer *p, ut_kafka_msg *msg, ut_kafka_callback 
     return 0;
 }
 
-/* the held messages of list: produced on the new handle, in their order;
- * or, at the release, given up on */
-static void flush_list(ut_kafka_producer *p, struct ut_kafka_held_list *list)
-{
-    held *h = list->first;
-    list->first = list->last = NULL;
-    while (h) {
-        held *next = h->next;
-        rd_kafka_resp_err_t err = RD_KAFKA_RESP_ERR__PURGE_QUEUE;
-        if (!p->releasing)
-            err = send_message(p, h->topic, h->q->partition, h->key, h->key_size, h->value, h->value_size,
-                    h->headers, h->q);
-        if (err) {
-            if (h->headers)
-                rd_kafka_headers_destroy(h->headers);
-            report(p, h->q, p->releasing ? UT_KAFKA_SHUTDOWN : UT_KAFKA_ERROR, h->topic, -1, -1, err,
-                    rd_kafka_err2str(err), h->key, h->key_size, h->value, h->value_size);
-        }
-        free(h->topic);
-        free(h->key);
-        free(h->value);
-        free(h);
-        h = next;
-    }
-}
-
-/* what the old handle gave back first, what was produced since after */
-static void flush_held(ut_kafka_producer *p)
-{
-    flush_list(p, &p->held.given_back);
-    flush_list(p, &p->held.produced);
-}
-
-/* after a fatal error: a new handle, from the configuration of the old */
-static void on_rebuild(nw_timer *timer, void *privdata)
-{
-    ut_kafka_producer *p = privdata;
-    rd_kafka_t *old = p->rk;
-    rd_kafka_conf_t *conf = rd_kafka_conf_dup(rd_kafka_conf(old));
-    char errstr[512];
-    rd_kafka_t *rk = rd_kafka_new(RD_KAFKA_PRODUCER, conf, errstr, sizeof(errstr));
-    if (rk == NULL) {
-        rd_kafka_conf_destroy(conf);
-        tell(p->cfg.on_error, "kafka: no new producer: %s, again in a second", errstr);
-        rebuild_soon(p, 1);
-        return;
-    }
-    /* the old one is not woken for any more. what it has is given up on:
-     * what was never sent comes back held (on_delivery), the rest is told
-     * not known. the clock itself, as in the release */
-    wakeup_stop(&p->wakeup, p->loop);
-    rd_kafka_purge(old, RD_KAFKA_PURGE_F_QUEUE | RD_KAFKA_PURGE_F_INFLIGHT);
-    double end = clock_now() + PURGE_WAIT_MS / 1000.0;
-    while (rd_kafka_outq_len(old) > 0 && clock_now() < end)
-        rd_kafka_poll(old, 50);
-    rd_kafka_destroy(old);
-
-    p->rk = rk;
-    p->fatal = false;
-    wakeup_init(&p->wakeup);
-    if (rd_kafka_set_log_queue(rk, NULL) != RD_KAFKA_RESP_ERR_NO_ERROR ||
-            wakeup_start(&p->wakeup, p->loop, rd_kafka_queue_get_main(rk), on_producer_wakeup, p) < 0)
-        tell(p->cfg.on_error, "kafka: the new producer can't wake the loop: %s", strerror(errno));
-    flush_held(p);
-}
-
 ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg)
 {
     if (cfg->brokers == NULL || cfg->brokers[0] == 0)
@@ -471,7 +298,6 @@ ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg)
     if (p == NULL)
         return NULL;
     p->loop = nw_default_loop;
-    nw_timer_set(&p->rebuild, 0, false, on_rebuild, p);
     p->cfg = *cfg;
     p->cfg.config = NULL;
     p->cfg.brokers = strdup(cfg->brokers);
@@ -533,10 +359,6 @@ void ut_kafka_producer_get_stats(ut_kafka_producer *p, ut_kafka_producer_stats *
 void ut_kafka_producer_release(ut_kafka_producer *p)
 {
     p->releasing = true;
-    nw_timer_stop(&p->rebuild);
-    /* held after a fatal error, for a new handle that will not come. from
-     * here on nothing is held: what is given back is told SHUTDOWN */
-    flush_held(p);
     /* what can still be written within flush_timeout is: flush serves the
      * queue meanwhile, the callbacks are called from here */
     rd_kafka_flush(p->rk, (int)(p->cfg.flush_timeout * 1000));
@@ -658,6 +480,48 @@ static void pause_resume(ut_kafka_consumer *c, rd_kafka_topic_partition_list_t *
         rd_kafka_topic_partition_list_destroy(all);
 }
 
+/* a broadcast consumer commits nothing: where its partitions are, kept when
+ * they go in a rebalance (it subscribed again, a new topic matches, a topic
+ * got partitions), for when they come back. the last handed over and the
+ * one after it; or, with none yet, the end of the partition as the last
+ * fetch saw it, cached, no request to the brokers */
+static void save_positions(ut_kafka_consumer *c, const rd_kafka_topic_partition_list_t *partitions)
+{
+    rd_kafka_topic_partition_list_t *at = rd_kafka_topic_partition_list_copy(partitions);
+    if (rd_kafka_position(c->rk, at) == RD_KAFKA_RESP_ERR_NO_ERROR) {
+        if (c->positions == NULL)
+            c->positions = rd_kafka_topic_partition_list_new(at->cnt);
+        for (int i = 0; i < at->cnt; ++i) {
+            rd_kafka_topic_partition_t *a = &at->elems[i];
+            int64_t low, high;
+            if (a->offset < 0 && rd_kafka_get_watermark_offsets(c->rk, a->topic, a->partition, &low, &high) ==
+                    RD_KAFKA_RESP_ERR_NO_ERROR)
+                a->offset = high;
+            if (a->offset < 0)
+                continue;
+            rd_kafka_topic_partition_t *k = rd_kafka_topic_partition_list_find(c->positions, a->topic, a->partition);
+            if (k == NULL)
+                k = rd_kafka_topic_partition_list_add(c->positions, a->topic, a->partition);
+            k->offset = a->offset;
+        }
+    }
+    rd_kafka_topic_partition_list_destroy(at);
+}
+
+/* and where they come back: there; the others as auto.offset.reset says,
+ * the newest by default */
+static void restore_positions(ut_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions)
+{
+    if (c->positions == NULL)
+        return;
+    for (int i = 0; i < partitions->cnt; ++i) {
+        rd_kafka_topic_partition_t *p = &partitions->elems[i];
+        rd_kafka_topic_partition_t *k = rd_kafka_topic_partition_list_find(c->positions, p->topic, p->partition);
+        if (k)
+            p->offset = k->offset;
+    }
+}
+
 /* partitions come and go: served by rd_kafka_consumer_poll, on the loop
  * thread (and inside rd_kafka_consumer_close, for the last ones to go). they
  * start from what was committed, or as auto.offset.reset says; done here,
@@ -671,6 +535,8 @@ static void on_rebalance(rd_kafka_t *rk, rd_kafka_resp_err_t err, rd_kafka_topic
     rd_kafka_error_t *error = NULL;
     rd_kafka_resp_err_t assign_err = RD_KAFKA_RESP_ERR_NO_ERROR;
     if (err == RD_KAFKA_RESP_ERR__ASSIGN_PARTITIONS) {
+        if (c->broadcast)
+            restore_positions(c, partitions);
         if (cooperative)
             error = rd_kafka_incremental_assign(rk, partitions);
         else
@@ -679,6 +545,8 @@ static void on_rebalance(rd_kafka_t *rk, rd_kafka_resp_err_t err, rd_kafka_topic
         if (c->paused)
             pause_resume(c, partitions, true);
     } else if (err == RD_KAFKA_RESP_ERR__REVOKE_PARTITIONS) {
+        if (c->broadcast)
+            save_positions(c, partitions);
         if (cooperative)
             error = rd_kafka_incremental_unassign(rk, partitions);
         else
@@ -690,13 +558,15 @@ static void on_rebalance(rd_kafka_t *rk, rd_kafka_resp_err_t err, rd_kafka_topic
     } else {
         tell(c->cfg.on_error, "kafka rebalance: %s", rd_kafka_err2str(err));
         rd_kafka_topic_partition_list_t *all = NULL;
-        if (c->paused && rd_kafka_assignment(rk, &all) != RD_KAFKA_RESP_ERR_NO_ERROR)
+        if ((c->paused || c->broadcast) && rd_kafka_assignment(rk, &all) != RD_KAFKA_RESP_ERR_NO_ERROR)
             all = NULL;
+        if (all && c->broadcast)
+            save_positions(c, all);
         assign_err = rd_kafka_assign(rk, NULL);
-        if (all) {
+        if (all && c->paused)
             pause_resume(c, all, false);
+        if (all)
             rd_kafka_topic_partition_list_destroy(all);
-        }
     }
     if (error) {
         tell(c->cfg.on_error, "kafka assign: %s", rd_kafka_error_string(error));
@@ -893,6 +763,8 @@ void ut_kafka_consumer_release(ut_kafka_consumer *c)
      * is told: a wait of its own, which can't be cut shorter from here */
     rd_kafka_consumer_close(c->rk);
     rd_kafka_destroy(c->rk);
+    if (c->positions)
+        rd_kafka_topic_partition_list_destroy(c->positions);
     free((char *)c->cfg.brokers);
     free((char *)c->cfg.group);
     free(c);

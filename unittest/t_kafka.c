@@ -166,87 +166,66 @@ static void test_bad_config(void)
     CHECK(ut_kafka_producer_create(&cfg) == NULL);
 }
 
+static int fatal_count;
+static char fatal_message[512];
+
+static void on_fatal(const char *message)
+{
+    fatal_count++;
+    snprintf(fatal_message, sizeof(fatal_message), "%s", message);
+}
+
 static void test_fatal(void)
 {
-    /* a fatal error: a new handle takes the place of the old on its own.
-     * what was never sent (in the queue, the broker down) goes out on it,
-     * in its order, after it what was produced meanwhile; and the
-     * producer goes on. a mock cluster of its own, which outlives the
-     * handles */
+    /* a fatal error: told to on_fatal once; what waited (the broker down)
+     * is told not written; ut_kafka_produce refuses from then on; and the
+     * release goes as ever */
     done_count = errors = 0;
-    last_error[0] = 0;
-    char errstr[256];
-    rd_kafka_t *owner = rd_kafka_new(RD_KAFKA_PRODUCER, NULL, errstr, sizeof(errstr));
-    CHECK(owner != NULL);
-    rd_kafka_mock_cluster_t *mock = rd_kafka_mock_cluster_new(owner, 1);
-    CHECK(mock != NULL);
-    CHECK_EQ(rd_kafka_mock_topic_create(mock, "t_fatal", 1, 1), 0);
-    const char *config[] = { "reconnect.backoff.ms", "50", "reconnect.backoff.max.ms", "200", NULL };
+    fatal_count = 0;
+    const char *config[] = { "test.mock.num.brokers", "1", NULL };
     ut_kafka_producer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.brokers = rd_kafka_mock_cluster_bootstraps(mock);
+    cfg.brokers = "localhost:9092";      /* replaced by the mock's */
     cfg.config = config;
     cfg.timeout = 10;
     cfg.flush_timeout = 1;
     cfg.on_error = on_error;
     cfg.on_done = on_done;
+    cfg.on_fatal = on_fatal;
     ut_kafka_producer *p = ut_kafka_producer_create(&cfg);
     CHECK(p != NULL);
+    seen first;
+    memset(&first, 0, sizeof(first));
+    CHECK_EQ(produce(p, "t_fatal", NULL, "first", NULL, &first), 0);
+    wait_for(&first.count, 1, 10);
+    CHECK_EQ(first.ok, 1);
 
-    enum { N = 10 };
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    enum { N = 3 };
     static seen s[N];
     memset(s, 0, sizeof(s));
-    char value[16];
-    for (int i = 0; i < 3; ++i) {
-        snprintf(value, sizeof(value), "v%d", i);
-        CHECK_EQ(produce(p, "t_fatal", NULL, value, NULL, &s[i]), 0);
-    }
-    wait_for(&done_count, 3, 10);
-    CHECK_EQ(done_count, 3);
-
-    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
-    for (int i = 3; i < 8; ++i) {
-        snprintf(value, sizeof(value), "v%d", i);
-        CHECK_EQ(produce(p, "t_fatal", NULL, value, NULL, &s[i]), 0);
-    }
+    for (int i = 0; i < N; ++i)
+        CHECK_EQ(produce(p, "t_fatal", NULL, "waits", NULL, &s[i]), 0);
     run_for(0.5);
-    rd_kafka_t *old = p->rk;
-    CHECK_EQ(rd_kafka_test_fatal_error(old, RD_KAFKA_RESP_ERR_OUT_OF_ORDER_SEQUENCE_NUMBER, "a test"), 0);
-    /* taken meanwhile as before, the fatal error told or not yet */
-    for (int i = 8; i < N; ++i) {
-        snprintf(value, sizeof(value), "v%d", i);
-        CHECK_EQ(produce(p, "t_fatal", NULL, value, NULL, &s[i]), 0);
-    }
-    CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
-    wait_for(&done_count, N, 15);
-    CHECK_EQ(done_count, N);
-    CHECK(p->rk != old);
-    CHECK(!p->fatal);
-    fprintf(stderr, "fatal: told \"%s\", all %d written on the new handle\n", last_error, N);
-    CHECK(strstr(last_error, "fatal") != NULL || errors > 0);
+    CHECK_EQ(rd_kafka_test_fatal_error(p->rk, RD_KAFKA_RESP_ERR_OUT_OF_ORDER_SEQUENCE_NUMBER, "a test"), 0);
+    wait_for(&fatal_count, 1, 5);
+    CHECK_EQ(fatal_count, 1);
+    CHECK(strstr(fatal_message, "OUT_OF_ORDER_SEQUENCE_NUMBER") != NULL);
+    wait_for(&done_count, 1 + N, 5);
     for (int i = 0; i < N; ++i) {
-        if (s[i].ok != 1)
-            fprintf(stderr, "fatal: v%d: status %d, %s\n", i, s[i].status, rd_kafka_err2name(s[i].error));
         CHECK_EQ(s[i].count, 1);
-        CHECK_EQ(s[i].ok, 1);
-        CHECK_EQ(s[i].in_call, 0);
-        /* one partition: in the order they were produced */
-        if (i > 0)
-            CHECK(s[i].offset > s[i - 1].offset);
+        CHECK_EQ(s[i].status, UT_KAFKA_ERROR);
     }
-    ut_kafka_producer_stats st;
-    ut_kafka_producer_get_stats(p, &st);
-    CHECK_EQ(st.pending, 0);
-
-    /* and it goes on */
+    fprintf(stderr, "fatal: on_fatal \"%s\", %d waiting told %s\n", fatal_message, N,
+            rd_kafka_err2name(s[0].error));
     seen after;
     memset(&after, 0, sizeof(after));
-    CHECK_EQ(produce(p, "t_fatal", NULL, "after", NULL, &after), 0);
-    wait_for(&after.count, 1, 10);
-    CHECK_EQ(after.ok, 1);
+    CHECK_EQ(produce(p, "t_fatal", NULL, "after", NULL, &after), -1);
+    run_for(0.5);
+    CHECK_EQ(fatal_count, 1);
+    CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
     ut_kafka_producer_release(p);
-    rd_kafka_mock_cluster_destroy(mock);
-    rd_kafka_destroy(owner);
 }
 
 int main(void)

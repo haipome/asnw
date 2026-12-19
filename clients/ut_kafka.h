@@ -42,11 +42,10 @@
  *
  * a fatal error makes the handle of librdkafka useless for good: with
  * enable.idempotence, when it can't keep its promise any more (the brokers
- * lost messages it wrote, say). a new handle then takes its place on its
- * own, the next turn of the loop, and on_error tells it: the messages that
- * were never sent go out on the new one, in their order, those that were
- * on their way are told UT_KAFKA_UNKNOWN, and ut_kafka_produce takes
- * messages meanwhile as before.
+ * lost messages it wrote, say), a rare thing. on_fatal tells it; from then
+ * on ut_kafka_produce returns -1, and what waits is told UT_KAFKA_ERROR
+ * (never sent) or UT_KAFKA_UNKNOWN (on its way). the simplest is to end the
+ * process, and start again.
  *
  * configuration: any property of librdkafka (CONFIGURATION.md of librdkafka)
  * can be given in cfg.config, which wins over what is set here: acks,
@@ -129,6 +128,10 @@ typedef struct ut_kafka_producer_cfg {
      * took from ut_kafka_produce on, its topic and what went wrong ("" if
      * nothing did). called before its callback */
     void (*on_done)(ut_kafka_status status, double seconds, const char *topic, const char *message);
+    /* optional: a fatal error (see above), once, with what librdkafka says:
+     * the producer is good for nothing from now on. to end the process,
+     * nw_loop_break; not to release the producer from inside */
+    void (*on_fatal)(const char *message);
 } ut_kafka_producer_cfg;
 
 /* how it stands now: counts over time are on_done's */
@@ -153,8 +156,7 @@ struct ut_kafka_producer {
 
     ut_kafka_producer_cfg cfg;
     /* the handle of librdkafka, for what is not wrapped here (metadata,
-     * rd_kafka_outq_len ...): not to produce on it, or to poll it. a new one
-     * after a fatal error: not to be kept */
+     * rd_kafka_outq_len ...): not to produce on it, or to poll it */
     rd_kafka_t *rk;
 
     /* the rest is internal */
@@ -163,17 +165,6 @@ struct ut_kafka_producer {
     struct ut_kafka_wakeup wakeup;
     uint32_t pending;
     bool releasing;
-    /* after a fatal error: a new handle, the next turn of the loop, and
-     * the messages that were never sent held till then, those the old
-     * handle gave back before those produced since */
-    bool fatal;
-    nw_timer rebuild;
-    struct {
-        struct ut_kafka_held_list {
-            struct ut_kafka_held *first;
-            struct ut_kafka_held *last;
-        } given_back, produced;
-    } held;
 };
 
 /* create the producer and start connecting. cfg is copied, its strings
@@ -212,8 +203,9 @@ void ut_kafka_producer_release(ut_kafka_producer *p);
  *                 group goes on after a restart from where it was: each
  *                 message is read by one member, at least once
  *   group NULL    broadcast: every consumer gets every message, from the
- *                 time it starts, and nothing is remembered: a restart goes
- *                 on from the newest. it is a group of its own (a name made
+ *                 time it starts, and nothing is committed: a restart goes
+ *                 on from the newest (a rebalance, where it was: it keeps
+ *                 that in memory). it is a group of its own (a name made
  *                 up, of this host and process), alone in it, so it gets all
  *                 partitions; the first ones come once it has joined, a few
  *                 seconds after the start (group.initial.rebalance.delay.ms
@@ -320,6 +312,9 @@ struct ut_kafka_consumer {
 
     /* the rest is internal */
 
+    /* a broadcast consumer: where its partitions were when a rebalance took
+     * them, to go on there when they come back */
+    rd_kafka_topic_partition_list_t *positions;
     struct ev_loop *loop;
     /* the consumer queue, where the main queue is forwarded to as well */
     struct ut_kafka_wakeup wakeup;

@@ -230,12 +230,16 @@ UT_UNUSED static const char *bootstraps(ut_kafka_producer *p)
 }
 
 
-/* a broadcast consumer: no group, nothing else set */
-UT_UNUSED static ut_kafka_consumer *broadcaster(const char *brokers, const char *topic, got *g)
+/* a broadcast consumer: no group, and nothing else set but more (the
+ * tuning of the mock, mock_group: a rebalance there waits for
+ * max.poll.interval.ms otherwise) */
+UT_UNUSED static ut_kafka_consumer *broadcaster(const char *brokers, const char *topic, const char *const *more,
+        got *g)
 {
     ut_kafka_consumer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.brokers = brokers;
+    cfg.config = more;
     cfg.auto_ack = true;
     cfg.on_message = on_message;
     cfg.on_error = on_error;
