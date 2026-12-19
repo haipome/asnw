@@ -71,5 +71,22 @@ int main(void)
     CHECK_EQ(nw_sock_errno(fd), 0);
     close(fd);
 
+    /* an unnamed unix socket (socketpair) has no path: the kernel writes
+     * the family alone, and what was in the address before must not show
+     * through as one */
+    int pair[2];
+    CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+    nw_addr peer, local;
+    memset(&peer, 'x', sizeof(peer));
+    memset(&local, 'x', sizeof(local));
+    CHECK_EQ(nw_sock_peer_addr(pair[0], &peer), 0);
+    CHECK_EQ(nw_sock_local_addr(pair[0], &local), 0);
+    CHECK_EQ(peer.family, AF_UNIX);
+    CHECK_EQ(peer.un.sun_path[0], 0);
+    CHECK_EQ(local.un.sun_path[0], 0);
+    CHECK(strcmp(nw_sock_human_addr(&peer), "unix:") == 0);
+    close(pair[0]);
+    close(pair[1]);
+
     return 0;
 }

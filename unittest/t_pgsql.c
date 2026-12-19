@@ -1,0 +1,567 @@
+/* clients/ut_pgsql against a running PostgreSQL, given by ASNW_PGSQL_CONNINFO
+ * ("host=127.0.0.1 user=... password=... dbname=..."); without it, nothing
+ * is checked and the test passes, as there is no server to check against */
+# include "common.h"
+# include <netdb.h>
+# include <time.h>
+# include "ut_pgsql.h"
+
+static const char *conninfo;
+
+/* what on_done and on_error were told */
+static int told[8];
+static double done_longest;
+static int errors;
+
+static void done_reset(void)
+{
+    memset(told, 0, sizeof(told));
+    done_longest = 0;
+    errors = 0;
+}
+
+static void on_done(ut_pgsql_status status, double seconds, const char *sql, const char *message)
+{
+    CHECK(sql != NULL && sql[0] != 0);
+    CHECK(message != NULL);
+    CHECK(seconds >= 0);
+    CHECK((status == UT_PGSQL_OK) == (message[0] == 0));
+    told[status]++;
+    if (seconds > done_longest)
+        done_longest = seconds;
+}
+
+static void on_error(const char *message)
+{
+    errors++;
+}
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* turns of the loop until *count reaches want, or max seconds pass */
+static void wait_for(int *count, int want, double max)
+{
+    double end = now() + max;
+    while (*count < want && now() < end)
+        ev_run(nw_default_loop, EVRUN_ONCE);
+}
+
+static void run_for(double seconds)
+{
+    int never = 0;
+    wait_for(&never, 1, seconds);
+}
+
+static ut_pgsql_pool *pool_new(const char *extra, uint32_t size, double timeout, uint32_t max_waiting)
+{
+    char info[512];
+    snprintf(info, sizeof(info), "%s %s", conninfo, extra ? extra : "");
+    ut_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = size;
+    cfg.timeout = timeout;
+    cfg.max_waiting = max_waiting;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    ut_pgsql_pool *pool = ut_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    return pool;
+}
+
+/* what a callback saw */
+typedef struct seen {
+    int count;
+    ut_pgsql_status status;
+    char value[64];
+    char sqlstate[8];
+    double at;
+} seen;
+
+static void on_reply(ut_pgsql_reply *r, void *privdata)
+{
+    seen *s = privdata;
+    s->count++;
+    s->status = r->status;
+    s->at = now();
+    snprintf(s->sqlstate, sizeof(s->sqlstate), "%s", r->sqlstate);
+    s->value[0] = 0;
+    if (r->status == UT_PGSQL_OK && PQntuples(r->res) > 0)
+        snprintf(s->value, sizeof(s->value), "%s", PQgetvalue(r->res, 0, 0));
+}
+
+static int query(ut_pgsql_pool *pool, const char *sql, seen *s)
+{
+    memset(s, 0, sizeof(*s));
+    return ut_pgsql_query(pool, sql, 0, NULL, on_reply, s);
+}
+
+static void test_queries(void)
+{
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 2, 5, 0);
+    seen a, b, c;
+
+    /* the callback is never called from inside the call */
+    CHECK_EQ(query(pool, "SELECT 1 + 1", &a), 0);
+    CHECK_EQ(a.count, 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PGSQL_OK);
+    CHECK(strcmp(a.value, "2") == 0);
+
+    /* parameters, a NULL among them */
+    const char *params[] = { "41", NULL };
+    memset(&b, 0, sizeof(b));
+    CHECK_EQ(ut_pgsql_query(pool, "SELECT $1::int + 1 || '/' || ($2::text IS NULL)", 2, params, on_reply, &b), 0);
+    wait_for(&b.count, 1, 5);
+    CHECK(strcmp(b.value, "42/true") == 0);
+
+    /* a statement refused: its sqlstate */
+    CHECK_EQ(query(pool, "SELECT 1 / 0", &c), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK_EQ(c.status, UT_PGSQL_SQL_ERROR);
+    CHECK(strcmp(c.sqlstate, "22012") == 0);
+
+    /* more than there are connections: they wait, and all are done */
+    seen many[10];
+    double t0 = now();
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(query(pool, "SELECT pg_sleep(0.1)", &many[i]), 0);
+    int done = 0;
+    while (done < 10 && now() - t0 < 5) {
+        ev_run(nw_default_loop, EVRUN_ONCE);
+        done = 0;
+        for (int i = 0; i < 10; ++i)
+            done += many[i].count;
+    }
+    CHECK_EQ(done, 10);
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(many[i].status, UT_PGSQL_OK);
+    /* 10 of 0.1 s on 2 connections: 5 rounds */
+    CHECK(now() - t0 >= 0.45);
+
+    ut_pgsql_stats st;
+    ut_pgsql_get_stats(pool, &st);
+    CHECK_EQ(st.size, 2u);
+    CHECK_EQ(st.up, 2u);
+    CHECK_EQ(st.busy, 0u);
+    CHECK_EQ(st.waiting, 0u);
+    /* each query told once; the last of the ten waited for a connection */
+    CHECK_EQ(told[UT_PGSQL_OK], 12);
+    CHECK_EQ(told[UT_PGSQL_SQL_ERROR], 1);
+    CHECK(done_longest >= 0.45);
+    ut_pgsql_release(pool);
+}
+
+static void test_timeouts(void)
+{
+    /* margins wide enough for valgrind */
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 1, 0.5, 2);
+    seen slow, waits, third, after;
+
+    /* no answer in time: told, the connection closed and connected again */
+    double t0 = now();
+    CHECK_EQ(query(pool, "SELECT pg_sleep(2)", &slow), 0);
+    wait_for(&slow.count, 1, 5);
+    CHECK_EQ(slow.status, UT_PGSQL_TIMEOUT);
+    CHECK(slow.at - t0 >= 0.45 && slow.at - t0 < 1.5);
+    CHECK_EQ(query(pool, "SELECT 7", &after), 0);
+    wait_for(&after.count, 1, 5);
+    CHECK_EQ(after.status, UT_PGSQL_OK);
+    CHECK(strcmp(after.value, "7") == 0);
+
+    /* the time waited for a connection counts: sent after 0.3 s, with 0.2 s
+     * left for a query of 0.3 */
+    CHECK_EQ(query(pool, "SELECT pg_sleep(0.3)", &slow), 0);
+    CHECK_EQ(query(pool, "SELECT pg_sleep(0.3)", &waits), 0);
+    /* max_waiting is 2: the third is refused, and never called back */
+    CHECK_EQ(query(pool, "SELECT 1", &third), -1);
+    wait_for(&waits.count, 1, 5);
+    CHECK_EQ(slow.status, UT_PGSQL_OK);
+    CHECK_EQ(waits.status, UT_PGSQL_TIMEOUT);
+    run_for(0.1);
+    CHECK_EQ(third.count, 0);
+
+    CHECK_EQ(told[UT_PGSQL_TIMEOUT], 2);
+    CHECK(done_longest >= 0.45);
+    ut_pgsql_release(pool);
+}
+
+/* a transaction on an acquired connection */
+typedef struct tx {
+    ut_pgsql_conn *conn;
+    int acquired;
+    seen step;
+} tx;
+
+static void on_acquired(ut_pgsql_conn *conn, const char *error, void *privdata)
+{
+    tx *t = privdata;
+    t->conn = conn;
+    t->acquired++;
+}
+
+static void tx_query(tx *t, const char *sql)
+{
+    int before = t->step.count;
+    CHECK_EQ(ut_pgsql_conn_query(t->conn, sql, 0, NULL, on_reply, &t->step), 0);
+    wait_for(&t->step.count, before + 1, 5);
+    CHECK_EQ(t->step.status, UT_PGSQL_OK);
+}
+
+static void test_transactions(void)
+{
+    ut_pgsql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen s;
+    CHECK_EQ(query(pool, "SET client_min_messages = warning", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(query(pool, "CREATE TABLE IF NOT EXISTS t_pgsql (k text PRIMARY KEY)", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(query(pool, "DELETE FROM t_pgsql", &s), 0);
+    wait_for(&s.count, 1, 5);
+
+    /* committed: there */
+    tx t;
+    memset(&t, 0, sizeof(t));
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &t), 0);
+    CHECK_EQ(t.acquired, 0);
+    wait_for(&t.acquired, 1, 5);
+    CHECK(t.conn != NULL);
+    tx_query(&t, "BEGIN");
+    tx_query(&t, "INSERT INTO t_pgsql VALUES ('kept')");
+
+    /* the only connection is held: a query waits for it */
+    seen other;
+    CHECK_EQ(query(pool, "SELECT count(*) FROM t_pgsql", &other), 0);
+    run_for(0.2);
+    CHECK_EQ(other.count, 0);
+
+    /* one query at a time on it */
+    seen busy;
+    memset(&busy, 0, sizeof(busy));
+    CHECK_EQ(ut_pgsql_conn_query(t.conn, "SELECT pg_sleep(0.1)", 0, NULL, on_reply, &busy), 0);
+    CHECK_EQ(ut_pgsql_conn_query(t.conn, "SELECT 1", 0, NULL, on_reply, &busy), -1);
+    wait_for(&busy.count, 1, 5);
+    tx_query(&t, "COMMIT");
+    ut_pgsql_conn_release(t.conn);
+    wait_for(&other.count, 1, 5);
+    CHECK(strcmp(other.value, "1") == 0);
+
+    /* given back inside its transaction: closed, rolled back, never handed
+     * on as it is */
+    memset(&t, 0, sizeof(t));
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &t), 0);
+    wait_for(&t.acquired, 1, 5);
+    tx_query(&t, "BEGIN");
+    tx_query(&t, "SELECT pg_backend_pid()");
+    char pid[64];
+    snprintf(pid, sizeof(pid), "%s", t.step.value);
+    tx_query(&t, "INSERT INTO t_pgsql VALUES ('dropped')");
+    ut_pgsql_conn_release(t.conn);
+    /* the row is not there, and the backend of that connection is gone:
+     * only it is looked at, not what else runs on the server. it ends a
+     * moment after the client closed it, so it is asked again till then */
+    const char *params[] = { pid };
+    for (int i = 0; i < 50; ++i) {
+        memset(&s, 0, sizeof(s));
+        CHECK_EQ(ut_pgsql_query(pool, "SELECT count(*) || '/' || (SELECT count(*) FROM pg_stat_activity WHERE pid = $1::int) FROM t_pgsql",
+                    1, params, on_reply, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, UT_PGSQL_OK);
+        if (strcmp(s.value, "1/1") != 0)
+            break;
+        run_for(0.02);
+    }
+    CHECK(strcmp(s.value, "1/0") == 0);
+
+    CHECK_EQ(query(pool, "DROP TABLE t_pgsql", &s), 0);
+    wait_for(&s.count, 1, 5);
+    ut_pgsql_release(pool);
+}
+
+static void test_name_and_release(void)
+{
+    /* a host by name, looked up with nw_dns: the later host wins */
+    ut_pgsql_pool *pool = pool_new("host=localhost", 2, 5, 0);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT 'by name'", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PGSQL_OK);
+
+    /* released with one on a connection and one waiting for it: both told */
+    seen running[2], waiting, acquire_seen;
+    CHECK_EQ(query(pool, "SELECT pg_sleep(2)", &running[0]), 0);
+    CHECK_EQ(query(pool, "SELECT pg_sleep(2)", &running[1]), 0);
+    CHECK_EQ(query(pool, "SELECT 1", &waiting), 0);
+    tx t;
+    memset(&t, 0, sizeof(t));
+    memset(&acquire_seen, 0, sizeof(acquire_seen));
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &t), 0);
+    run_for(0.2);
+    ut_pgsql_release(pool);
+    CHECK_EQ(running[0].status, UT_PGSQL_SHUTDOWN);
+    CHECK_EQ(running[1].status, UT_PGSQL_SHUTDOWN);
+    CHECK_EQ(waiting.count, 1);
+    CHECK_EQ(waiting.status, UT_PGSQL_SHUTDOWN);
+    CHECK_EQ(t.acquired, 1);
+    CHECK(t.conn == NULL);
+}
+
+static void test_no_server(void)
+{
+    /* nothing listens there: no connection comes up, queries are refused,
+     * and what waited is told */
+    ut_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = "host=127.0.0.1 port=1 connect_timeout=2";
+    cfg.size = 1;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
+    ut_pgsql_pool *pool = ut_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT 1", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PGSQL_CONN_LOST);
+    CHECK_EQ(query(pool, "SELECT 1", &a), -1);
+    ut_pgsql_stats st;
+    ut_pgsql_get_stats(pool, &st);
+    CHECK(errors >= 1);
+    CHECK_EQ(told[UT_PGSQL_CONN_LOST], 1);
+    CHECK_EQ(st.up, 0u);
+    ut_pgsql_release(pool);
+}
+
+static void test_idle_loss(void)
+{
+    /* the server ends a connection that waits for work (an idle timeout, a
+     * restart): it is told, and up again at once, not retry seconds later */
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PGSQL_OK);
+    char pid[64];
+    snprintf(pid, sizeof(pid), "%s", a.value);
+
+    PGconn *admin = PQconnectdb(conninfo);
+    CHECK(PQstatus(admin) == CONNECTION_OK);
+    const char *params[] = { pid };
+    PGresult *res = PQexecParams(admin, "SELECT pg_terminate_backend($1::int)", 1, NULL, params, NULL, NULL, 0);
+    CHECK(PQresultStatus(res) == PGRES_TUPLES_OK);
+    PQclear(res);
+    PQfinish(admin);
+
+    wait_for(&errors, 1, 2);
+    CHECK_EQ(errors, 1);
+    run_for(0.1);
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PGSQL_OK);
+    CHECK(strcmp(a.value, pid) != 0);
+    CHECK_EQ(told[UT_PGSQL_CONN_LOST], 0);
+    ut_pgsql_release(pool);
+}
+
+static void test_connect_timeout(void)
+{
+    /* the kernel takes the connection, nobody answers it: the connect gives
+     * up after timeout, and says so */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(fd >= 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK_EQ(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(fd, 16), 0);
+    socklen_t len = sizeof(addr);
+    CHECK_EQ(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+
+    char info[128];
+    snprintf(info, sizeof(info), "host=127.0.0.1 port=%d user=asnw dbname=asnw", ntohs(addr.sin_port));
+    ut_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    cfg.timeout = 0.5;
+    cfg.retry = 5;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
+    ut_pgsql_pool *pool = ut_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    double start = now();
+    wait_for(&errors, 1, 3);
+    CHECK_EQ(errors, 1);
+    CHECK(now() - start < 1.5);
+    ut_pgsql_stats st;
+    ut_pgsql_get_stats(pool, &st);
+    CHECK_EQ(st.up, 0u);
+    ut_pgsql_release(pool);
+    close(fd);
+}
+
+/* a callback that gives a connection back, as the header allows: from
+ * inside the release of the pool too */
+typedef struct give_back {
+    ut_pgsql_conn *conn;
+    int count;
+    ut_pgsql_status status;
+} give_back;
+
+static void on_give_back(ut_pgsql_reply *r, void *privdata)
+{
+    give_back *g = privdata;
+    g->count++;
+    g->status = r->status;
+    ut_pgsql_conn_release(g->conn);
+}
+
+static void test_release_in_callback(void)
+{
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 2, 5, 0);
+    tx busy, idle;
+    memset(&busy, 0, sizeof(busy));
+    memset(&idle, 0, sizeof(idle));
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &busy), 0);
+    CHECK_EQ(ut_pgsql_acquire(pool, on_acquired, &idle), 0);
+    wait_for(&busy.acquired, 1, 5);
+    wait_for(&idle.acquired, 1, 5);
+    tx_query(&idle, "BEGIN");
+    /* held with a query on it, held and idle inside a transaction, and a
+     * query that waits for one of them */
+    give_back g1 = { busy.conn, 0, 0 }, g2 = { idle.conn, 0, 0 };
+    CHECK_EQ(ut_pgsql_conn_query(busy.conn, "SELECT pg_sleep(5)", 0, NULL, on_give_back, &g1), 0);
+    CHECK_EQ(ut_pgsql_query(pool, "SELECT 1", 0, NULL, on_give_back, &g2), 0);
+    run_for(0.1);
+    ut_pgsql_release(pool);
+    CHECK_EQ(g1.count, 1);
+    CHECK_EQ(g1.status, UT_PGSQL_SHUTDOWN);
+    CHECK_EQ(g2.count, 1);
+    CHECK_EQ(g2.status, UT_PGSQL_SHUTDOWN);
+}
+
+static void test_transaction_on_pool(void)
+{
+    /* a BEGIN on the pool, not on an acquired connection: what follows on
+     * that connection, from anyone, would be inside it. it is closed, and
+     * said so */
+    done_reset();
+    ut_pgsql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen s;
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char id[64];
+    snprintf(id, sizeof(id), "%s", s.value);
+    CHECK_EQ(query(pool, "BEGIN", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, UT_PGSQL_OK);
+    CHECK_EQ(errors, 1);
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, UT_PGSQL_OK);
+    CHECK(strcmp(s.value, id) != 0);
+    ut_pgsql_release(pool);
+}
+
+/* a name of two addresses, from ASNW_TWO_ADDRS: in /etc/hosts, say,
+ * "127.0.0.1 asnw-two" then "127.0.0.2 asnw-two". a socket listens on the
+ * second, nothing on the first: a connect that tries only the first never
+ * gets there. return the socket, its port in *port; -1 without the name */
+static int listen_on_second(const char **name, int *port)
+{
+    *name = getenv("ASNW_TWO_ADDRS");
+    if (*name == NULL || (*name)[0] == 0)
+        return -1;
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    CHECK_EQ(getaddrinfo(*name, NULL, &hints, &res), 0);
+    CHECK(res->ai_next != NULL && res->ai_next->ai_family == AF_INET);
+    struct sockaddr_in addr;
+    memcpy(&addr, res->ai_next->ai_addr, sizeof(addr));
+    freeaddrinfo(res);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    CHECK(fd >= 0);
+    addr.sin_port = 0;
+    CHECK_EQ(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(fd, 16), 0);
+    socklen_t len = sizeof(addr);
+    CHECK_EQ(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+    *port = ntohs(addr.sin_port);
+    return fd;
+}
+
+/* a connect comes to fd within max seconds */
+static bool accepted(int fd, double max)
+{
+    double end = now() + max;
+    while (now() < end) {
+        int s = accept(fd, NULL, NULL);
+        if (s >= 0) {
+            close(s);
+            return true;
+        }
+        ev_run(nw_default_loop, EVRUN_ONCE);
+    }
+    return false;
+}
+
+static void test_two_addrs(void)
+{
+    /* a name of two addresses: the first refuses, the second is tried */
+    const char *name;
+    int port;
+    int fd = listen_on_second(&name, &port);
+    if (fd < 0)
+        return;
+    char info[256];
+    snprintf(info, sizeof(info), "host=%s port=%d user=asnw dbname=asnw", name, port);
+    ut_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    cfg.timeout = 2;
+    cfg.retry = 5;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
+    ut_pgsql_pool *pool = ut_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    ut_pgsql_release(pool);
+    close(fd);
+}
+
+int main(void)
+{
+    conninfo = getenv("ASNW_PGSQL_CONNINFO");
+    if (conninfo == NULL || conninfo[0] == 0) {
+        printf("skipped: ASNW_PGSQL_CONNINFO is not set\n");
+        return 0;
+    }
+    nw_loop_init();
+    test_queries();
+    test_timeouts();
+    test_transactions();
+    test_name_and_release();
+    test_no_server();
+    test_two_addrs();
+    test_release_in_callback();
+    test_transaction_on_pool();
+    test_idle_loss();
+    test_connect_timeout();
+    nw_loop_release();
+    return 0;
+}

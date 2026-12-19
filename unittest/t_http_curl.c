@@ -101,11 +101,9 @@ int main(void)
     snprintf(url, sizeof(url), "http://127.0.0.1:%d", port);
     snprintf(file, sizeof(file), "%s/upload", ut_tmpdir());
 
-    pid_t pid = fork();
-    CHECK(pid >= 0);
-    if (pid == 0)
+    if (ut_fork_child() == 0)
         run_server(port, unix_cfg);
-    usleep(200 * 1000);
+    ut_wait_listen(port, 20);
 
     const char *out;
     out = run("curl -sS %s/hello", url);
@@ -168,8 +166,7 @@ int main(void)
     out = run("curl -sS --unix-socket %s http://localhost/hello", strchr(unix_cfg, '@') + 1);
     CHECK(strcmp(out, "hello\n") == 0);
 
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
+    ut_kill_child();
     free(big_body);
     return 0;
 }

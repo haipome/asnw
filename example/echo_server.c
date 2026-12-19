@@ -1,11 +1,24 @@
 /*
- * Example: an echo server on any number of addresses.
+ * Example: an echo server on any number of addresses, of any kind: every
+ * line that comes in goes back.
+ *
+ *   echo_server 'tcp@127.0.0.1:1234' 'udp@127.0.0.1:1234' 'stream@/tmp/echo.sock' \
+ *       'dgram@/tmp/echo.dgram' 'seqpacket@/tmp/echo.seq'
+ *
+ * and to talk to it, one line at a time:
+ *
+ *   nc 127.0.0.1 1234                                tcp
+ *   nc -u 127.0.0.1 1234                             udp
+ *   nc -U /tmp/echo.sock                             unix stream
+ *   nc -uU /tmp/echo.dgram                           unix dgram
+ *   socat - UNIX-CONNECT:/tmp/echo.seq,type=5        unix seqpacket
+ *
+ * a datagram is answered to the address it came from: a unix dgram client
+ * needs one of its own (nc -uU binds one by itself).
  */
 
 # include <stdio.h>
-# include <errno.h>
 # include <stdlib.h>
-# include <unistd.h>
 
 # include "nw_svr.h"
 # include "nw_timer.h"
@@ -32,27 +45,10 @@ void on_close(nw_ses *ses)
 
 void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
-    char *str = malloc(size + 1);
-    memcpy(str, data, size);
-    str[size] = 0;
-    printf("from: %s recv: %zu: %s", nw_sock_human_addr(&ses->peer_addr), size, str);
+    printf("from: %s recv: %zu: %.*s", nw_sock_human_addr(&ses->peer_addr), size, (int)size, (const char *)data);
     if (nw_ses_send(ses, data, size) < 0) {
         printf("nw_ses_send fail\n");
     }
-    free(str);
-}
-
-void on_recv_fd(nw_ses *ses, int fd)
-{
-    printf("recv fd: %d\n", fd);
-    char buf[10240];
-    int ret = read(fd, buf, sizeof(buf));
-    if (ret < 0) {
-        printf("read error: %s\n", strerror(errno));
-    } else if (nw_ses_send(ses, buf, ret) < 0) {
-        printf("nw_ses_send fail\n");
-    }
-    close(fd);
 }
 
 void on_error_msg(nw_ses *ses, const char *msg)
@@ -83,7 +79,7 @@ int main(int argc, char *argv[])
     for (int i = 0; i < bind_count; ++i) {
         int ret = nw_sock_addr_parse(argv[i + 1], &binds[i].addr, &binds[i].sock_type);
         if (ret < 0) {
-            printf("parse bind: %s fail: %d\n", argv[1], ret);
+            printf("parse bind: %s fail: %d\n", argv[i + 1], ret);
             exit(0);
         }
     }
@@ -100,7 +96,6 @@ int main(int argc, char *argv[])
     type.on_open = on_open;
     type.on_close = on_close;
     type.on_recv_pkg = on_recv_pkg;
-    type.on_recv_fd = on_recv_fd;
     type.on_error_msg = on_error_msg;
 
     nw_svr *svr = nw_svr_create(&cfg, &type, NULL);
@@ -108,7 +103,10 @@ int main(int argc, char *argv[])
         printf("nw_svr_create fail\n");
         exit(0);
     }
-    nw_svr_start(svr);
+    if (nw_svr_start(svr) < 0) {
+        printf("nw_svr_start fail: %m\n");
+        exit(1);
+    }
 
     nw_timer timer;
     nw_timer_set(&timer, 5.0, true, on_timer, svr);

@@ -55,6 +55,21 @@ static void on_close(nw_ses *ses)
     printf("thread %d: connection %s closed\n", nw_hub_index(hub), nw_sock_human_addr(&ses->peer_addr));
 }
 
+static void say(nw_ses *ses, const char *text)
+{
+    nw_ses_send(ses, text, strlen(text));
+}
+
+/* the line is the word cmd, and nothing more than its line end */
+static bool is_cmd(const void *data, size_t size, const char *cmd)
+{
+    const char *line = data;
+    while (size > 0 && (line[size - 1] == '\n' || line[size - 1] == '\r'))
+        size--;
+    size_t len = strlen(cmd);
+    return size == len && memcmp(line, cmd, len) == 0;
+}
+
 /* runs on the thread of this connection, at the same time as the same
  * function for connections of the other threads */
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
@@ -63,14 +78,14 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
     int len;
     lines_handled++;
 
-    if (size >= 3 && memcmp(data, "who", 3) == 0) {
+    if (is_cmd(data, size, "who")) {
         /* ses->svr is the nw_svr of this thread */
         nw_svr *svr = ses->svr;
         len = snprintf(line, sizeof(line), "you are %llu on thread %d, which has %u connections and handled %llu lines\n",
                 (unsigned long long)ses->id, nw_hub_index(hub), svr->ses_count, (unsigned long long)lines_handled);
         nw_ses_send(ses, line, len);
-    } else if (size >= 4 && memcmp(data, "quit", 4) == 0) {
-        nw_ses_send(ses, "bye\n", 4);
+    } else if (is_cmd(data, size, "quit")) {
+        say(ses, "bye\n");
         nw_svr_shutdown(ses->svr, ses);
     } else {
         /* to everybody on every thread */

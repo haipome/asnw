@@ -55,10 +55,10 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached example also needs jemalloc.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, `clients/ut_pgsql` with pgsql_async and kafka_pgsql libpq, `clients/ut_mysql` libmariadb, `clients/ut_http_clt` libcurl, `clients/ut_redis` hiredis, and `clients/ut_kafka` librdkafka.
 
 ```
-sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev libcurl4-openssl-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
@@ -441,13 +441,17 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 
 | Program | What it shows |
 |---------|---------------|
-| `example/echo_server` | Echo server on any number of addresses: `echo_server 'tcp@127.0.0.1:1234' 'stream@/tmp/echo.sock'` |
+| `example/echo_server` | Echo server on any number of addresses, of any kind: `echo_server 'tcp@127.0.0.1:1234' 'stream@/tmp/echo.sock'`, then `nc 127.0.0.1 1234` or `nc -U /tmp/echo.sock` (the file shows the commands for udp, unix dgram and seqpacket too) |
 | `example/http_server` | HTTP server, try it with curl: `http_server 'tcp@127.0.0.1:8080'`. `http_server 4 'tcp@...'` runs it on 4 threads |
 | `example/cli_server` | An echo server with a command line to look at and close its connections: `cli_server 'tcp@127.0.0.1:1234' 'tcp@127.0.0.1:1235'`, then `telnet 127.0.0.1 1235` |
 | `example/hub_server` | Chat server on N threads: `hub_server 4 'tcp@127.0.0.1:1234'`, then `nc 127.0.0.1 1234` in a few terminals. With `'cli=tcp@127.0.0.1:1235'` as a last argument it has a command line that asks the threads what they have |
 | `example/ws_server` | WebSocket chat room: `ws_server 'tcp@127.0.0.1:8081'`, then connect from a browser console. `ws_server 4 'tcp@...'` runs it on 4 threads |
 | `example/push_server` | WebSocket push on N threads: clients subscribe to topics, a thread of its own publishes with `nw_hub_post`, and every worker sends to its own subscribers: `push_server 4 'tcp@127.0.0.1:8081'` |
 | `example/memcached` | A cache that speaks the text protocol of memcached, on N threads: the connections are spread with `nw_hub`, the items are shared in shards with a lock each, on jemalloc. `memcached 4 'tcp@127.0.0.1:11211' 64`, then any memcached client |
+| `example/redis_list` | A server for the lists of redis (lpush, lpop, lrange, blpop ...), its data on one thread (`nw_exe`) behind N network threads, as redis 6 is with io-threads. `redis_list 4 'tcp@127.0.0.1:6379'`, then `redis-cli` |
+| `example/shortlink` | A link shortener on SQLite: the queries run on `nw_job` pools, reads on several threads with a connection each, writes on one, and the hits are counted in memory and written once a second. `shortlink 'tcp@127.0.0.1:8080' links.db`, then `curl` |
+| `example/pgsql_async` | PostgreSQL behind an HTTP server with `clients/ut_pgsql`: queries on the loop, no threads, and a transfer as a transaction on an acquired connection. `pgsql_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=... dbname=...'`, then `curl` |
+| `example/kafka_pgsql` | From Kafka to PostgreSQL with `clients/ut_kafka` and `clients/ut_pgsql`: each message written as a row and acked only once written, in the order of its partition, written once however often it comes (a key of its own), tried again while the database is down, and the consumer paused while too many wait. `kafka_pgsql localhost:9092 events kafka_pgsql 'host=127.0.0.1 user=... dbname=...'` |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
 | `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
@@ -456,12 +460,12 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | `example/reuse_port_server` | N processes that each listen on the same port (`reuse_port`), and a parent that replaces one that dies: `reuse_port_server 4 'tcp@127.0.0.1:1234'` |
 | `example/listener_worker` | One process accepts and hands each connection to one of N worker processes by passing its fd: `listener_worker 'tcp@127.0.0.1:1234' 10` |
 | `example/timer`, `example/state` | Timer and state table |
-| `example/tcp_clt`, `udp_clt`, `unix_*_clt` | Plain socket clients, one per transport, for poking at a server |
 | `c1000k/` | Server and client for a one million connection test |
 
 Also in the repository:
 
 - `rpc/` is `ut_rpc`, a small binary RPC protocol built on `nw_svr` and `nw_clt`: packets with a checksum, heartbeats, a client that fails over between servers, a server on one thread or several. Use it inside a trusted network, or take it as the starting point of a protocol of your own. See [rpc/README.md](rpc/README.md).
+- `clients/` holds clients of other services that run on the loop, a library each, as each needs a client library of its own. `ut_pgsql` (`libut_pgsql.a`, needs libpq) is PostgreSQL with the asynchronous interface of libpq: a pool of connections, no threads, a timeout for every query, errors told apart (a statement refused, with its SQLSTATE, from a connection lost or a timeout, after which nobody knows whether it was done), an acquired connection for a transaction, and a host name looked up with `nw_dns`. See [clients/ut_pgsql.h](clients/ut_pgsql.h). `ut_mysql` (`libut_mysql.a`, needs libmariadb, MariaDB Connector/C) is the same for MySQL and MariaDB, with the calls of that library that do not block; its parameters are `?`, escaped and put into the query, as the text protocol has none. See [clients/ut_mysql.h](clients/ut_mysql.h). `ut_http_clt` (`libut_http_clt.a`, needs libcurl) is an HTTP client with the multi interface of libcurl, its sockets and timer on the loop: https, HTTP/2, keep-alive, many requests at a time on one thread, a timeout and a limit on the body for each. Where `nw_req` is for a request now and then, `ut_http_clt` is for the APIs a service calls all the time. See [clients/ut_http_clt.h](clients/ut_http_clt.h). `ut_ws_clt` (`libut_ws_clt.a`, nothing more to link than asnw and zlib) is a WebSocket client on a `nw_clt`: connected again by itself with a new handshake each time, messages put together from their frames, masked as a client has to, pings, and permessage-deflate if asked for; `wss://` goes through a proxy that does the TLS (`proxy`, stunnel or socat in client mode), the handshake still naming the host of the url. See [clients/ut_ws_clt.h](clients/ut_ws_clt.h). `ut_redis` (`libut_redis.a`, needs hiredis) is Redis with the asynchronous interface of hiredis: commands pipelined on a few connections, a batch of commands on one connection with one callback (MULTI ... EXEC as a transaction), a timeout for every command, the commands that would change a shared connection (SUBSCRIBE, SELECT, WATCH ...) refused, AUTH and SELECT on each connect, and a host name looked up with `nw_dns`. See [clients/ut_redis.h](clients/ut_redis.h). `ut_kafka` (`libut_kafka.a`, needs librdkafka) is Kafka on librdkafka. A producer: messages copied and batched, each told once on the loop thread whether it was written (with its partition and offset), not written, or not known; a fatal error of librdkafka (rare: the handle is good for nothing after it) is told to on_fatal, where the simplest is to end the process. A consumer of a group: messages handed over on the loop thread a batch at a time, committed only once acked (when on_message returns, or by hand when the work is done), so none is lost, and it can be paused while the application catches up. Without a group, each consumer gets every message from the newest on (broadcast). The threads of librdkafka wake the loop through a pipe and never call back into the application; any property of librdkafka passes through, TLS and SASL included. See [clients/ut_kafka.h](clients/ut_kafka.h).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing
@@ -476,7 +480,7 @@ make coverage         # line coverage per source file
 make lint             # gcc -Wextra and cppcheck
 ```
 
-The tests live in `unittest/`, one executable per test.
+The tests live in `unittest/`, one executable per test. `t_pgsql` needs a PostgreSQL to talk to, given as `ASNW_PGSQL_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`, and `t_mysql` a MySQL or MariaDB, as `ASNW_MYSQL_CONN='host=127.0.0.1 user=... password=... database=...'`, and `t_redis` a Redis, as `ASNW_REDIS=127.0.0.1:6379`; without them they check nothing and pass. `t_kafka`, `t_kafka_consumer` and `t_kafka_broadcast` need no broker: they run on the mock cluster of librdkafka, and with `ASNW_KAFKA_BROKERS=localhost:9092` check against a real one too. With `ASNW_TWO_ADDRS` too, a name of two addresses (say `127.0.0.1 asnw-two` and `127.0.0.2 asnw-two` in /etc/hosts), these three also check that a connect goes on to the second address when the first refuses. `t_http_clt` runs a server of its own, and makes one https request too if given `ASNW_HTTPS_URL` (and `ASNW_HTTPS_CA`, a CA file, if the system ones won't do).
 
 ## License
 

@@ -37,7 +37,12 @@ typedef struct nw_timer {
  * be started at this point: stop it before setting it again.
  */
 void nw_timer_set(nw_timer *timer, double interval, bool repeated, nw_timer_callback callback, void *privdata);
-/* arm the timer. no-op if it is already started */
+/* arm the timer. no-op if it is already started.
+ *
+ * it goes on with the time that was left: after nw_timer_stop, what was
+ * left of the interval; after a one shot timer fired, nothing, so it fires
+ * again at once. to count a whole interval again (a retry, from the callback
+ * of the timer too), call nw_timer_set before it every time */
 void nw_timer_start(nw_timer *timer);
 /* disarm the timer. no-op if it is not started. a one shot timer stops by
  * itself after it fired */
