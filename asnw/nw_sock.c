@@ -77,6 +77,9 @@ int nw_sock_set_mode(nw_addr *addr, mode_t mode)
 
 int nw_sock_peer_addr(int sockfd, nw_addr *addr)
 {
+    /* an unnamed unix socket gets its family alone from getpeername: the
+     * path that is not written must read as empty, not as what was there */
+    memset(addr, 0, sizeof(*addr));
     addr->addrlen = sizeof(addr->un);
     if (getpeername(sockfd, NW_SOCKADDR(addr), &addr->addrlen) == 0) {
         addr->family = NW_SOCKADDR(addr)->sa_family;
@@ -87,6 +90,9 @@ int nw_sock_peer_addr(int sockfd, nw_addr *addr)
 
 int nw_sock_local_addr(int sockfd, nw_addr *addr)
 {
+    /* an unnamed unix socket gets its family alone from getsockname: the
+     * path that is not written must read as empty, not as what was there */
+    memset(addr, 0, sizeof(*addr));
     addr->addrlen = sizeof(addr->un);
     if (getsockname(sockfd, NW_SOCKADDR(addr), &addr->addrlen) == 0) {
         addr->family = NW_SOCKADDR(addr)->sa_family;
