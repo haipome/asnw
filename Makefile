@@ -137,6 +137,10 @@ $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
 KAFKA_USERS := $(B)/unittest/t_kafka $(B)/unittest/t_kafka_consumer $(B)/unittest/t_kafka_broadcast
 $(KAFKA_USERS): $(KAFKA_LIB)
 $(KAFKA_USERS): LDLIBS := $(KAFKA_LIB) $(LIB) -lrdkafka $(LDLIBS)
+# both: from Kafka to PostgreSQL
+$(B)/example/kafka_pgsql.o: CFLAGS += $(PGSQL_CFLAGS)
+$(B)/example/kafka_pgsql: $(KAFKA_LIB) $(PGSQL_LIB)
+$(B)/example/kafka_pgsql: LDLIBS := $(KAFKA_LIB) $(PGSQL_LIB) $(LIB) -lrdkafka -lpq $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc

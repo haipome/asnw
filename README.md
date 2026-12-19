@@ -55,7 +55,7 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, `clients/ut_pgsql` with pgsql_async libpq, `clients/ut_mysql` libmariadb, `clients/ut_http_clt` libcurl, `clients/ut_redis` hiredis, and `clients/ut_kafka` librdkafka.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, `clients/ut_pgsql` with pgsql_async and kafka_pgsql libpq, `clients/ut_mysql` libmariadb, `clients/ut_http_clt` libcurl, `clients/ut_redis` hiredis, and `clients/ut_kafka` librdkafka.
 
 ```
 sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev libcurl4-openssl-dev
@@ -451,6 +451,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | `example/redis_list` | A server for the lists of redis (lpush, lpop, lrange, blpop ...), its data on one thread (`nw_exe`) behind N network threads, as redis 6 is with io-threads. `redis_list 4 'tcp@127.0.0.1:6379'`, then `redis-cli` |
 | `example/shortlink` | A link shortener on SQLite: the queries run on `nw_job` pools, reads on several threads with a connection each, writes on one, and the hits are counted in memory and written once a second. `shortlink 'tcp@127.0.0.1:8080' links.db`, then `curl` |
 | `example/pgsql_async` | PostgreSQL behind an HTTP server with `clients/ut_pgsql`: queries on the loop, no threads, and a transfer as a transaction on an acquired connection. `pgsql_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=... dbname=...'`, then `curl` |
+| `example/kafka_pgsql` | From Kafka to PostgreSQL with `clients/ut_kafka` and `clients/ut_pgsql`: each message written as a row and acked only once written, in the order of its partition, written once however often it comes (a key of its own), tried again while the database is down, and the consumer paused while too many wait. `kafka_pgsql localhost:9092 events kafka_pgsql 'host=127.0.0.1 user=... dbname=...'` |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
 | `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
