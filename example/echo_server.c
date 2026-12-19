@@ -32,14 +32,10 @@ void on_close(nw_ses *ses)
 
 void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
-    char *str = malloc(size + 1);
-    memcpy(str, data, size);
-    str[size] = 0;
-    printf("from: %s recv: %zu: %s", nw_sock_human_addr(&ses->peer_addr), size, str);
+    printf("from: %s recv: %zu: %.*s", nw_sock_human_addr(&ses->peer_addr), size, (int)size, (const char *)data);
     if (nw_ses_send(ses, data, size) < 0) {
         printf("nw_ses_send fail\n");
     }
-    free(str);
 }
 
 void on_recv_fd(nw_ses *ses, int fd)
@@ -83,7 +79,7 @@ int main(int argc, char *argv[])
     for (int i = 0; i < bind_count; ++i) {
         int ret = nw_sock_addr_parse(argv[i + 1], &binds[i].addr, &binds[i].sock_type);
         if (ret < 0) {
-            printf("parse bind: %s fail: %d\n", argv[1], ret);
+            printf("parse bind: %s fail: %d\n", argv[i + 1], ret);
             exit(0);
         }
     }

@@ -38,14 +38,34 @@ static void on_privdata_free(void *svr, void *privdata)
     free(privdata);
 }
 
+/* key=... in a query string, the whole key at the start or after a '&':
+ * its value is copied to value, cut to size. false if there is none */
+static bool query_value(const char *query, const char *key, char *value, size_t size)
+{
+    size_t key_len = strlen(key);
+    const char *p = query;
+    while (p != NULL) {
+        if (strncmp(p, key, key_len) == 0 && p[key_len] == '=') {
+            const char *v = p + key_len + 1;
+            snprintf(value, size, "%.*s", (int)strcspn(v, "&"), v);
+            return true;
+        }
+        /* on to the next key */
+        p = strchr(p, '&');
+        if (p != NULL)
+            p++;
+    }
+    return false;
+}
+
 /* the request is only valid here: take the name out of the query string
  * and keep it in the connection's own data */
 static int on_upgrade(nw_ses *ses, nw_http_request *req)
 {
     struct user *user = nw_ws_privdata(ses);
-    const char *name = strstr(req->query, "name=");
-    snprintf(user->name, sizeof(user->name), "%s", name ? name + 5 : "anonymous");
-    user->name[strcspn(user->name, "&")] = '\0';
+    if (!query_value(req->query, "name", user->name, sizeof(user->name))) {
+        snprintf(user->name, sizeof(user->name), "anonymous");
+    }
     if (user->name[0] == '\0') {
         return -1;
     }

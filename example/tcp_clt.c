@@ -46,7 +46,7 @@ int main(int argc, char *argv[])
         }
 
         char buf[10240];
-        ret = read(sockfd, buf, sizeof(buf));
+        ret = read(sockfd, buf, sizeof(buf) - 1);
         if (ret < 0) {
             error(1, errno, "read fail");
         }

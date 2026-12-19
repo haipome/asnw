@@ -40,7 +40,7 @@ int main(int argc, char *argv[])
             error(1, errno, "write fail");
         }
         char buf[65535];
-        ret = read(sockfd, buf, sizeof(buf));
+        ret = read(sockfd, buf, sizeof(buf) - 1);
         if (ret < 0) {
             error(1, errno, "read fail");
         }

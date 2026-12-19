@@ -42,7 +42,7 @@ int main(int argc, char *argv[])
         }
 
         char buf[10240];
-        ret = recvfrom(sockfd, buf, sizeof(buf), 0, NULL, NULL);
+        ret = recvfrom(sockfd, buf, sizeof(buf) - 1, 0, NULL, NULL);
         if (ret < 0) {
             error(1, errno, "recvfrom fail\n");
         }

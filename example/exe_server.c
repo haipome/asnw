@@ -29,6 +29,7 @@
 
 static nw_hub *hub;
 static nw_exe **exes;
+static struct shard *shards;
 static int exe_count;
 
 /* what a network thread hands to an exe: copied into its queue, so it
@@ -77,24 +78,34 @@ static int on_thread_start(nw_exe *exe)
     return 0;
 }
 
+/* the counter of that name, made on first use; NULL if memory runs out */
+static struct counter *counter_get(struct shard *shard, const char *name)
+{
+    struct counter *counter = shard->counters;
+    while (counter && strcmp(counter->name, name) != 0)
+        counter = counter->next;
+    if (counter)
+        return counter;
+
+    counter = calloc(1, sizeof(struct counter));
+    if (counter == NULL)
+        return NULL;
+    strcpy(counter->name, name);
+    counter->next = shard->counters;
+    shard->counters = counter;
+    shard->counter_count++;
+    return counter;
+}
+
 static void on_task(nw_exe *exe, void *data, size_t size)
 {
     struct shard *shard = exe->privdata;
     struct request *req = data;
     shard->tasks++;
 
-    struct counter *counter = shard->counters;
-    while (counter && strcmp(counter->name, req->name) != 0)
-        counter = counter->next;
-    if (counter == NULL) {
-        counter = calloc(1, sizeof(struct counter));
-        if (counter == NULL)
-            return;
-        strcpy(counter->name, req->name);
-        counter->next = shard->counters;
-        shard->counters = counter;
-        shard->counter_count++;
-    }
+    struct counter *counter = counter_get(shard, req->name);
+    if (counter == NULL)
+        return;
     counter->value += req->delta;
 
     /* the connection is on a network thread: by id, from any thread */
@@ -122,6 +133,15 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     return end ? end - (char *)data + 1 : 0;
 }
 
+/* the same name always goes to the same exe */
+static nw_exe *exe_for(const char *name)
+{
+    uint32_t hash = 5381;
+    for (const char *s = name; *s; ++s)
+        hash = hash * 33 + (unsigned char)*s;
+    return exes[hash % exe_count];
+}
+
 static void say(nw_ses *ses, const char *text)
 {
     nw_ses_send(ses, text, strlen(text));
@@ -143,13 +163,9 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         return;
     }
 
-    /* the same name always goes to the same exe */
-    uint32_t hash = 5381;
-    for (const char *s = req.name; *s; ++s)
-        hash = hash * 33 + (unsigned char)*s;
     /* -1: its queue is full. to say so is one way to deal with it; to
      * stop reading from this connection for a while is the other */
-    if (nw_exe_add(exes[hash % exe_count], &req, sizeof(req)) < 0)
+    if (nw_exe_add(exe_for(req.name), &req, sizeof(req)) < 0)
         say(ses, "busy\n");
 }
 
@@ -165,25 +181,12 @@ static void on_signal(int signum, void *privdata)
     nw_loop_break();
 }
 
-int main(int argc, char *argv[])
+/* at least one exe, each with a shard of its own: their threads start here */
+static void start_exes(int count)
 {
-    if (argc != 4) {
-        printf("usage: %s threads exes bind\n", argv[0]);
-        exit(0);
-    }
-    nw_svr_bind bind;
-    memset(&bind, 0, sizeof(bind));
-    if (nw_sock_addr_parse(argv[3], &bind.addr, &bind.sock_type) < 0) {
-        printf("parse bind: %s fail\n", argv[3]);
-        exit(0);
-    }
-
-    /* the exes first: the network threads add to them from their first request on */
-    exe_count = atoi(argv[2]);
-    if (exe_count < 1)
-        exe_count = 1;
+    exe_count = count < 1 ? 1 : count;
     exes = calloc(exe_count, sizeof(nw_exe *));
-    struct shard *shards = calloc(exe_count, sizeof(struct shard));
+    shards = calloc(exe_count, sizeof(struct shard));
     nw_exe_cfg exe_cfg;
     memset(&exe_cfg, 0, sizeof(exe_cfg));
     /* worth it when requests come in quick succession, see nw_exe.h */
@@ -201,6 +204,23 @@ int main(int argc, char *argv[])
             exit(0);
         }
     }
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc != 4) {
+        printf("usage: %s threads exes bind\n", argv[0]);
+        exit(0);
+    }
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    if (nw_sock_addr_parse(argv[3], &bind.addr, &bind.sock_type) < 0) {
+        printf("parse bind: %s fail\n", argv[3]);
+        exit(0);
+    }
+
+    /* the exes first: the network threads add to them from their first request on */
+    start_exes(atoi(argv[2]));
 
     nw_hub_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));

@@ -164,8 +164,8 @@ typedef struct deferred {
 /* a client that waits in a blpop or brpop, by the id of its connection */
 typedef struct client {
     uint64_t id;
-    /* brpop */
-    bool right;
+    /* blpop */
+    bool left;
     nw_timer timer;
     /* what it sent since, in order */
     deferred *deferred;
@@ -400,6 +400,13 @@ static void out_add(const void *data, size_t size)
     out_len += size;
 }
 
+/* back to mark, as if what failed after it was never added */
+static void out_undo(size_t mark)
+{
+    out_failed = false;
+    out_len = mark;
+}
+
 static void reply_str(const char *s)
 {
     out_add(s, strlen(s));
@@ -439,6 +446,17 @@ static void reply_oom(void)
     reply_str("-ERR out of memory\r\n");
 }
 
+/* the answer of blpop and brpop, [key, element], from a list that is not
+ * empty */
+static void reply_pop(entry *e, bool left)
+{
+    node *n = pop(e, left);
+    reply_array(2);
+    reply_bulk(e->key, e->key_len);
+    reply_bulk(n->data, n->len);
+    free(n);
+}
+
 /* what was put together goes to the connection */
 static void flush(uint64_t id)
 {
@@ -471,24 +489,43 @@ static void mark_ready(entry *e)
     ready_last = e;
 }
 
+/* at the end of the clients that wait on its key */
+static void wait_on(client *c, entry *e)
+{
+    waiter *w = &c->waiters[c->waiter_count++];
+    w->client = c;
+    w->entry = e;
+    w->next = NULL;
+    w->prev = e->last;
+    if (e->last)
+        e->last->next = w;
+    else
+        e->first = w;
+    e->last = w;
+}
+
+/* off its key, and the key goes if nothing is left on it */
+static void stop_waiting(waiter *w)
+{
+    entry *e = w->entry;
+    if (w->prev)
+        w->prev->next = w->next;
+    else
+        e->first = w->next;
+    if (w->next)
+        w->next->prev = w->prev;
+    else
+        e->last = w->prev;
+    release_if_unused(e);
+}
+
 /* take it off its keys and its timer */
 static void end_wait(client *c)
 {
     nw_timer_stop(&c->timer);
     nw_dict_del(clients, c->id);
-    for (uint32_t i = 0; i < c->waiter_count; ++i) {
-        waiter *w = &c->waiters[i];
-        entry *e = w->entry;
-        if (w->prev)
-            w->prev->next = w->next;
-        else
-            e->first = w->next;
-        if (w->next)
-            w->next->prev = w->prev;
-        else
-            e->last = w->prev;
-        release_if_unused(e);
-    }
+    for (uint32_t i = 0; i < c->waiter_count; ++i)
+        stop_waiting(&c->waiters[i]);
 }
 
 /* it has its answer: what it sent since is done next */
@@ -502,32 +539,56 @@ static void resume(client *c)
     free(c);
 }
 
+static void free_deferred(deferred *d)
+{
+    while (d) {
+        deferred *next = d->next;
+        free(d);
+        d = next;
+    }
+}
+
 /* its connection is gone, or it went too far */
 static void drop(client *c)
 {
     end_wait(c);
-    while (c->deferred) {
-        deferred *next = c->deferred->next;
-        free(c->deferred);
-        c->deferred = next;
-    }
+    free_deferred(c->deferred);
     free(c);
 }
 
-static void on_timeout(nw_timer *timer, void *privdata);
+/* settle does tasks, a task may start a timer, and the timer ends here in
+ * settle: the one cycle */
 static void settle(void);
 
-static void block(uint64_t id, arg *keys, uint32_t count, bool right, double timeout)
+static void on_timeout(nw_timer *timer, void *privdata)
 {
-    client *c = calloc(1, sizeof(client) + count * sizeof(waiter));
+    client *c = privdata;
+    reply_str("*-1\r\n");
+    flush(c->id);
+    resume(c);
+    settle();
+}
+
+/* a client for key_count keys, its timer set but not started */
+static client *new_client(uint64_t id, uint32_t key_count, bool left, double timeout)
+{
+    client *c = calloc(1, sizeof(client) + key_count * sizeof(waiter));
+    if (c == NULL)
+        return NULL;
+    c->id = id;
+    c->left = left;
+    c->deferred_tail = &c->deferred;
+    nw_timer_set(&c->timer, timeout, false, on_timeout, c);
+    return c;
+}
+
+static void block(uint64_t id, arg *keys, uint32_t count, bool left, double timeout)
+{
+    client *c = new_client(id, count, left, timeout);
     if (c == NULL) {
         reply_oom();
         return;
     }
-    c->id = id;
-    c->right = right;
-    c->deferred_tail = &c->deferred;
-    nw_timer_set(&c->timer, timeout, false, on_timeout, c);
     if (nw_dict_add(clients, id, c) < 0) {
         free(c);
         reply_oom();
@@ -540,16 +601,7 @@ static void block(uint64_t id, arg *keys, uint32_t count, bool right, double tim
             reply_oom();
             return;
         }
-        waiter *w = &c->waiters[c->waiter_count++];
-        w->client = c;
-        w->entry = e;
-        w->next = NULL;
-        w->prev = e->last;
-        if (e->last)
-            e->last->next = w;
-        else
-            e->first = w;
-        e->last = w;
+        wait_on(c, e);
     }
     /* 0: for as long as it takes */
     if (timeout > 0)
@@ -589,25 +641,12 @@ static void serve(entry *e)
     /* e stays while it is served: it is still marked ready */
     while (e->count && e->first) {
         client *c = e->first->client;
-        node *n = pop(e, !c->right);
-        reply_array(2);
-        reply_bulk(e->key, e->key_len);
-        reply_bulk(n->data, n->len);
+        reply_pop(e, c->left);
         flush(c->id);
-        free(n);
         resume(c);
     }
     e->ready = false;
     release_if_unused(e);
-}
-
-static void on_timeout(nw_timer *timer, void *privdata)
-{
-    client *c = privdata;
-    reply_str("*-1\r\n");
-    flush(c->id);
-    resume(c);
-    settle();
 }
 
 /*
@@ -779,16 +818,12 @@ static void do_bpop(uint64_t id, arg *argv, uint32_t argc, bool left)
     for (uint32_t i = 1; i < argc - 1; ++i) {
         entry *e = find(&argv[i]);
         if (e && e->count) {
-            node *n = pop(e, left);
-            reply_array(2);
-            reply_bulk(e->key, e->key_len);
-            reply_bulk(n->data, n->len);
-            free(n);
+            reply_pop(e, left);
             release_if_unused(e);
             return;
         }
     }
-    block(id, argv + 1, argc - 2, !left, timeout);
+    block(id, argv + 1, argc - 2, left, timeout);
 }
 
 static void do_blpop(uint64_t id, arg *argv, uint32_t argc)
@@ -893,22 +928,38 @@ static void reply_unknown(const arg *name)
     reply_str("'\r\n");
 }
 
-static void run_command(uint64_t id, uint32_t argc)
+static void run_command(uint64_t id, arg *argv, uint32_t argc)
 {
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
         const command *cmd = &commands[i];
-        if (strlen(cmd->name) != args[0].len || strncasecmp(cmd->name, args[0].s, args[0].len) != 0)
+        if (strlen(cmd->name) != argv[0].len || strncasecmp(cmd->name, argv[0].s, argv[0].len) != 0)
             continue;
         if ((int)argc < cmd->min || (cmd->max >= 0 && (int)argc > cmd->max)) {
             reply_str("-ERR wrong number of arguments for '");
             reply_str(cmd->name);
             reply_str("' command\r\n");
         } else {
-            cmd->fn(id, args, argc);
+            cmd->fn(id, argv, argc);
         }
         return;
     }
-    reply_unknown(&args[0]);
+    reply_unknown(&argv[0]);
+}
+
+/* every command gets one answer, out of memory as the last resort, so that
+ * the client stays in step. false: not even that fitted */
+static bool run_answered(uint64_t id, arg *argv, uint32_t argc)
+{
+    size_t mark = out_len;
+    run_command(id, argv, argc);
+    if (!out_failed)
+        return true;
+    out_undo(mark);
+    reply_oom();
+    if (!out_failed)
+        return true;
+    out_undo(mark);
+    return false;
 }
 
 static uint32_t read_u32(const char **p)
@@ -919,6 +970,26 @@ static uint32_t read_u32(const char **p)
     return value;
 }
 
+/* the arguments of the command at *p, into args, which grows for them.
+ * NULL: no memory */
+static arg *read_args(const char **p, uint32_t *argc)
+{
+    *argc = read_u32(p);
+    if (*argc > args_cap) {
+        arg *a = realloc(args, *argc * sizeof(arg));
+        if (a == NULL)
+            return NULL;
+        args = a;
+        args_cap = *argc;
+    }
+    for (uint32_t i = 0; i < *argc; ++i) {
+        args[i].len = read_u32(p);
+        args[i].s = *p;
+        *p += args[i].len;
+    }
+    return args;
+}
+
 /* the commands of a batch one after the other, their answers put together
  * and sent at once. a command that makes the client wait ends the batch
  * here: what was answered goes out, what is left waits with the client */
@@ -926,39 +997,17 @@ static void run_batch(task *t, const char *p, const char *end)
 {
     uint32_t left = t->count;
     while (left > 0) {
-        uint32_t argc = read_u32(&p);
-        if (argc > args_cap) {
-            arg *a = realloc(args, argc * sizeof(arg));
-            if (a == NULL) {
-                /* the answers would be out of step from here on */
-                flush(t->id);
-                nw_hub_close(hub, t->id);
-                return;
-            }
-            args = a;
-            args_cap = argc;
-        }
-        for (uint32_t i = 0; i < argc; ++i) {
-            args[i].len = read_u32(&p);
-            args[i].s = p;
-            p += args[i].len;
-        }
+        uint32_t argc;
+        arg *argv = read_args(&p, &argc);
         left--;
-
-        size_t mark = out_len;
-        run_command(t->id, argc);
-        if (out_failed) {
-            /* one answer for one command still: the client stays in step */
-            out_failed = false;
-            out_len = mark;
-            reply_oom();
-            if (out_failed) {
-                out_failed = false;
-                out_len = mark;
-                flush(t->id);
-                nw_hub_close(hub, t->id);
-                return;
-            }
+        if (argv == NULL || !run_answered(t->id, argv, argc)) {
+            /* the answers would be out of step from here on. a QUIT or a
+             * wait it got to is over with the connection, not left for the
+             * next batch */
+            quitting = blocked = false;
+            flush(t->id);
+            nw_hub_close(hub, t->id);
+            return;
         }
         if (quitting) {
             quitting = false;
@@ -982,7 +1031,7 @@ static void run_batch(task *t, const char *p, const char *end)
 }
 
 /* one task: the commands of a client that waits are kept for later */
-static void run(task *t, size_t size)
+static void run_task(task *t, size_t size)
 {
     client *c = nw_dict_get(clients, t->id);
     if (t->kind == TASK_CLOSE) {
@@ -1014,7 +1063,7 @@ static void settle(void)
             later_first = d->next;
             if (later_first == NULL)
                 later_tail = &later_first;
-            run((task *)d->data, d->size);
+            run_task((task *)d->data, d->size);
             free(d);
         } else {
             break;
@@ -1032,17 +1081,8 @@ static int on_exe_start(nw_exe *x)
 
 static void on_task(nw_exe *x, void *data, size_t size)
 {
-    run(data, size);
+    run_task(data, size);
     settle();
-}
-
-static void free_deferred(deferred *d)
-{
-    while (d) {
-        deferred *next = d->next;
-        free(d);
-        d = next;
-    }
 }
 
 static void on_exe_stop(nw_exe *x)

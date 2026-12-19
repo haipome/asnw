@@ -245,6 +245,11 @@ static void text_add(text *t, const char *s, size_t len)
     t->len += len;
 }
 
+static void text_str(text *t, const char *s)
+{
+    text_add(t, s, strlen(s));
+}
+
 static void text_printf(text *t, const char *fmt, ...)
 {
     char buf[128];
@@ -260,13 +265,13 @@ static void text_printf(text *t, const char *fmt, ...)
  * or a backslash it may */
 static void text_json(text *t, const char *s)
 {
-    text_add(t, "\"", 1);
+    text_str(t, "\"");
     for (; *s; ++s) {
         if (*s == '"' || *s == '\\')
-            text_add(t, "\\", 1);
+            text_str(t, "\\");
         text_add(t, s, 1);
     }
-    text_add(t, "\"", 1);
+    text_str(t, "\"");
 }
 
 static void set_body(query *q, text *t, const char *type)
@@ -285,9 +290,9 @@ static void link_json(text *t, uint64_t id, const char *url)
 {
     char code[CODE_LEN + 1];
     code_of(id, code);
-    text_add(t, "{\"code\":\"", 9);
-    text_add(t, code, CODE_LEN);
-    text_add(t, "\",\"url\":", 8);
+    text_str(t, "{\"code\":\"");
+    text_str(t, code);
+    text_str(t, "\",\"url\":");
     text_json(t, url);
 }
 
@@ -325,15 +330,15 @@ static void do_top(db *d, query *q)
 {
     sqlite3_bind_int(d->top, 1, q->n);
     text t = {0};
-    text_add(&t, "[", 1);
+    text_str(&t, "[");
     int rc, count = 0;
     while ((rc = sqlite3_step(d->top)) == SQLITE_ROW) {
         if (count++)
-            text_add(&t, ",\n", 2);
+            text_str(&t, ",\n");
         link_json(&t, sqlite3_column_int64(d->top, 0), (const char *)sqlite3_column_text(d->top, 1));
         text_printf(&t, ",\"hits\":%lld}", (long long)sqlite3_column_int64(d->top, 2));
     }
-    text_add(&t, "]\n", 2);
+    text_str(&t, "]\n");
     sqlite3_reset(d->top);
     if (rc != SQLITE_DONE) {
         free(t.data);
@@ -444,14 +449,43 @@ static void reply(uint64_t id, int status, const char *type, const char *body, s
     nw_http_reply_id(svr, id, &rsp);
 }
 
+/* the status and its text, nothing more */
+static void reply_status(uint64_t id, int status)
+{
+    reply(id, status, NULL, NULL, 0, NULL);
+}
+
+/* a link not counted yet is added: without the memory for it, these hits
+ * are not counted */
 static void count_hits(uint64_t id, uint64_t count)
 {
     nw_dict_entry *e = nw_dict_find(hits, id);
-    if (e) {
+    if (e)
         e->val = (void *)((uintptr_t)e->val + count);
-    } else if (nw_dict_add(hits, id, (void *)(uintptr_t)count) < 0) {
-        /* out of memory: these hits are not counted */
+    else
+        nw_dict_add(hits, id, (void *)(uintptr_t)count);
+}
+
+/* hits that were not written: counted again, for the next flush */
+static void count_again(const hit *h, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i)
+        count_hits(h[i].id, h[i].count);
+}
+
+/* the hits counted in memory, into h, which has room for all of them */
+static uint32_t copy_hits(hit *h)
+{
+    nw_dict_iterator iter;
+    nw_dict_entry *e;
+    uint32_t n = 0;
+    nw_dict_iter_init(&iter, hits);
+    while ((e = nw_dict_next(&iter)) != NULL) {
+        h[n].id = e->key;
+        h[n].count = (uintptr_t)e->val;
+        n++;
     }
+    return n;
 }
 
 static void on_finish(nw_job_entry *entry)
@@ -469,10 +503,8 @@ static void on_finish(nw_job_entry *entry)
 static void on_cleanup(nw_job_entry *entry)
 {
     query *q = entry->request;
-    if (q->kind == FLUSH && q->status != 200) {
-        for (uint32_t i = 0; i < q->hit_count; ++i)
-            count_hits(q->hits[i].id, q->hits[i].count);
-    }
+    if (q->kind == FLUSH && q->status != 200)
+        count_again(q->hits, q->hit_count);
     query_free(q);
 }
 
@@ -490,22 +522,12 @@ static void on_flush(nw_timer *timer, void *privdata)
         free(h);
         return;
     }
-    nw_dict_iterator iter;
-    nw_dict_entry *e;
-    uint32_t n = 0;
-    nw_dict_iter_init(&iter, hits);
-    while ((e = nw_dict_next(&iter)) != NULL) {
-        h[n].id = e->key;
-        h[n].count = (uintptr_t)e->val;
-        n++;
-    }
-    nw_dict_clear(hits);
     q->kind = FLUSH;
     q->hits = h;
-    q->hit_count = n;
+    q->hit_count = copy_hits(h);
+    nw_dict_clear(hits);
     if (nw_job_add(writer, 0, q) < 0) {
-        for (uint32_t i = 0; i < n; ++i)
-            count_hits(h[i].id, h[i].count);
+        count_again(q->hits, q->hit_count);
         query_free(q);
     }
 }
@@ -545,63 +567,109 @@ static bool parse_top(const char *query_string, int *n)
     return true;
 }
 
-static void on_request(nw_ses *ses, nw_http_request *req)
+/* a query to a pool, or 503 at once: too many wait already, or no memory.
+ * q->url is taken either way */
+static void submit(nw_job *pool, nw_ses *ses, query *q)
 {
-    query q;
-    memset(&q, 0, sizeof(q));
-    nw_job *pool = readers;
-    const char *path = req->path;
-    size_t path_len = strlen(path);
-
-    if (strcmp(path, "/links") == 0) {
-        if (strcmp(req->method, "POST") != 0) {
-            reply(ses->id, 405, NULL, NULL, 0, NULL);
-            return;
-        }
-        /* what echo and curl --data-binary leave at the end */
-        size_t len = req->body_size;
-        const char *body = req->body;
-        while (len > 0 && (body[len - 1] == '\n' || body[len - 1] == '\r'))
-            len--;
-        if (!url_ok(body, len)) {
-            reply(ses->id, 400, NULL, NULL, 0, NULL);
-            return;
-        }
-        q.kind = CREATE;
-        q.url = strndup(body, len);
-        if (q.url == NULL) {
-            reply(ses->id, 500, NULL, NULL, 0, NULL);
-            return;
-        }
-        pool = writer;
-    } else if (strcmp(req->method, "GET") != 0) {
-        reply(ses->id, 405, NULL, NULL, 0, NULL);
-        return;
-    } else if (strcmp(path, "/top") == 0) {
-        q.kind = TOP;
-        if (!parse_top(req->query, &q.n)) {
-            reply(ses->id, 400, NULL, NULL, 0, NULL);
-            return;
-        }
-    } else if (path_len == 1 + CODE_LEN && id_of(path + 1, CODE_LEN, &q.link)) {
-        q.kind = GET;
-    } else if (path_len == 1 + CODE_LEN + 6 && strcmp(path + 1 + CODE_LEN, "/stats") == 0 &&
-            id_of(path + 1, CODE_LEN, &q.link)) {
-        q.kind = STATS;
-    } else {
-        reply(ses->id, 404, NULL, NULL, 0, NULL);
-        return;
-    }
-
     query *job = NULL;
-    if (nw_job_pending(pool) < MAX_WAITING && (job = malloc(sizeof(query))) != NULL) {
-        *job = q;
+    if (nw_job_pending(pool) < MAX_WAITING)
+        job = malloc(sizeof(query));
+    if (job) {
+        *job = *q;
         if (nw_job_add(pool, ses->id, job) == 0)
             return;
         free(job);
     }
-    free(q.url);
-    reply(ses->id, 503, NULL, NULL, 0, NULL);
+    free(q->url);
+    reply_status(ses->id, 503);
+}
+
+/* /<code>, then what follows, in *rest: "" or "/stats" ... */
+static bool match_code(const char *path, uint64_t *link, const char **rest)
+{
+    if (path[0] != '/')
+        return false;
+    const char *code = path + 1;
+    size_t len = strcspn(code, "/");
+    if (!id_of(code, len, link))
+        return false;
+    *rest = code + len;
+    return true;
+}
+
+/* POST /links, the url in the body */
+static void link_create(nw_ses *ses, nw_http_request *req)
+{
+    /* what echo and curl --data-binary leave at the end */
+    size_t len = req->body_size;
+    const char *body = req->body;
+    while (len > 0 && (body[len - 1] == '\n' || body[len - 1] == '\r'))
+        len--;
+    if (!url_ok(body, len)) {
+        reply_status(ses->id, 400);
+        return;
+    }
+    query q = { .kind = CREATE, .url = strndup(body, len) };
+    if (q.url == NULL) {
+        reply_status(ses->id, 500);
+        return;
+    }
+    submit(writer, ses, &q);
+}
+
+/* GET /top?n=10 */
+static void top_start(nw_ses *ses, nw_http_request *req)
+{
+    query q = { .kind = TOP };
+    if (!parse_top(req->query, &q.n)) {
+        reply_status(ses->id, 400);
+        return;
+    }
+    submit(readers, ses, &q);
+}
+
+/* GET /Ab3xYz: a redirect */
+static void link_get(nw_ses *ses, uint64_t link)
+{
+    query q = { .kind = GET, .link = link };
+    submit(readers, ses, &q);
+}
+
+/* GET /Ab3xYz/stats */
+static void link_stats(nw_ses *ses, uint64_t link)
+{
+    query q = { .kind = STATS, .link = link };
+    submit(readers, ses, &q);
+}
+
+/* the routes, and nothing else: each handler answers by itself. /links
+ * takes POST only, every other path GET only */
+static void on_request(nw_ses *ses, nw_http_request *req)
+{
+    bool get = strcmp(req->method, "GET") == 0;
+    bool post = strcmp(req->method, "POST") == 0;
+    uint64_t link;
+    const char *rest;
+
+    if (strcmp(req->path, "/links") == 0) {
+        if (post)
+            link_create(ses, req);
+        else
+            reply_status(ses->id, 405);
+    } else if (!get) {
+        reply_status(ses->id, 405);
+    } else if (strcmp(req->path, "/top") == 0) {
+        top_start(ses, req);
+    } else if (match_code(req->path, &link, &rest)) {
+        if (rest[0] == 0)
+            link_get(ses, link);
+        else if (strcmp(rest, "/stats") == 0)
+            link_stats(ses, link);
+        else
+            reply_status(ses->id, 404);
+    } else {
+        reply_status(ses->id, 404);
+    }
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -648,15 +716,7 @@ static void write_rest(void)
     db *d = db_open(true);
     hit *h = malloc(count * sizeof(hit));
     if (d && h) {
-        nw_dict_iterator iter;
-        nw_dict_entry *e;
-        uint32_t n = 0;
-        nw_dict_iter_init(&iter, hits);
-        while ((e = nw_dict_next(&iter)) != NULL) {
-            h[n].id = e->key;
-            h[n].count = (uintptr_t)e->val;
-            n++;
-        }
+        uint32_t n = copy_hits(h);
         printf("hits of %u links written at the end: %s\n", n, write_hits(d, h, n) ? "ok" : "failed");
     } else {
         printf("hits of %u links lost: out of memory\n", count);

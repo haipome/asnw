@@ -44,7 +44,7 @@ int main(int argc, char *argv[])
             error(1, errno, "sendto fail");
         }
         char buf[65535];
-        ret = recvfrom(sockfd, buf, sizeof(buf), 0, NULL, NULL);
+        ret = recvfrom(sockfd, buf, sizeof(buf) - 1, 0, NULL, NULL);
         if (ret < 0) {
             error(1, errno, "recvfrom fail");
         }

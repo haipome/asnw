@@ -59,21 +59,28 @@ static int feeding = 1;
 
 /* ---- the caller: a thread of its own ---- */
 
+/* plain compressed, if it is long enough to try and comes out smaller;
+ * otherwise NULL and *size 0. free it after use */
+static void *deflate_if_smaller(const void *plain, size_t plain_size, size_t *size)
+{
+    *size = 0;
+    if (plain_size < 256)
+        return NULL;
+    void *deflated = nw_ws_deflate(plain, plain_size, 0, size);
+    if (deflated == NULL || *size >= plain_size) {
+        free(deflated);
+        *size = 0;
+        return NULL;
+    }
+    return deflated;
+}
+
 /* one message for every subscriber of a topic, on all the workers */
 static int publish(uint32_t topic, const void *plain, size_t plain_size)
 {
     /* compress once here, not once per worker or per connection */
-    size_t deflated_size = 0;
-    void *deflated = NULL;
-    if (plain_size >= 256) {
-        deflated = nw_ws_deflate(plain, plain_size, 0, &deflated_size);
-        if (deflated && deflated_size >= plain_size) {
-            free(deflated);
-            deflated = NULL;
-        }
-    }
-    if (deflated == NULL)
-        deflated_size = 0;
+    size_t deflated_size;
+    void *deflated = deflate_if_smaller(plain, plain_size, &deflated_size);
 
     /* put together in a buffer of this thread: nw_hub_post copies it, so
      * it can be used again right after the call */
@@ -134,10 +141,20 @@ static void on_hub_post(nw_ws_svr *worker, uint32_t index, const void *data, siz
         nw_ws_send_deflated(t->ses[i], false, plain, head->plain_size, deflated, head->deflated_size);
 }
 
+static bool is_subscribed(struct client *c, uint32_t topic)
+{
+    return c->subscribed[topic / 8] & (1 << (topic % 8));
+}
+
+static void set_subscribed(struct client *c, uint32_t topic)
+{
+    c->subscribed[topic / 8] |= 1 << (topic % 8);
+}
+
 static int subscribe(nw_ses *ses, uint32_t topic)
 {
     struct client *c = nw_ws_privdata(ses);
-    if (c->subscribed[topic / 8] & (1 << (topic % 8)))
+    if (is_subscribed(c, topic))
         return 0;
     struct topic *t = &topics[topic];
     if (t->count == t->cap) {
@@ -150,7 +167,7 @@ static int subscribe(nw_ses *ses, uint32_t topic)
     }
     /* the pointer is safe to keep: on_close takes it out, on this thread */
     t->ses[t->count++] = ses;
-    c->subscribed[topic / 8] |= 1 << (topic % 8);
+    set_subscribed(c, topic);
     return 0;
 }
 
@@ -161,19 +178,23 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
         nw_ws_send_text(ses, subscribe(ses, topic) == 0 ? "ok" : "error");
 }
 
+/* the last subscriber moves into the place of the one that goes */
+static void topic_remove(struct topic *t, nw_ses *ses)
+{
+    for (uint32_t i = 0; i < t->count; ++i) {
+        if (t->ses[i] == ses) {
+            t->ses[i] = t->ses[--t->count];
+            return;
+        }
+    }
+}
+
 static void on_close(nw_ses *ses)
 {
     struct client *c = nw_ws_privdata(ses);
     for (uint32_t topic = 0; topic < MAX_TOPICS; ++topic) {
-        if (!(c->subscribed[topic / 8] & (1 << (topic % 8))))
-            continue;
-        struct topic *t = &topics[topic];
-        for (uint32_t i = 0; i < t->count; ++i) {
-            if (t->ses[i] == ses) {
-                t->ses[i] = t->ses[--t->count];
-                break;
-            }
-        }
+        if (is_subscribed(c, topic))
+            topic_remove(&topics[topic], ses);
     }
 }
 

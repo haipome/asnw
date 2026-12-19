@@ -222,6 +222,13 @@ static void lru_push(shard *s, item *it)
         s->tail = it;
 }
 
+/* just used: to the head of the lru list */
+static void lru_touch(shard *s, item *it)
+{
+    lru_unlink(s, it);
+    lru_push(s, it);
+}
+
 /* where the item of this key is in its bucket, or where it would go */
 static item **find_slot(shard *s, uint64_t hash, const char *key, size_t key_size)
 {
@@ -358,10 +365,18 @@ static void out_printf(const char *fmt, ...)
         out_add(buf, (size_t)len < sizeof(buf) ? (size_t)len : sizeof(buf) - 1);
 }
 
+/* noreply: what was put together is not sent */
+static void out_discard(void)
+{
+    out_len = 0;
+    out_failed = false;
+}
+
 static void out_send(nw_ses *ses)
 {
+    const char *no_memory = "SERVER_ERROR out of memory\r\n";
     if (out_failed)
-        nw_ses_send(ses, "SERVER_ERROR out of memory\r\n", 28);
+        nw_ses_send(ses, no_memory, strlen(no_memory));
     else if (out_len > 0)
         nw_ses_send(ses, out, out_len);
     out_len = 0;
@@ -383,11 +398,33 @@ typedef struct token {
     size_t len;
 } token;
 
-static bool is_storage(const char *s, size_t len)
+static bool is(token *t, const char *name)
 {
-    return (len == 3 && (memcmp(s, "set", 3) == 0 || memcmp(s, "add", 3) == 0 || memcmp(s, "cas", 3) == 0)) ||
-        (len == 6 && (memcmp(s, "append", 6) == 0)) ||
-        (len == 7 && (memcmp(s, "replace", 7) == 0 || memcmp(s, "prepend", 7) == 0));
+    return t->len == strlen(name) && memcmp(t->s, name, t->len) == 0;
+}
+
+/* "noreply" after the argc tokens of a command, and nothing more */
+static bool is_noreply(token *tokens, int n, int argc)
+{
+    return n == argc + 1 && is(&tokens[argc], "noreply");
+}
+
+enum { SET, ADD, REPLACE, APPEND, PREPEND, CAS };
+
+/* which storage command, -1 if it is none */
+static int storage_mode(token *cmd)
+{
+    static const char *names[] = { "set", "add", "replace", "append", "prepend", "cas" };
+    for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i) {
+        if (is(cmd, names[i]))
+            return i;
+    }
+    return -1;
+}
+
+static bool is_storage(token *cmd)
+{
+    return storage_mode(cmd) >= 0;
 }
 
 static bool parse_u64(const char *s, size_t len, uint64_t *value)
@@ -468,7 +505,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     uint64_t bytes;
     /* not a storage command, or one without a size it can be framed with:
      * on_recv_pkg answers it */
-    if (n < 5 || !is_storage(tokens[0].s, tokens[0].len) || !parse_u64(tokens[4].s, tokens[4].len, &bytes))
+    if (n < 5 || !is_storage(&tokens[0]) ||!parse_u64(tokens[4].s, tokens[4].len, &bytes))
         return line_size;
     if (bytes > MAX_VALUE_SIZE)
         return -1;
@@ -499,8 +536,7 @@ static void do_get(token *tokens, int n, bool with_cas)
         if (slot) {
             item *it = *slot;
             s->hits++;
-            lru_unlink(s, it);
-            lru_push(s, it);
+            lru_touch(s, it);
             if (with_cas)
                 out_printf("VALUE %.*s %u %u %llu\r\n", (int)key->len, key->s, it->flags, it->value_size,
                         (unsigned long long)it->cas);
@@ -515,18 +551,6 @@ static void do_get(token *tokens, int n, bool with_cas)
         pthread_mutex_unlock(&s->lock);
     }
     out_str("END\r\n");
-}
-
-enum { SET, ADD, REPLACE, APPEND, PREPEND, CAS };
-
-static int storage_mode(token *cmd)
-{
-    static const char *names[] = { "set", "add", "replace", "append", "prepend", "cas" };
-    for (int i = 0; i < 6; ++i) {
-        if (cmd->len == strlen(names[i]) && memcmp(cmd->s, names[i], cmd->len) == 0)
-            return i;
-    }
-    return -1;
 }
 
 /* the old value and the new one, in that order or the other */
@@ -546,11 +570,50 @@ static item *joined(item *old, const char *value, size_t size, bool after, uint3
     return it;
 }
 
+/* with the lock of the shard held. *it is the new item, made beforehand, or
+ * for append and prepend NULL: made here, of the old one and the value.
+ * NULL once it is stored, else the answer why not, and *it is the caller's
+ * to free */
+static const char *store_locked(shard *s, uint64_t hash, token *key, uint32_t t, int mode,
+        uint64_t cas_unique, const char *value, uint32_t size, item **it)
+{
+    item **slot = lookup(s, hash, key->s, key->len, t);
+    item *old = slot ? *slot : NULL;
+    switch (mode) {
+    case ADD:
+        if (old)
+            return "NOT_STORED\r\n";
+        break;
+    case REPLACE:
+        if (old == NULL)
+            return "NOT_STORED\r\n";
+        break;
+    case CAS:
+        if (old == NULL)
+            return "NOT_FOUND\r\n";
+        if (old->cas != cas_unique)
+            return "EXISTS\r\n";
+        break;
+    case APPEND:
+    case PREPEND:
+        if (old == NULL)
+            return "NOT_STORED\r\n";
+        *it = joined(old, value, size, mode == APPEND, t);
+        if (*it == NULL || item_size(*it) > mem_limit || (*it)->value_size > MAX_VALUE_SIZE)
+            return "SERVER_ERROR out of memory storing object\r\n";
+        break;
+    }
+    if (old)
+        remove_slot(s, slot);
+    insert(s, *it);
+    return NULL;
+}
+
 static void do_store(token *tokens, int n, char *data, size_t data_size, bool *noreply)
 {
     int mode = storage_mode(&tokens[0]);
     int argc = mode == CAS ? 6 : 5;
-    *noreply = n == argc + 1 && tokens[argc].len == 7 && memcmp(tokens[argc].s, "noreply", 7) == 0;
+    *noreply = is_noreply(tokens, n, argc);
     uint32_t flags, size;
     long long exptime;
     uint64_t cas_unique = 0;
@@ -582,51 +645,15 @@ static void do_store(token *tokens, int n, char *data, size_t data_size, bool *n
     }
 
     shard *s = shard_of(hash);
-    const char *answer = "STORED\r\n";
     pthread_mutex_lock(&s->lock);
-    item **slot = lookup(s, hash, key->s, key->len, t);
-    item *old = slot ? *slot : NULL;
-    switch (mode) {
-    case ADD:
-        if (old)
-            answer = "NOT_STORED\r\n";
-        break;
-    case REPLACE:
-        if (old == NULL)
-            answer = "NOT_STORED\r\n";
-        break;
-    case CAS:
-        if (old == NULL)
-            answer = "NOT_FOUND\r\n";
-        else if (old->cas != cas_unique)
-            answer = "EXISTS\r\n";
-        break;
-    case APPEND:
-    case PREPEND:
-        if (old == NULL) {
-            answer = "NOT_STORED\r\n";
-        } else {
-            it = joined(old, data, size, mode == APPEND, t);
-            if (it == NULL || item_size(it) > mem_limit || it->value_size > MAX_VALUE_SIZE)
-                answer = "SERVER_ERROR out of memory storing object\r\n";
-        }
-        break;
-    }
-    bool stored = strcmp(answer, "STORED\r\n") == 0;
-    if (stored) {
-        if (old)
-            remove_slot(s, slot);
-        insert(s, it);
-    }
+    const char *error = store_locked(s, hash, key, t, mode, cas_unique, data, size, &it);
     pthread_mutex_unlock(&s->lock);
-    if (!stored)
+    if (error) {
         free(it);
-    out_str(answer);
-}
-
-static bool is_noreply(token *tokens, int n, int argc)
-{
-    return n == argc + 1 && tokens[argc].len == 7 && memcmp(tokens[argc].s, "noreply", 7) == 0;
+        out_str(error);
+        return;
+    }
+    out_str("STORED\r\n");
 }
 
 static void do_delete(token *tokens, int n, bool *noreply)
@@ -647,6 +674,39 @@ static void do_delete(token *tokens, int n, bool *noreply)
     out_str(slot ? "DELETED\r\n" : "NOT_FOUND\r\n");
 }
 
+/* with the lock of the shard held: the number of the item of this key, up
+ * or down by delta, in *value. NULL once it is stored, else the answer why
+ * not */
+static const char *arith_locked(shard *s, uint64_t hash, token *key, uint32_t t, bool incr,
+        uint64_t delta, uint64_t *value)
+{
+    item **slot = lookup(s, hash, key->s, key->len, t);
+    if (slot == NULL)
+        return "NOT_FOUND\r\n";
+    item *old = *slot;
+    if (!parse_u64(item_value(old), old->value_size, value))
+        return "CLIENT_ERROR cannot increment or decrement non-numeric value\r\n";
+    /* incr wraps around at 2^64, decr stops at 0 */
+    *value = incr ? *value + delta : (*value > delta ? *value - delta : 0);
+    char number[24];
+    int len = snprintf(number, sizeof(number), "%llu", (unsigned long long)*value);
+
+    /* as long as before: changed where it is */
+    if ((uint32_t)len == old->value_size) {
+        memcpy(item_value(old), number, len);
+        old->cas = __atomic_add_fetch(&last_cas, 1, __ATOMIC_RELAXED);
+        lru_touch(s, old);
+        return NULL;
+    }
+    item *it = item_new(hash, key->s, key->len, len, old->flags, old->exptime, t);
+    if (it == NULL)
+        return "SERVER_ERROR out of memory\r\n";
+    memcpy(item_value(it), number, len);
+    remove_slot(s, slot);
+    insert(s, it);
+    return NULL;
+}
+
 static void do_arith(token *tokens, int n, bool incr, bool *noreply)
 {
     *noreply = is_noreply(tokens, n, 3);
@@ -663,44 +723,15 @@ static void do_arith(token *tokens, int n, bool incr, bool *noreply)
     uint32_t t = now();
     uint64_t hash = hash_key(key->s, key->len);
     shard *s = shard_of(hash);
-    char number[24];
-    int len = 0;
-    const char *error = NULL;
-    pthread_mutex_lock(&s->lock);
-    item **slot = lookup(s, hash, key->s, key->len, t);
     uint64_t value;
-    if (slot == NULL) {
-        error = "NOT_FOUND\r\n";
-    } else if (!parse_u64(item_value(*slot), (*slot)->value_size, &value)) {
-        error = "CLIENT_ERROR cannot increment or decrement non-numeric value\r\n";
-    } else {
-        /* incr wraps around at 2^64, decr stops at 0 */
-        value = incr ? value + delta : (value > delta ? value - delta : 0);
-        len = snprintf(number, sizeof(number), "%llu", (unsigned long long)value);
-        item *old = *slot;
-        if ((uint32_t)len == old->value_size) {
-            memcpy(item_value(old), number, len);
-            old->cas = __atomic_add_fetch(&last_cas, 1, __ATOMIC_RELAXED);
-            lru_unlink(s, old);
-            lru_push(s, old);
-        } else {
-            item *it = item_new(hash, key->s, key->len, len, old->flags, old->exptime, t);
-            if (it == NULL) {
-                error = "SERVER_ERROR out of memory\r\n";
-            } else {
-                memcpy(item_value(it), number, len);
-                remove_slot(s, slot);
-                insert(s, it);
-            }
-        }
-    }
+    pthread_mutex_lock(&s->lock);
+    const char *error = arith_locked(s, hash, key, t, incr, delta, &value);
     pthread_mutex_unlock(&s->lock);
     if (error) {
         out_str(error);
         return;
     }
-    out_add(number, len);
-    out_add("\r\n", 2);
+    out_printf("%llu\r\n", (unsigned long long)value);
 }
 
 static void do_touch(token *tokens, int n, bool *noreply)
@@ -777,11 +808,6 @@ static void do_stats(void)
     out_str("END\r\n");
 }
 
-static bool is(token *cmd, const char *name)
-{
-    return cmd->len == strlen(name) && memcmp(cmd->s, name, cmd->len) == 0;
-}
-
 /* on the worker of the connection, at the same time as other requests on
  * the other workers */
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
@@ -804,7 +830,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
             out_str("ERROR\r\n");
         else
             do_get(tokens, n, true);
-    } else if (is_storage(tokens[0].s, tokens[0].len)) {
+    } else if (is_storage(&tokens[0])) {
         do_store(tokens, n, s + line_size, size - line_size, &noreply);
     } else if (is(&tokens[0], "delete")) {
         do_delete(tokens, n, &noreply);
@@ -828,10 +854,8 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         out_str("ERROR\r\n");
     }
 
-    if (noreply) {
-        out_len = 0;
-        out_failed = false;
-    }
+    if (noreply)
+        out_discard();
     out_send(ses);
 }
 

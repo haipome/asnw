@@ -20,31 +20,51 @@
  * the handler is the same either way, it uses nothing but the request.
  */
 
-static void on_request(nw_ses *ses, nw_http_request *req)
+static void reply_text(nw_ses *ses, int status, const char *text)
+{
+    nw_http_reply_body(ses, status, "text/plain", text, strlen(text));
+}
+
+/* one line for the request, then a line for each header */
+static void log_request(nw_ses *ses, nw_http_request *req)
 {
     printf("%s %s %s%s (%zu bytes) from %s\n", req->method, req->path,
             req->query[0] ? "?" : "", req->query, req->body_size, nw_sock_human_addr(&ses->peer_addr));
     for (uint32_t i = 0; i < req->header_count; ++i) {
         printf("    %s: %s\n", req->headers[i].name, req->headers[i].value);
     }
+}
 
-    if (strcmp(req->path, "/") == 0) {
-        const char *body = "hello, this is asnw\n";
-        nw_http_reply_body(ses, 200, "text/plain", body, strlen(body));
-    } else if (strcmp(req->path, "/echo") == 0) {
-        /* send the request body back, with its content type */
-        const char *type = nw_http_get_header(req, "Content-Type");
-        nw_http_response rsp;
-        memset(&rsp, 0, sizeof(rsp));
-        rsp.status = 200;
-        nw_http_add_header(&rsp, "Content-Type", type ? type : "application/octet-stream");
-        rsp.body = req->body;
-        rsp.body_size = req->body_size;
-        nw_http_reply(ses, &rsp);
-    } else {
-        const char *body = "no such page\n";
-        nw_http_reply_body(ses, 404, "text/plain", body, strlen(body));
-    }
+/* /: a greeting */
+static void page_hello(nw_ses *ses)
+{
+    reply_text(ses, 200, "hello, this is asnw\n");
+}
+
+/* /echo: send the request body back, with its content type */
+static void page_echo(nw_ses *ses, nw_http_request *req)
+{
+    const char *type = nw_http_get_header(req, "Content-Type");
+    nw_http_response rsp;
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.status = 200;
+    nw_http_add_header(&rsp, "Content-Type", type ? type : "application/octet-stream");
+    rsp.body = req->body;
+    rsp.body_size = req->body_size;
+    nw_http_reply(ses, &rsp);
+}
+
+/* the routes, and nothing else: each page answers by itself */
+static void on_request(nw_ses *ses, nw_http_request *req)
+{
+    log_request(ses, req);
+
+    if (strcmp(req->path, "/") == 0)
+        page_hello(ses);
+    else if (strcmp(req->path, "/echo") == 0)
+        page_echo(ses, req);
+    else
+        reply_text(ses, 404, "no such page\n");
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)

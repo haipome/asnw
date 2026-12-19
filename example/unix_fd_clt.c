@@ -67,7 +67,7 @@ int main(int argc, char *argv[])
     char buf[10240];
     memset(&msg, 0, sizeof(msg));
     io.iov_base = buf;
-    io.iov_len = sizeof(buf);
+    io.iov_len = sizeof(buf) - 1;
     msg.msg_iov = &io;
     msg.msg_iovlen = 1;
     ret = recvmsg(sockfd, &msg, 0);

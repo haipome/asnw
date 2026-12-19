@@ -55,7 +55,7 @@ int main(int argc, char *argv[])
         msg.msg_name = (struct sockaddr *)&peer;
         msg.msg_namelen = sizeof(peer);
         io.iov_base = buf;
-        io.iov_len = sizeof(buf);
+        io.iov_len = sizeof(buf) - 1;
         msg.msg_iov = &io;
         msg.msg_iovlen = 1;
         ret = recvmsg(sockfd, &msg, 0);
