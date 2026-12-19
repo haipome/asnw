@@ -73,18 +73,20 @@ typedef struct ut_ws_cfg {
     double reconnect;
 } ut_ws_cfg;
 
+/* privdata is the one given to ut_ws_create, in every callback */
 typedef struct ut_ws_type {
-    /* optional: the handshake is done. protocol is the subprotocol the server
-     * chose, or NULL */
-    void (*on_open)(ut_ws *ws, const char *protocol);
+    /* optional: the handshake is done, messages may be sent. protocol is the
+     * subprotocol the server chose, or NULL */
+    void (*on_open)(ut_ws *ws, const char *protocol, void *privdata);
     /* must: data is only valid during the call; a text message is '\0'
      * terminated too */
-    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size);
-    /* optional: the connection that on_open told of is over */
-    void (*on_close)(ut_ws *ws, int code, const char *reason);
+    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size, void *privdata);
+    /* optional: the connection that on_open told of is over: messages can't
+     * be sent until the next on_open */
+    void (*on_close)(ut_ws *ws, int code, const char *reason, void *privdata);
     /* optional: what went wrong, for the log: a server that can't be reached,
      * a handshake refused, the protocol broken, no answer in time */
-    void (*on_error)(ut_ws *ws, const char *message);
+    void (*on_error)(ut_ws *ws, const char *message, void *privdata);
 } ut_ws_type;
 
 /* return NULL if the url is not ws://, a must callback is missing, or memory
@@ -100,16 +102,12 @@ int ut_ws_start(ut_ws *ws);
  * then. may be called from a callback */
 void ut_ws_stop(ut_ws *ws);
 
-/* is the handshake done, may messages be sent */
-bool ut_ws_is_open(ut_ws *ws);
-
 /* send a message, compressed if deflate was agreed on and it is worth it.
- * return 0, or -1 if the connection is not open, the message is bigger than
- * max_message_size, or it can't be queued */
+ * return 0, or -1 if the connection is not open (between on_open and
+ * on_close), the message is bigger than max_message_size, or it can't be
+ * queued */
 int ut_ws_send_text(ut_ws *ws, const char *text);
 int ut_ws_send_binary(ut_ws *ws, const void *data, size_t size);
-
-void *ut_ws_privdata(ut_ws *ws);
 
 /* close at once, without on_close, and free the client. not from a callback
  * of it */

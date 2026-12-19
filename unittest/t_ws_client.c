@@ -139,16 +139,16 @@ typedef struct seen {
     char error[256];
 } seen;
 
-static void on_open(ut_ws *ws, const char *protocol)
+static void on_open(ut_ws *ws, const char *protocol, void *privdata)
 {
-    seen *s = ut_ws_privdata(ws);
+    seen *s = privdata;
     s->opened++;
     snprintf(s->protocol, sizeof(s->protocol), "%s", protocol ? protocol : "(none)");
 }
 
-static void on_message(ut_ws *ws, bool binary, const void *data, size_t size)
+static void on_message(ut_ws *ws, bool binary, const void *data, size_t size, void *privdata)
 {
-    seen *s = ut_ws_privdata(ws);
+    seen *s = privdata;
     s->messages++;
     s->binary = binary;
     free(s->last);
@@ -161,17 +161,17 @@ static void on_message(ut_ws *ws, bool binary, const void *data, size_t size)
         CHECK(((const char *)data)[size] == 0);
 }
 
-static void on_close(ut_ws *ws, int code, const char *reason)
+static void on_close(ut_ws *ws, int code, const char *reason, void *privdata)
 {
-    seen *s = ut_ws_privdata(ws);
+    seen *s = privdata;
     s->closed++;
     s->code = code;
     snprintf(s->reason, sizeof(s->reason), "%s", reason);
 }
 
-static void on_error(ut_ws *ws, const char *message)
+static void on_error(ut_ws *ws, const char *message, void *privdata)
 {
-    seen *s = ut_ws_privdata(ws);
+    seen *s = privdata;
     s->errors++;
     snprintf(s->error, sizeof(s->error), "%s", message);
 }
@@ -215,10 +215,9 @@ static void test_messages(void)
 {
     seen s;
     ut_ws *ws = client(&s, port, NULL, false, 0);
-    CHECK(!ut_ws_is_open(ws));
+    /* not open before on_open */
     CHECK_EQ(ut_ws_send_text(ws, "early"), -1);
     wait_for(&s.opened, 1, 5);
-    CHECK(ut_ws_is_open(ws));
     CHECK(strcmp(s.protocol, "(none)") == 0);
 
     send_and_wait(ws, &s, "hello");
@@ -304,7 +303,8 @@ static void test_close_and_reconnect(void)
     wait_for(&s.closed, 1, 5);
     CHECK_EQ(s.code, 4001);
     CHECK(strcmp(s.reason, "bye") == 0);
-    CHECK(!ut_ws_is_open(ws));
+    /* not open after on_close */
+    CHECK_EQ(ut_ws_send_text(ws, "late"), -1);
     wait_for(&s.opened, 2, 5);
     send_and_wait(ws, &s, "again");
 

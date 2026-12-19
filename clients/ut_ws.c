@@ -225,7 +225,7 @@ static void report(ut_ws *ws, const char *fmt, const char *detail)
     if (ws->type.on_error) {
         char message[256];
         snprintf(message, sizeof(message), fmt, detail);
-        ws->type.on_error(ws, message);
+        ws->type.on_error(ws, message, ws->privdata);
     }
 }
 
@@ -443,7 +443,7 @@ static void on_close(nw_ses *ses)
         ws->inflater_ready = false;
     }
     if (was_open && ws->type.on_close)
-        ws->type.on_close(ws, code, reason);
+        ws->type.on_close(ws, code, reason, ws->privdata);
     /* lost: nw_clt connects again by itself. dropped here: this does */
     if (ws->restart) {
         ws->restart = false;
@@ -569,7 +569,7 @@ static void on_handshake(ut_ws *ws, char *head)
     nw_timer_set(&ws->ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
     nw_timer_start(&ws->ping_timer);
     if (ws->type.on_open)
-        ws->type.on_open(ws, ws->chosen);
+        ws->type.on_open(ws, ws->chosen, ws->privdata);
 }
 
 static int decode_pkg(nw_ses *ses, void *data, size_t max)
@@ -685,7 +685,7 @@ static void deliver(ut_ws *ws)
             fail(ws, "%s", n == -2 ? "a message too big when inflated" : "a compressed message that is broken");
             return;
         }
-        ws->type.on_message(ws, binary, ws->inflated, n);
+        ws->type.on_message(ws, binary, ws->inflated, n, ws->privdata);
         return;
     }
     if (!reserve(&ws->msg, &ws->msg_cap, ws->msg_size + 1)) {
@@ -695,7 +695,7 @@ static void deliver(ut_ws *ws)
     ws->msg[ws->msg_size] = 0;
     size_t size = ws->msg_size;
     ws->msg_size = 0;
-    ws->type.on_message(ws, binary, ws->msg, size);
+    ws->type.on_message(ws, binary, ws->msg, size, ws->privdata);
 }
 
 static void on_frame(ut_ws *ws, uint8_t *frame)
@@ -941,11 +941,6 @@ void ut_ws_stop(ut_ws *ws)
     nw_clt_stop(ws->clt);
 }
 
-bool ut_ws_is_open(ut_ws *ws)
-{
-    return ws->state == OPEN;
-}
-
 int ut_ws_send_text(ut_ws *ws, const char *text)
 {
     return send_message(ws, OP_TEXT, text, strlen(text));
@@ -954,11 +949,6 @@ int ut_ws_send_text(ut_ws *ws, const char *text)
 int ut_ws_send_binary(ut_ws *ws, const void *data, size_t size)
 {
     return send_message(ws, OP_BINARY, data, size);
-}
-
-void *ut_ws_privdata(ut_ws *ws)
-{
-    return ws->privdata;
 }
 
 void ut_ws_release(ut_ws *ws)
