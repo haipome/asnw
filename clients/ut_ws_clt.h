@@ -44,8 +44,12 @@
  * is sent then.
  *
  * what is not supported:
- *   - wss: TLS is for a proxy in front, as nw_ws says for the server. a
- *     wss:// url is refused by ut_ws_clt_create
+ *   - TLS itself. a wss:// url goes through a proxy that does it (stunnel
+ *     or socat in client mode, listening for plain tcp and connecting to
+ *     the server with TLS), given as proxy: the connection goes to the
+ *     proxy, the handshake still names the host of the url, as the server
+ *     wants. a wss:// url without a proxy is refused by ut_ws_clt_create,
+ *     rather than sent in the clear
  *   - the checking of the UTF-8 of text messages, as with nw_ws: the
  *     application does it as it reads them
  *   - an IPv6 address in the url: give a name
@@ -54,8 +58,13 @@
 typedef struct ut_ws_clt ut_ws_clt;
 
 typedef struct ut_ws_clt_cfg {
-    /* must: ws://host[:port][/path][?query] */
+    /* must: ws://host[:port][/path][?query], or wss:// with proxy */
     const char *url;
+    /* optional: where to connect in place of the host of the url, as
+     * nw_sock_addr_parse takes it ("tcp@127.0.0.1:9000", "stream@/run/tls.sock"):
+     * a proxy that passes the bytes on, and does the TLS of a wss:// url. the
+     * Host of the handshake stays the one of the url */
+    const char *proxy;
     /* optional: more lines of the handshake request, "Name: value", NULL at
      * the end (Authorization, Origin, Cookie ...). copied */
     const char *const *headers;
@@ -106,6 +115,8 @@ struct ut_ws_clt {
     char *host;
     char *path;
     int port;
+    /* wss://: the TLS is the proxy's */
+    bool tls;
     char *protocol;
     char **headers;
     int state;

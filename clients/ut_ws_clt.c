@@ -336,7 +336,8 @@ static void on_connect(nw_ses *ses, bool result)
     char head[8192];
     size_t n = 0;
     char host[300];
-    if (ws->port == 80)
+    /* the port only if it is not the one of the scheme, as browsers do */
+    if (ws->port == (ws->tls ? 443 : 80))
         snprintf(host, sizeof(host), "%s", ws->host);
     else
         snprintf(host, sizeof(host), "%s:%d", ws->host, ws->port);
@@ -738,18 +739,24 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
  * the client
  */
 
-/* ws://host[:port][/path][?query] */
+/* ws://host[:port][/path][?query], or wss:// */
 static bool parse_url(ut_ws_clt *ws, const char *url)
 {
-    if (strncasecmp(url, "ws://", 5) != 0)
+    const char *p;
+    if (strncasecmp(url, "ws://", 5) == 0) {
+        p = url + 5;
+    } else if (strncasecmp(url, "wss://", 6) == 0) {
+        p = url + 6;
+        ws->tls = true;
+    } else {
         return false;
-    const char *p = url + 5;
+    }
     size_t host_len = strcspn(p, ":/?");
     if (host_len == 0 || host_len > 255 || p[0] == '[')
         return false;
     ws->host = strndup(p, host_len);
     p += host_len;
-    ws->port = 80;
+    ws->port = ws->tls ? 443 : 80;
     if (*p == ':') {
         char *end;
         long port = strtol(p + 1, &end, 10);
@@ -807,6 +814,7 @@ ut_ws_clt *ut_ws_clt_create(ut_ws_clt_cfg *cfg, ut_ws_clt_type *type, void *priv
     ws->cfg.url = NULL;
     ws->cfg.headers = NULL;
     ws->cfg.protocol = NULL;
+    ws->cfg.proxy = NULL;
     ws->type = *type;
     ws->privdata = privdata;
     if (ws->cfg.max_message_size == 0)
@@ -834,12 +842,17 @@ ut_ws_clt *ut_ws_clt_create(ut_ws_clt_cfg *cfg, ut_ws_clt_type *type, void *priv
         ws->headers[i] = strdup(cfg->headers[i]);
         ok = ws->headers[i] && strpbrk(ws->headers[i], "\r\n") == NULL;
     }
+    /* to the proxy if there is one; wss without one is refused: it would
+     * go out in the clear */
     nw_addr addr;
-    int sock_type;
+    int sock_type = 0;
     char where[300];
     snprintf(where, sizeof(where), "tcp@%s:%d", ws->host ? ws->host : "", ws->port);
+    if (ok && ws->tls && cfg->proxy == NULL)
+        ok = false;
     if (ok)
-        ok = nw_sock_addr_parse(where, &addr, &sock_type) == 0;
+        ok = nw_sock_addr_parse(cfg->proxy ? cfg->proxy : where, &addr, &sock_type) == 0 &&
+            sock_type == SOCK_STREAM;
     if (ok) {
         nw_clt_cfg clt_cfg;
         memset(&clt_cfg, 0, sizeof(clt_cfg));

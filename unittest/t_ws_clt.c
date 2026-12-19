@@ -87,6 +87,16 @@ static void on_server_close(nw_ses *ses)
     server_closed++;
 }
 
+/* the Host of the last handshake the server saw */
+static char last_host[256];
+
+static int on_server_upgrade(nw_ses *ses, nw_http_request *req)
+{
+    const char *host = nw_http_get_header(req, "Host");
+    snprintf(last_host, sizeof(last_host), "%s", host ? host : "");
+    return 0;
+}
+
 static void server_start(void)
 {
     char where[64];
@@ -107,6 +117,7 @@ static void server_start(void)
     memset(&type, 0, sizeof(type));
     type.on_message = on_server_message;
     type.on_close = on_server_close;
+    type.on_upgrade = on_server_upgrade;
     server = nw_ws_svr_create(&cfg, &type, NULL);
     CHECK(server != NULL);
     CHECK_EQ(nw_ws_svr_start(server), 0);
@@ -507,6 +518,70 @@ static void test_lifecycle(void)
     run_for(0.1);
 }
 
+/* a client of this url, through proxy; NULL if it is refused */
+static ut_ws_clt *proxied(seen *s, const char *url, const char *proxy)
+{
+    ut_ws_clt_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.proxy = proxy;
+    cfg.reconnect = 0.2;
+    cfg.timeout = 0.5;
+    ut_ws_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
+    type.on_message = on_message;
+    type.on_close = on_close;
+    type.on_error = on_error;
+    memset(s, 0, sizeof(*s));
+    ut_ws_clt *ws = ut_ws_clt_create(&cfg, &type, s);
+    if (ws)
+        CHECK_EQ(ut_ws_clt_start(ws), 0);
+    return ws;
+}
+
+static void test_proxy(void)
+{
+    /* the test server stands for the TLS proxy: the connection goes to it,
+     * and the handshake names the host of the url, its port only when it is
+     * not the one of the scheme */
+    char proxy[64];
+    snprintf(proxy, sizeof(proxy), "tcp@127.0.0.1:%d", port);
+    static const struct { const char *url; const char *host; } cases[] = {
+        { "wss://example.test/path?x=1", "example.test" },
+        { "wss://example.test:8443/", "example.test:8443" },
+        { "WSS://example.test:443/", "example.test" },
+        { "ws://example.test/", "example.test" },
+        { "ws://example.test:443/", "example.test:443" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        seen s;
+        last_host[0] = 0;
+        ut_ws_clt *ws = proxied(&s, cases[i].url, proxy);
+        CHECK(ws != NULL);
+        wait_for(&s.opened, 1, 2);
+        CHECK_EQ(s.opened, 1);
+        if (strcmp(last_host, cases[i].host) != 0) {
+            fprintf(stderr, "%s: Host %s, not %s\n", cases[i].url, last_host, cases[i].host);
+            CHECK(false);
+        }
+        CHECK_EQ(ut_ws_clt_send_text(ws, "via the proxy"), 0);
+        wait_for(&s.messages, 1, 2);
+        CHECK(strcmp(s.last, "via the proxy") == 0);
+        free(s.last);
+        ut_ws_clt_release(ws);
+    }
+
+    /* wss without a proxy would go out in the clear: refused. so is a proxy
+     * that is not a stream, or not an address */
+    seen s;
+    CHECK(proxied(&s, "wss://example.test/", NULL) == NULL);
+    CHECK(proxied(&s, "ws://example.test/", "udp@127.0.0.1:9000") == NULL);
+    CHECK(proxied(&s, "wss://example.test/", "nonsense") == NULL);
+    CHECK(proxied(&s, "https://example.test/", proxy) == NULL);
+    run_for(0.1);
+}
+
 int main(void)
 {
     nw_loop_init();
@@ -522,6 +597,7 @@ int main(void)
     test_close_and_reconnect();
     test_ping_and_timeouts();
     test_lifecycle();
+    test_proxy();
 
     nw_timer_stop(&beat);
     if (server)
