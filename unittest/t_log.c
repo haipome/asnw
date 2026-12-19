@@ -409,14 +409,36 @@ static void test_size_rotation(void)
             nw_log_write(log, "round %d line %d of the rotation by size", round, i);
         nw_log_flush();
     }
+    /* size.log, size.log.1 and size.log.2, the older ones full; between
+     * them the last lines, in order and none twice, the newest in size.log */
     char name[160];
+    int expect = 10 * 100 - 1;
     for (int i = 0; i < 4; ++i) {
         if (i)
             snprintf(name, sizeof(name), "%s/size.log.%d", dir, i);
         else
             snprintf(name, sizeof(name), "%s/size.log", dir);
         CHECK(exists(name) == (i < 3));
+        if (i == 3)
+            break;
+        size_t size;
+        char *data = read_file(name, &size);
+        if (i > 0)
+            CHECK(size >= 10000);
+        int lines = count_lines(data);
+        int first = expect - lines + 1;
+        char *p = data;
+        for (int k = first; k <= expect; ++k) {
+            int round, line;
+            CHECK_EQ(sscanf(p, "[%*[^]]] round %d line %d", &round, &line), 2);
+            CHECK_EQ(round * 100 + line, k);
+            p = strchr(p, '\n') + 1;
+        }
+        expect = first - 1;
+        free(data);
     }
+    /* the lines before were in files removed by the count */
+    CHECK(expect >= 0);
     nw_log_release(log);
 }
 

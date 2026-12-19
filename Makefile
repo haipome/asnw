@@ -88,7 +88,7 @@ as_ws_clt: $(LIB) $(WS_CLT_LIB)
 as_redis: $(LIB) $(REDIS_LIB)
 as_kafka: $(LIB) $(KAFKA_LIB)
 examples: $(EXAMPLES)
-tests: $(UT_BIN) $(B)/unittest/clock_jump.so
+tests: $(UT_BIN) $(B)/unittest/clock_jump.so $(B)/unittest/clock_minute.so
 
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -167,6 +167,10 @@ endif
 # a preload library for t_clock_jump, built without the flags of the
 # variant: it is loaded into the test, not linked with it
 $(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c
+	@mkdir -p $(dir $@)
+	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
+# and for t_log_rotate
+$(B)/unittest/clock_minute.so: unittest/preload/clock_minute.c
 	@mkdir -p $(dir $@)
 	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 
