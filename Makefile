@@ -58,6 +58,7 @@ HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 HTTP_LIB := $(B)/libut_http.a
 # ut_ws needs nothing more than asnw and zlib
 WS_LIB  := $(B)/libut_ws.a
+REDIS_LIB := $(B)/libut_redis.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -101,6 +102,10 @@ $(WS_LIB): $(B)/clients/ut_ws.o
 	rm -f $@
 	ar rcs $@ $^
 
+$(REDIS_LIB): $(B)/clients/ut_redis.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -121,6 +126,9 @@ $(HTTP_USERS): LDLIBS := $(HTTP_LIB) $(LIB) -lcurl $(LDLIBS)
 WS_USERS := $(B)/unittest/t_ws_client
 $(WS_USERS): $(WS_LIB)
 $(WS_USERS): LDLIBS := $(WS_LIB) $(LIB) $(LDLIBS)
+REDIS_USERS := $(B)/unittest/t_redis
+$(REDIS_USERS): $(REDIS_LIB)
+$(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
