@@ -33,9 +33,20 @@
  * a line takes 1 KB of the stack of the thread that logs it, a longer one
  * is formatted again on the heap: mind it on a small stack (a coroutine).
  *
- * not in a signal handler: a line is formatted with vsnprintf, and may be
- * allocated. there, only the levels may be changed, and the functions that
- * end in _signal are for a handler of a crash.
+ * not in a signal handler, a short line neither: a line is formatted with
+ * vsnprintf, which may allocate, and the time of the line takes the lock
+ * of localtime_r once a second. there, only the levels may be changed, and
+ * the functions that end in _signal are for a handler of a crash. for a
+ * signal to log on, watch it with nw_loop_signal: its callback runs in the
+ * loop, not in the handler, and may log as any other:
+ *
+ *   static void on_sigusr1(int signum, void *privdata)
+ *   {
+ *       nw_log_level_up();
+ *       log_info("levels now %#x", nw_log_levels);
+ *   }
+ *
+ *   nw_loop_signal(SIGUSR1, on_sigusr1, NULL);
  *
  * create the logs after any fork: the thread does not go on in a child,
  * so a child of a process with logs is not to use them, nor to create
@@ -148,7 +159,8 @@ enum {
 extern nw_log *nw_log_default;
 /* the levels of the macros, NW_LOG_FATAL | NW_LOG_ERROR ...; fatal,
  * error, warn and info by default. it may be changed at any time, by any
- * thread or a signal handler (nw_log_level_up on SIGUSR1, say) */
+ * thread, a signal handler too (nw_log_level_up, say; see above for one
+ * that logs) */
 extern int nw_log_levels;
 
 /* "fatal, error, info": the levels named, any case, by commas or spaces */
