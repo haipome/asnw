@@ -161,6 +161,17 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
     `nw_svr_create`. For a client `ses->privdata` is what was given to
     `nw_clt_create`.
 
+12. **`nw_log`: after any fork, never in a signal handler, released
+    last.** Create the logs after any fork: their thread does not go on
+    in a child, which is not to use the logs of its parent. Do not log in
+    a signal handler, a short line neither (`vsnprintf` may allocate, and
+    the time of a line takes the lock of `localtime_r`): watch the signal
+    with `nw_loop_signal`, whose callback runs in the loop and may log;
+    a handler of a crash calls only `nw_log_flush_all_signal` and
+    `nw_log_backtrace_signal`. Release a log once the threads that log
+    to it are done (the servers, hubs, exes and jobs released first), and
+    before `nw_loop_release`.
+
 ## Several workers
 
 `nw_hub` (or `thread_count` in the cfg of `nw_http`, `nw_ws`, `rpc_svr`)
