@@ -88,7 +88,7 @@ as_ws_clt: $(LIB) $(WS_CLT_LIB)
 as_redis: $(LIB) $(REDIS_LIB)
 as_kafka: $(LIB) $(KAFKA_LIB)
 examples: $(EXAMPLES)
-tests: $(UT_BIN) $(B)/unittest/clock_jump.so $(B)/unittest/clock_minute.so
+tests: $(UT_BIN) $(B)/unittest/clock_jump.so $(B)/unittest/clock_boundary.so
 
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -170,7 +170,7 @@ $(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c
 	@mkdir -p $(dir $@)
 	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 # and for t_log_rotate
-$(B)/unittest/clock_minute.so: unittest/preload/clock_minute.c
+$(B)/unittest/clock_boundary.so: unittest/preload/clock_boundary.c
 	@mkdir -p $(dir $@)
 	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 

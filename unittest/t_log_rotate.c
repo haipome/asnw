@@ -1,12 +1,13 @@
 /*
- * nw_log: a new file each minute, by itself and with a rotation by size and
- * a count of files kept. The time of day starts 2 seconds before a new
- * minute (the preload library unittest/preload/clock_minute.c, in this
- * process only), so that one goes by at once.
+ * nw_log: a new file each minute, hour or day, by itself and with a
+ * rotation by size and a count of files kept. The time of day starts 2
+ * seconds before a new minute, hour or day of local time (the preload
+ * library unittest/preload/clock_boundary.c, in a process of its own for
+ * each), so that one goes by at once.
  *
  * The sanitizers want to be loaded first and refuse a preload library:
  * under them the test is skipped. Under valgrind it runs, unchecked, in the
- * process it starts again.
+ * processes it starts.
  */
 # include <libgen.h>
 # include <limits.h>
@@ -25,6 +26,15 @@ int main(void)
 # else
 
 static char dir[64];
+/* the time part of the names of the files: YYYYMMDD[HH[MM]] */
+static const char *stamp_format;
+
+static void stamp(char *str, size_t size, time_t sec)
+{
+    struct tm t;
+    localtime_r(&sec, &t);
+    strftime(str, size, stamp_format, &t);
+}
 
 static char *read_file(const char *path)
 {
@@ -48,26 +58,22 @@ static long file_size(const char *path)
     return stat(path, &st) == 0 ? st.st_size : -1;
 }
 
-/* dir/name.YYYYMMDDHHMM.log of the minute, .index after it if not 0 */
-static void minute_file(char *path, size_t size, const char *name, time_t minute, int index)
+/* dir/name.<stamp>.log, .index after it if not 0 */
+static void file_name(char *path, size_t size, const char *name, const char *time_part, int index)
 {
-    time_t sec = minute * 60;
-    struct tm t;
-    localtime_r(&sec, &t);
-    int n = snprintf(path, size, "%s/%s.%04d%02d%02d%02d%02d.log", dir, name, t.tm_year + 1900, t.tm_mon + 1,
-            t.tm_mday, t.tm_hour, t.tm_min);
+    int n = snprintf(path, size, "%s/%s.%s.log", dir, name, time_part);
     if (index)
         snprintf(path + n, size - n, ".%d", index);
 }
 
-static nw_log *create(const char *name, size_t max_file_size, int max_file_count)
+static nw_log *create(const char *name, int rotate, size_t max_file_size, int max_file_count)
 {
     char path[128];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     nw_log_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.path = path;
-    cfg.rotate = NW_LOG_ROTATE_BY_MINUTE;
+    cfg.rotate = rotate;
     cfg.max_file_size = max_file_size;
     cfg.max_file_count = max_file_count;
     cfg.no_timestamp = true;
@@ -76,8 +82,8 @@ static nw_log *create(const char *name, size_t max_file_size, int max_file_count
     return log;
 }
 
-/* the lines "<tag> <n>" of a file, in order, from first to last */
-static void expect_lines(const char *path, const char *tag, int first, int last)
+/* the lines "a <n>" of a file are first to last, in order */
+static void expect_lines(const char *path, int first, int last)
 {
     char *data = read_file(path);
     CHECK(data != NULL);
@@ -85,9 +91,9 @@ static void expect_lines(const char *path, const char *tag, int first, int last)
     for (char *p = data; *p; ) {
         char *end = strchr(p, '\n');
         CHECK(end != NULL);
-        char want[32];
-        int n = snprintf(want, sizeof(want), "%s %d", tag, expect);
-        CHECK(end - p >= n && memcmp(p, want, n) == 0);
+        int got;
+        CHECK_EQ(sscanf(p, "a %d", &got), 1);
+        CHECK_EQ(got, expect);
         expect++;
         p = end + 1;
     }
@@ -95,9 +101,9 @@ static void expect_lines(const char *path, const char *tag, int first, int last)
     free(data);
 }
 
-/* by size, within a minute: rounds of lines, each round written at once,
+/* by size, within a period: rounds of lines, each round written at once,
  * so that the files fill one after the other */
-enum { ROUNDS = 10, ROUND_LINES = 20 };
+enum { ROUNDS = 10, ROUND_LINES = 20, MAX_FILE_SIZE = 2000, MAX_FILE_COUNT = 3 };
 
 static void log_rounds(nw_log *log, int from)
 {
@@ -109,27 +115,26 @@ static void log_rounds(nw_log *log, int from)
     }
 }
 
-/* the files of a minute by size: the newest first. at most count of them,
- * the older ones full, and between them the last lines of the minute, in
+/* the files of a period by size, the newest first: MAX_FILE_COUNT of them,
+ * the older ones full, and between them the last lines of the period, in
  * order and none twice */
-static void check_minute_by_size(time_t minute, int count, size_t max_file_size, int last)
+static void check_by_size(const char *time_part, int last)
 {
     char path[160];
-    minute_file(path, sizeof(path), "mix", minute, count);
+    file_name(path, sizeof(path), "mix", time_part, MAX_FILE_COUNT);
     CHECK(file_size(path) < 0);
     int expect = last;
-    for (int i = 0; i < count; ++i) {
-        minute_file(path, sizeof(path), "mix", minute, i);
+    for (int i = 0; i < MAX_FILE_COUNT; ++i) {
+        file_name(path, sizeof(path), "mix", time_part, i);
         long size = file_size(path);
         CHECK(size > 0);
         if (i > 0)
-            CHECK(size >= (long)max_file_size);
-        /* backwards through the lines of the file */
+            CHECK(size >= MAX_FILE_SIZE);
         char *data = read_file(path);
-        int n_lines = 0;
+        int lines = 0;
         for (char *p = data; *p; ++p)
-            n_lines += *p == '\n';
-        int first = expect - n_lines + 1;
+            lines += *p == '\n';
+        int first = expect - lines + 1;
         char *p = data;
         for (int k = first; k <= expect; ++k) {
             int got;
@@ -144,65 +149,103 @@ static void check_minute_by_size(time_t minute, int count, size_t max_file_size,
     CHECK(expect >= 0);
 }
 
-int main(int argc, char *argv[])
+/* in the process of one boundary */
+static void check_boundary(const char *boundary)
 {
-    if (getenv("ASNW_CLOCK_MINUTE") == NULL) {
-        /* again, with the time of day 2 seconds before a new minute */
-        char path[PATH_MAX];
-        snprintf(path, sizeof(path), "%s", argv[0]);
-        char lib[PATH_MAX + 32];
-        snprintf(lib, sizeof(lib), "%s/clock_minute.so", dirname(path));
-        CHECK(access(lib, R_OK) == 0);
-        setenv("LD_PRELOAD", lib, 1);
-        setenv("ASNW_CLOCK_MINUTE", "1", 1);
-        execv(argv[0], argv);
-        perror("execv");
-        return 1;
+    int rotate;
+    if (strcmp(boundary, "minute") == 0) {
+        rotate = NW_LOG_ROTATE_BY_MINUTE;
+        stamp_format = "%Y%m%d%H%M";
+    } else if (strcmp(boundary, "hour") == 0) {
+        rotate = NW_LOG_ROTATE_BY_HOUR;
+        stamp_format = "%Y%m%d%H";
+    } else {
+        CHECK(strcmp(boundary, "day") == 0);
+        rotate = NW_LOG_ROTATE_BY_DAY;
+        stamp_format = "%Y%m%d";
     }
+    char before[16], after[16], now[16];
     time_t start = time(NULL);
-    CHECK(start % 60 >= 58);
-    time_t minute = start / 60;
+    stamp(before, sizeof(before), start);
+    /* the preload library did its part: a new one within 2 seconds */
+    stamp(now, sizeof(now), start + 3);
+    CHECK(strcmp(before, now) != 0);
 
     snprintf(dir, sizeof(dir), "/tmp/t_log_rotate_XXXXXX");
     CHECK(mkdtemp(dir) != NULL);
-    nw_log *by_minute = create("min", 0, 0);
-    nw_log *mix = create("mix", 2000, 3);
+    nw_log *one = create("one", rotate, 0, 0);
+    nw_log *mix = create("mix", rotate, MAX_FILE_SIZE, MAX_FILE_COUNT);
 
-    /* this minute */
+    /* this period */
     for (int i = 0; i < 10; ++i)
-        nw_log_write(by_minute, "a %d", i);
+        nw_log_write(one, "a %d", i);
     log_rounds(mix, 0);
     nw_log_flush();
-    CHECK_EQ(time(NULL) / 60, minute);
+    stamp(now, sizeof(now), time(NULL));
+    CHECK(strcmp(now, before) == 0);
 
     /* the next one */
-    while (time(NULL) / 60 == minute)
+    do {
         usleep(10 * 1000);
+        stamp(after, sizeof(after), time(NULL));
+    } while (strcmp(after, before) == 0);
     usleep(50 * 1000);
     for (int i = 10; i < 20; ++i)
-        nw_log_write(by_minute, "a %d", i);
+        nw_log_write(one, "a %d", i);
     log_rounds(mix, ROUNDS);
     nw_log_flush();
-    CHECK_EQ(time(NULL) / 60, minute + 1);
+    stamp(now, sizeof(now), time(NULL));
+    CHECK(strcmp(now, after) == 0);
 
-    /* by minute: each line in the file of its minute */
+    /* each line in the file of its period */
     char path[160];
-    minute_file(path, sizeof(path), "min", minute, 0);
-    expect_lines(path, "a", 0, 9);
-    minute_file(path, sizeof(path), "min", minute + 1, 0);
-    expect_lines(path, "a", 10, 19);
-    minute_file(path, sizeof(path), "min", minute, 1);
+    file_name(path, sizeof(path), "one", before, 0);
+    expect_lines(path, 0, 9);
+    file_name(path, sizeof(path), "one", after, 0);
+    expect_lines(path, 10, 19);
+    file_name(path, sizeof(path), "one", before, 1);
     CHECK(file_size(path) < 0);
 
-    /* by minute, size and count: each minute its files, 3 at most */
-    check_minute_by_size(minute, 3, 2000, ROUNDS * ROUND_LINES - 1);
-    check_minute_by_size(minute + 1, 3, 2000, 2 * ROUNDS * ROUND_LINES - 1);
+    /* with size and count: each period its files */
+    check_by_size(before, ROUNDS * ROUND_LINES - 1);
+    check_by_size(after, 2 * ROUNDS * ROUND_LINES - 1);
 
-    nw_log_release(by_minute);
+    nw_log_release(one);
     nw_log_release(mix);
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
     CHECK_EQ(system(cmd), 0);
+    fprintf(stderr, "%s: %s.log, then %s.log\n", boundary, before, after);
+}
+
+int main(int argc, char *argv[])
+{
+    const char *boundary = getenv("ASNW_CLOCK_BOUNDARY");
+    if (boundary) {
+        check_boundary(boundary);
+        return 0;
+    }
+    /* again for each, with the time of day 2 seconds before it */
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s", argv[0]);
+    char lib[PATH_MAX + 32];
+    snprintf(lib, sizeof(lib), "%s/clock_boundary.so", dirname(path));
+    CHECK(access(lib, R_OK) == 0);
+    const char *boundaries[] = { "minute", "hour", "day" };
+    for (int i = 0; i < 3; ++i) {
+        pid_t pid = fork();
+        CHECK(pid >= 0);
+        if (pid == 0) {
+            setenv("LD_PRELOAD", lib, 1);
+            setenv("ASNW_CLOCK_BOUNDARY", boundaries[i], 1);
+            execv(argv[0], argv);
+            perror("execv");
+            _exit(1);
+        }
+        int status;
+        CHECK_EQ(waitpid(pid, &status, 0), pid);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
     return 0;
 }
 

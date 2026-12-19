@@ -1,11 +1,14 @@
 /*
  * A preload library for t_log_rotate: the time of day of the one process
- * it is loaded into starts at the 58th second of a minute, and goes on
- * from there, so that a test sees a new minute within two seconds. the
- * monotonic clock is left alone. the clock of the machine is not touched.
+ * it is loaded into starts 2 seconds before a new minute, hour or day of
+ * local time (ASNW_CLOCK_BOUNDARY: minute, hour or day), and goes on from
+ * there, so that a test sees one go by at once. the monotonic clock is
+ * left alone. the clock of the machine is not touched.
  */
 # define _GNU_SOURCE
 # include <dlfcn.h>
+# include <stdlib.h>
+# include <string.h>
 # include <time.h>
 # include <sys/time.h>
 # include <sys/syscall.h>
@@ -14,11 +17,29 @@
 static long offset(void)
 {
     /* set once, on the first look, before the test starts any thread */
-    static long shift = -1000;
-    if (shift == -1000) {
+    static long shift = -1;
+    static int set;
+    if (!set) {
         struct timespec ts;
         syscall(SYS_clock_gettime, CLOCK_REALTIME, &ts);
-        shift = 58 - ts.tv_sec % 60;
+        time_t now = ts.tv_sec;
+        struct tm t;
+        localtime_r(&now, &t);
+        const char *boundary = getenv("ASNW_CLOCK_BOUNDARY");
+        t.tm_sec = 0;
+        if (boundary && strcmp(boundary, "day") == 0) {
+            t.tm_min = 0;
+            t.tm_hour = 0;
+            t.tm_mday += 1;
+        } else if (boundary && strcmp(boundary, "hour") == 0) {
+            t.tm_min = 0;
+            t.tm_hour += 1;
+        } else {
+            t.tm_min += 1;
+        }
+        t.tm_isdst = -1;
+        shift = (long)(mktime(&t) - 2 - now);
+        set = 1;
     }
     return shift;
 }
