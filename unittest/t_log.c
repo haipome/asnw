@@ -486,6 +486,8 @@ int main(void)
 {
     snprintf(dir, sizeof(dir), "/tmp/t_log_XXXXXX");
     CHECK(mkdtemp(dir) != NULL);
+    /* fatal to info, debug and the like off */
+    CHECK_EQ(nw_log_levels, NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_WARN | NW_LOG_INFO);
 
     test_exit_and_crash();
     test_lines();

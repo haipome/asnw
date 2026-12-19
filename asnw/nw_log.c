@@ -49,7 +49,7 @@
 # define FATAL_MSG_MAX_LEN  4096
 
 nw_log *nw_log_default;
-int nw_log_levels = 0x1ff;
+int nw_log_levels = NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_WARN | NW_LOG_INFO;
 nw_log_on_fatal_cb nw_log_on_fatal;
 
 /* a half of the buffer: threads copy lines into the active one, the thread
