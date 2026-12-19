@@ -1,0 +1,127 @@
+/*
+ * HTTP client on the loop: requests with the multi interface of libcurl,
+ * many at a time, without threads of its own.
+ */
+
+# ifndef _UT_HTTP_H_
+# define _UT_HTTP_H_
+
+# include <stdint.h>
+# include <stddef.h>
+# include <stdbool.h>
+
+/*
+ * for the APIs a service calls often: https, keep-alive, many requests at a
+ * time on one thread. libcurl does the protocol (TLS, HTTP/2, chunked,
+ * proxies from the environment, the reuse of connections); its sockets and
+ * its timer are watched on the loop of the thread that created the client
+ * (CURLMOPT_SOCKETFUNCTION, CURLMOPT_TIMERFUNCTION), and that is where every
+ * callback is called. a name is looked up by libcurl on a thread of its own
+ * (AsynchDNS), not on the loop.
+ *
+ * it is not to be used from another thread; with a nw_hub, every worker
+ * creates a client of its own in on_thread_start. nw_req, for comparison,
+ * makes a request now and then on a thread of its own, plain http only,
+ * with nothing to link but asnw.
+ *
+ * a response with any status is a response: 404 and 500 come with
+ * UT_HTTP_OK and their code. redirects are not followed, a 3xx is handed
+ * back as it is. nothing is sent again: a request that failed or timed out
+ * after it was sent may have been done (a POST ...), the caller knows
+ * whether to try again.
+ */
+
+typedef struct ut_http ut_http;
+
+typedef enum ut_http_status {
+    /* a response came: code, headers, body */
+    UT_HTTP_OK,
+    /* none came: no connection, a name not found, TLS refused, the
+     * connection broken ... message says which */
+    UT_HTTP_ERROR,
+    /* none came in time: if it was sent, done or not, nobody knows */
+    UT_HTTP_TIMEOUT,
+    /* the body would have been bigger than max_body_size */
+    UT_HTTP_TOO_BIG,
+    /* the client is being released */
+    UT_HTTP_SHUTDOWN,
+} ut_http_status;
+
+typedef struct ut_http_reply {
+    ut_http_status status;
+    /* the status code of the response, 0 when none came */
+    int code;
+    /* "Name: value", in the order they came, NULL at the end; see
+     * ut_http_get_header */
+    const char *const *headers;
+    /* not '\0' terminated */
+    const char *body;
+    size_t body_size;
+    /* what went wrong, "" with UT_HTTP_OK */
+    const char *message;
+} ut_http_reply;
+
+/* the reply and all it points to are only valid during the call */
+typedef void (*ut_http_callback)(ut_http_reply *reply, void *privdata);
+
+typedef struct ut_http_req {
+    /* "GET", "POST", "PUT", "DELETE" ...; NULL for GET */
+    const char *method;
+    /* http:// or https:// */
+    const char *url;
+    /* "Name: value", NULL at the end; may be NULL */
+    const char *const *headers;
+    /* may be NULL */
+    const void *body;
+    size_t body_size;
+    /* seconds for the whole request, 0 for the timeout of the cfg */
+    double timeout;
+} ut_http_req;
+
+typedef struct ut_http_cfg {
+    /* connections open at a time, 0 for 64; to one host, 0 for 8. more
+     * requests than that wait in libcurl for a connection, their time
+     * counting */
+    uint32_t max_connections;
+    uint32_t max_host_connections;
+    /* requests in flight, waiting ones included, 0 for 10000; beyond it
+     * ut_http_request returns -1 */
+    uint32_t max_requests;
+    /* seconds for a request, 0 for 10 */
+    double timeout;
+    /* bytes of a response body, 0 for 16 MB */
+    size_t max_body_size;
+    /* optional: a file of CA certificates to check servers with, in place
+     * of the system ones */
+    const char *ca_file;
+} ut_http_cfg;
+
+typedef struct ut_http_stats {
+    uint32_t in_flight;
+    uint64_t requests;
+    uint64_t responses;
+    uint64_t errors;
+    uint64_t timeouts;
+} ut_http_stats;
+
+/* return NULL if libcurl can't be set up or memory runs out. cfg is
+ * copied */
+ut_http *ut_http_create(ut_http_cfg *cfg);
+
+/* send a request; req and all it points to are copied. callback is called
+ * once, on this thread, never inside this call. return 0, or -1 if url is
+ * missing, too many are in flight, or libcurl refuses it: callback is then
+ * not called */
+int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, void *privdata);
+
+/* the value of a header of the reply, by name, case insensitive; the first
+ * if it came several times, NULL if it did not come */
+const char *ut_http_get_header(ut_http_reply *reply, const char *name);
+
+void ut_http_get_stats(ut_http *h, ut_http_stats *stats);
+
+/* end every request in flight, with UT_HTTP_SHUTDOWN, and free the client.
+ * not from a callback of it */
+void ut_http_release(ut_http *h);
+
+# endif

@@ -1,0 +1,467 @@
+/*
+ * HTTP client on the loop, see ut_http.h.
+ */
+
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <strings.h>
+# include <pthread.h>
+# include <curl/curl.h>
+
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "ut_http.h"
+
+# define DEFAULT_CONNECTIONS      64
+# define DEFAULT_HOST_CONNECTIONS 8
+# define DEFAULT_REQUESTS         10000
+# define DEFAULT_TIMEOUT          10.0
+# define DEFAULT_BODY_SIZE        (16 * 1024 * 1024)
+
+/* a socket of libcurl, watched on the loop */
+typedef struct sock {
+    /* first: the watcher leads back to the socket */
+    ev_io io;
+    ut_http *h;
+    curl_socket_t fd;
+    struct sock *prev;
+    struct sock *next;
+} sock;
+
+typedef struct request {
+    struct request *prev;
+    struct request *next;
+    ut_http *h;
+    CURL *easy;
+    struct curl_slist *headers;
+    ut_http_callback callback;
+    void *privdata;
+    /* the response */
+    char *body;
+    size_t body_size;
+    size_t body_cap;
+    bool too_big;
+    char **lines;
+    uint32_t line_count;
+    uint32_t line_cap;
+    char error[CURL_ERROR_SIZE];
+} request;
+
+struct ut_http {
+    struct ev_loop *loop;
+    CURLM *multi;
+    ut_http_cfg cfg;
+    char *ca_file;
+    /* the one timer libcurl asks for */
+    nw_timer timer;
+    request *requests;
+    sock *socks;
+    uint32_t in_flight;
+    bool releasing;
+    ut_http_stats stats;
+};
+
+static pthread_once_t global_once = PTHREAD_ONCE_INIT;
+static CURLcode global_result;
+
+static void global_init(void)
+{
+    global_result = curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+/*
+ * what libcurl calls: data of the response, the sockets, the timer
+ */
+
+static size_t on_body(char *data, size_t size, size_t n, void *userp)
+{
+    request *r = userp;
+    size_t len = size * n;
+    if (r->body_size + len > r->h->cfg.max_body_size) {
+        /* an error for libcurl, which ends the transfer */
+        r->too_big = true;
+        return 0;
+    }
+    if (r->body_size + len > r->body_cap) {
+        size_t want = (r->body_size + len) * 2;
+        if (want > r->h->cfg.max_body_size)
+            want = r->h->cfg.max_body_size;
+        char *body = realloc(r->body, want);
+        if (body == NULL)
+            return 0;
+        r->body = body;
+        r->body_cap = want;
+    }
+    memcpy(r->body + r->body_size, data, len);
+    r->body_size += len;
+    return len;
+}
+
+static void lines_clear(request *r)
+{
+    for (uint32_t i = 0; i < r->line_count; ++i)
+        free(r->lines[i]);
+    r->line_count = 0;
+}
+
+/* the lines of the head one by one: a status line starts a new response
+ * (after a 100 Continue ...), the empty line ends one */
+static size_t on_header(char *data, size_t size, size_t n, void *userp)
+{
+    request *r = userp;
+    size_t len = size * n, total = len;
+    if (len >= 5 && strncmp(data, "HTTP/", 5) == 0) {
+        lines_clear(r);
+        return total;
+    }
+    while (len > 0 && (data[len - 1] == '\n' || data[len - 1] == '\r'))
+        len--;
+    if (len == 0)
+        return total;
+    /* one more for the NULL at the end */
+    if (r->line_count + 2 > r->line_cap) {
+        uint32_t cap = r->line_cap ? r->line_cap * 2 : 16;
+        char **lines = realloc(r->lines, cap * sizeof(char *));
+        if (lines == NULL)
+            return 0;
+        r->lines = lines;
+        r->line_cap = cap;
+    }
+    char *line = malloc(len + 1);
+    if (line == NULL)
+        return 0;
+    memcpy(line, data, len);
+    line[len] = 0;
+    r->lines[r->line_count++] = line;
+    return total;
+}
+
+static void check_done(ut_http *h);
+
+static void on_io(struct ev_loop *loop, ev_io *io, int events)
+{
+    sock *s = (sock *)io;
+    ut_http *h = s->h;
+    int flags = (events & EV_READ ? CURL_CSELECT_IN : 0) | (events & EV_WRITE ? CURL_CSELECT_OUT : 0);
+    int running;
+    curl_multi_socket_action(h->multi, s->fd, flags, &running);
+    check_done(h);
+}
+
+static void sock_free(ut_http *h, sock *s)
+{
+    ev_io_stop(h->loop, &s->io);
+    if (s->prev)
+        s->prev->next = s->next;
+    else
+        h->socks = s->next;
+    if (s->next)
+        s->next->prev = s->prev;
+    free(s);
+}
+
+/* what to wait for on a socket, or nothing more */
+static int on_socket(CURL *easy, curl_socket_t fd, int what, void *userp, void *socketp)
+{
+    ut_http *h = userp;
+    sock *s = socketp;
+    if (what == CURL_POLL_REMOVE) {
+        if (s) {
+            curl_multi_assign(h->multi, fd, NULL);
+            sock_free(h, s);
+        }
+        return 0;
+    }
+    if (s == NULL) {
+        s = calloc(1, sizeof(sock));
+        if (s == NULL)
+            return -1;
+        s->h = h;
+        s->fd = fd;
+        s->next = h->socks;
+        if (h->socks)
+            h->socks->prev = s;
+        h->socks = s;
+        ev_io_init(&s->io, on_io, fd, EV_READ);
+        curl_multi_assign(h->multi, fd, s);
+    }
+    int events = (what & CURL_POLL_IN ? EV_READ : 0) | (what & CURL_POLL_OUT ? EV_WRITE : 0);
+    ev_io_stop(h->loop, &s->io);
+    ev_io_set(&s->io, fd, events);
+    ev_io_start(h->loop, &s->io);
+    return 0;
+}
+
+static void on_timer(nw_timer *timer, void *privdata)
+{
+    ut_http *h = privdata;
+    int running;
+    curl_multi_socket_action(h->multi, CURL_SOCKET_TIMEOUT, 0, &running);
+    check_done(h);
+}
+
+/* libcurl wants to be called after timeout_ms; -1: not. never from in
+ * here: libcurl must not be called back from its own callback, a timer of
+ * 0 does it in the next turn of the loop */
+static int on_timeout_change(CURLM *multi, long timeout_ms, void *userp)
+{
+    ut_http *h = userp;
+    nw_timer_stop(&h->timer);
+    /* removing the transfers at the end asks for one too: not any more */
+    if (timeout_ms >= 0 && !h->releasing) {
+        nw_timer_set(&h->timer, timeout_ms / 1000.0, false, on_timer, h);
+        nw_timer_start(&h->timer);
+    }
+    return 0;
+}
+
+/*
+ * requests
+ */
+
+static void request_unlink(ut_http *h, request *r)
+{
+    if (r->prev)
+        r->prev->next = r->next;
+    else
+        h->requests = r->next;
+    if (r->next)
+        r->next->prev = r->prev;
+    h->in_flight--;
+}
+
+static void request_free(request *r)
+{
+    if (r->easy)
+        curl_easy_cleanup(r->easy);
+    curl_slist_free_all(r->headers);
+    lines_clear(r);
+    free(r->lines);
+    free(r->body);
+    free(r);
+}
+
+static void request_answer(ut_http *h, request *r, ut_http_status status, const char *message)
+{
+    long code = 0;
+    if (status == UT_HTTP_OK)
+        curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &code);
+    if (r->lines)
+        r->lines[r->line_count] = NULL;
+    static const char *const no_lines[] = { NULL };
+    ut_http_reply reply = {
+        .status = status,
+        .code = (int)code,
+        .headers = status == UT_HTTP_OK && r->lines ? (const char *const *)r->lines : no_lines,
+        .body = status == UT_HTTP_OK && r->body ? r->body : "",
+        .body_size = status == UT_HTTP_OK ? r->body_size : 0,
+        .message = message ? message : "",
+    };
+    switch (status) {
+    case UT_HTTP_OK:
+        h->stats.responses++;
+        break;
+    case UT_HTTP_TIMEOUT:
+        h->stats.timeouts++;
+        break;
+    case UT_HTTP_SHUTDOWN:
+        break;
+    default:
+        h->stats.errors++;
+        break;
+    }
+    r->callback(&reply, r->privdata);
+}
+
+/* the transfers that are over: answered, taken off */
+static void check_done(ut_http *h)
+{
+    CURLMsg *msg;
+    int left;
+    while (!h->releasing && (msg = curl_multi_info_read(h->multi, &left)) != NULL) {
+        if (msg->msg != CURLMSG_DONE)
+            continue;
+        request *r = NULL;
+        CURL *easy = msg->easy_handle;
+        CURLcode result = msg->data.result;
+        curl_easy_getinfo(easy, CURLINFO_PRIVATE, (char **)&r);
+        curl_multi_remove_handle(h->multi, easy);
+        request_unlink(h, r);
+
+        char message[CURL_ERROR_SIZE + 64];
+        ut_http_status status;
+        if (result == CURLE_OK) {
+            status = UT_HTTP_OK;
+            message[0] = 0;
+        } else if (r->too_big) {
+            status = UT_HTTP_TOO_BIG;
+            snprintf(message, sizeof(message), "the body is bigger than %zu bytes", h->cfg.max_body_size);
+        } else {
+            status = result == CURLE_OPERATION_TIMEDOUT ? UT_HTTP_TIMEOUT : UT_HTTP_ERROR;
+            snprintf(message, sizeof(message), "%s%s%s", curl_easy_strerror(result),
+                    r->error[0] ? ": " : "", r->error);
+        }
+        /* the callback may make requests: this one is off the lists */
+        request_answer(h, r, status, message);
+        request_free(r);
+    }
+}
+
+ut_http *ut_http_create(ut_http_cfg *cfg)
+{
+    pthread_once(&global_once, global_init);
+    if (global_result != CURLE_OK)
+        return NULL;
+    nw_loop_init();
+    ut_http *h = calloc(1, sizeof(ut_http));
+    if (h == NULL)
+        return NULL;
+    h->loop = nw_default_loop;
+    h->cfg = *cfg;
+    if (h->cfg.max_connections == 0)
+        h->cfg.max_connections = DEFAULT_CONNECTIONS;
+    if (h->cfg.max_host_connections == 0)
+        h->cfg.max_host_connections = DEFAULT_HOST_CONNECTIONS;
+    if (h->cfg.max_requests == 0)
+        h->cfg.max_requests = DEFAULT_REQUESTS;
+    if (h->cfg.timeout <= 0)
+        h->cfg.timeout = DEFAULT_TIMEOUT;
+    if (h->cfg.max_body_size == 0)
+        h->cfg.max_body_size = DEFAULT_BODY_SIZE;
+    if (cfg->ca_file) {
+        h->ca_file = strdup(cfg->ca_file);
+        if (h->ca_file == NULL) {
+            free(h);
+            return NULL;
+        }
+    }
+    h->cfg.ca_file = h->ca_file;
+    h->multi = curl_multi_init();
+    if (h->multi == NULL) {
+        free(h->ca_file);
+        free(h);
+        return NULL;
+    }
+    curl_multi_setopt(h->multi, CURLMOPT_SOCKETFUNCTION, on_socket);
+    curl_multi_setopt(h->multi, CURLMOPT_SOCKETDATA, h);
+    curl_multi_setopt(h->multi, CURLMOPT_TIMERFUNCTION, on_timeout_change);
+    curl_multi_setopt(h->multi, CURLMOPT_TIMERDATA, h);
+    curl_multi_setopt(h->multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long)h->cfg.max_connections);
+    curl_multi_setopt(h->multi, CURLMOPT_MAX_HOST_CONNECTIONS, (long)h->cfg.max_host_connections);
+    nw_timer_set(&h->timer, 0, false, on_timer, h);
+    return h;
+}
+
+int ut_http_request(ut_http *h, ut_http_req *req, ut_http_callback callback, void *privdata)
+{
+    if (h->releasing || req->url == NULL || h->in_flight >= h->cfg.max_requests)
+        return -1;
+    request *r = calloc(1, sizeof(request));
+    if (r == NULL)
+        return -1;
+    r->h = h;
+    r->callback = callback;
+    r->privdata = privdata;
+    r->easy = curl_easy_init();
+    if (r->easy == NULL) {
+        request_free(r);
+        return -1;
+    }
+    CURL *e = r->easy;
+    const char *method = req->method ? req->method : "GET";
+    double timeout = req->timeout > 0 ? req->timeout : h->cfg.timeout;
+    bool ok = curl_easy_setopt(e, CURLOPT_URL, req->url) == CURLE_OK;
+    curl_easy_setopt(e, CURLOPT_PRIVATE, r);
+    curl_easy_setopt(e, CURLOPT_ERRORBUFFER, r->error);
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(timeout * 1000));
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
+    curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(e, CURLOPT_HEADERDATA, r);
+    curl_easy_setopt(e, CURLOPT_PROTOCOLS_STR, "http,https");
+    if (h->ca_file)
+        curl_easy_setopt(e, CURLOPT_CAINFO, h->ca_file);
+    if (strcmp(method, "HEAD") == 0)
+        curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
+    else if (strcmp(method, "GET") != 0)
+        ok = ok && curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method) == CURLE_OK;
+    if (req->body) {
+        /* the size first: COPYPOSTFIELDS copies that many bytes */
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req->body_size);
+        ok = ok && curl_easy_setopt(e, CURLOPT_COPYPOSTFIELDS, req->body) == CURLE_OK;
+        /* POSTFIELDS makes it a POST: the method asked for, again */
+        if (strcmp(method, "POST") != 0)
+            curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method);
+    }
+    for (const char *const *p = req->headers; ok && p && *p; ++p) {
+        struct curl_slist *list = curl_slist_append(r->headers, *p);
+        if (list == NULL)
+            ok = false;
+        else
+            r->headers = list;
+    }
+    /* no "Expect: 100-continue" and its wait for a body: the server answers
+     * or it does not */
+    if (ok && req->body) {
+        struct curl_slist *list = curl_slist_append(r->headers, "Expect:");
+        if (list == NULL)
+            ok = false;
+        else
+            r->headers = list;
+    }
+    if (ok && r->headers)
+        curl_easy_setopt(e, CURLOPT_HTTPHEADER, r->headers);
+    if (!ok || curl_multi_add_handle(h->multi, e) != CURLM_OK) {
+        request_free(r);
+        return -1;
+    }
+    r->next = h->requests;
+    if (h->requests)
+        h->requests->prev = r;
+    h->requests = r;
+    h->in_flight++;
+    h->stats.requests++;
+    return 0;
+}
+
+const char *ut_http_get_header(ut_http_reply *reply, const char *name)
+{
+    size_t len = strlen(name);
+    for (const char *const *p = reply->headers; p && *p; ++p) {
+        const char *line = *p;
+        if (strncasecmp(line, name, len) == 0 && line[len] == ':') {
+            const char *value = line + len + 1;
+            while (*value == ' ' || *value == '\t')
+                value++;
+            return value;
+        }
+    }
+    return NULL;
+}
+
+void ut_http_get_stats(ut_http *h, ut_http_stats *stats)
+{
+    *stats = h->stats;
+    stats->in_flight = h->in_flight;
+}
+
+void ut_http_release(ut_http *h)
+{
+    h->releasing = true;
+    nw_timer_stop(&h->timer);
+    while (h->requests) {
+        request *r = h->requests;
+        curl_multi_remove_handle(h->multi, r->easy);
+        request_unlink(h, r);
+        request_answer(h, r, UT_HTTP_SHUTDOWN, "shutting down");
+        request_free(r);
+    }
+    curl_multi_cleanup(h->multi);
+    /* what libcurl did not say it is done with */
+    while (h->socks)
+        sock_free(h, h->socks);
+    free(h->ca_file);
+    free(h);
+}

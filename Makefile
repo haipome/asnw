@@ -54,6 +54,8 @@ PG_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/includ
 PG_LIB  := $(B)/libut_pg.a
 MY_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
 MY_LIB  := $(B)/libut_my.a
+HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
+HTTP_LIB := $(B)/libut_http.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -89,6 +91,10 @@ $(MY_LIB): $(B)/clients/ut_my.o
 	rm -f $@
 	ar rcs $@ $^
 
+$(HTTP_LIB): $(B)/clients/ut_http.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -102,6 +108,10 @@ MY_USERS := $(B)/unittest/t_my
 $(B)/clients/ut_my.o $(patsubst %,%.o,$(MY_USERS)): CFLAGS += $(MY_CFLAGS)
 $(MY_USERS): $(MY_LIB)
 $(MY_USERS): LDLIBS := $(MY_LIB) $(LIB) -lmariadb $(LDLIBS)
+HTTP_USERS := $(B)/unittest/t_http_client
+$(B)/clients/ut_http.o $(patsubst %,%.o,$(HTTP_USERS)): CFLAGS += $(HTTP_CFLAGS)
+$(HTTP_USERS): $(HTTP_LIB)
+$(HTTP_USERS): LDLIBS := $(HTTP_LIB) $(LIB) -lcurl $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
