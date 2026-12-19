@@ -1,5 +1,5 @@
 /*
- * PostgreSQL client on the loop, see ut_pg.h.
+ * PostgreSQL client on the loop, see ut_pgsql.h.
  */
 
 # include <stdio.h>
@@ -11,7 +11,7 @@
 # include "nw_loop.h"
 # include "nw_timer.h"
 # include "nw_dns.h"
-# include "ut_pg.h"
+# include "ut_pgsql.h"
 
 # define DEFAULT_SIZE        4
 # define DEFAULT_MAX_WAITING 10000
@@ -24,14 +24,14 @@ enum { DOWN, START, RESOLVING, CONNECTING, IDLE, BUSY };
 enum { QUERY, ACQUIRE };
 
 /* a query, or an acquire, that waits or is on a connection */
-typedef struct ut_pg_request {
-    struct ut_pg_request *next;
+typedef struct ut_pgsql_request {
+    struct ut_pgsql_request *next;
     int kind;
     char *sql;
     int nparams;
     char **params;
-    ut_pg_callback callback;
-    ut_pg_acquire_callback acquire;
+    ut_pgsql_callback callback;
+    ut_pgsql_acquire_callback acquire;
     void *privdata;
     /* nw_loop_monotonic() when it was asked for, by when it times out */
     double start;
@@ -40,8 +40,8 @@ typedef struct ut_pg_request {
 
 
 
-static void conn_connect(ut_pg_conn *c);
-static void conn_next(ut_pg_conn *c);
+static void conn_connect(ut_pgsql_conn *c);
+static void conn_next(ut_pgsql_conn *c);
 
 /*
  * requests
@@ -56,7 +56,7 @@ static void request_free(request *q)
     free(q);
 }
 
-static request *request_new(ut_pg_pool *pool, const char *sql, int nparams, const char *const *params)
+static request *request_new(ut_pgsql_pool *pool, const char *sql, int nparams, const char *const *params)
 {
     request *q = calloc(1, sizeof(request));
     if (q == NULL)
@@ -84,7 +84,7 @@ static request *request_new(ut_pg_pool *pool, const char *sql, int nparams, cons
 }
 
 /* the callback of a request, and the request is gone */
-static void request_answer(ut_pg_pool *pool, request *q, ut_pg_status status, PGresult *res,
+static void request_answer(ut_pgsql_pool *pool, request *q, ut_pgsql_status status, PGresult *res,
         const char *sqlstate, const char *message)
 {
     if (q->kind == QUERY && pool->cfg.on_done)
@@ -92,13 +92,13 @@ static void request_answer(ut_pg_pool *pool, request *q, ut_pg_status status, PG
     if (q->kind == ACQUIRE) {
         q->acquire(NULL, message, q->privdata);
     } else {
-        ut_pg_reply reply = { status, res, sqlstate ? sqlstate : "", message ? message : "" };
+        ut_pgsql_reply reply = { status, res, sqlstate ? sqlstate : "", message ? message : "" };
         q->callback(&reply, q->privdata);
     }
     request_free(q);
 }
 
-static void queue_push(ut_pg_pool *pool, request *q)
+static void queue_push(ut_pgsql_pool *pool, request *q)
 {
     q->next = NULL;
     if (pool->tail)
@@ -109,7 +109,7 @@ static void queue_push(ut_pg_pool *pool, request *q)
     pool->waiting++;
 }
 
-static request *queue_pop(ut_pg_pool *pool)
+static request *queue_pop(ut_pgsql_pool *pool)
 {
     request *q = pool->head;
     if (q) {
@@ -122,7 +122,7 @@ static request *queue_pop(ut_pg_pool *pool)
 }
 
 /* all that waits, told: taken off first, as the callbacks may queue again */
-static void fail_waiting(ut_pg_pool *pool, ut_pg_status status, const char *message)
+static void fail_waiting(ut_pgsql_pool *pool, ut_pgsql_status status, const char *message)
 {
     request *q = pool->head;
     pool->head = pool->tail = NULL;
@@ -135,7 +135,7 @@ static void fail_waiting(ut_pg_pool *pool, ut_pg_status status, const char *mess
 }
 
 /* a connection is up, or on its way up */
-static bool pool_up(ut_pg_pool *pool)
+static bool pool_up(ut_pgsql_pool *pool)
 {
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         if (pool->conns[i].state != DOWN)
@@ -147,7 +147,7 @@ static bool pool_up(ut_pg_pool *pool)
 /* the requests that waited too long, every tick */
 static void on_tick(nw_timer *timer, void *privdata)
 {
-    ut_pg_pool *pool = privdata;
+    ut_pgsql_pool *pool = privdata;
     double now = nw_loop_monotonic();
     request *expired = NULL, **tail = &expired;
     request **slot = &pool->head;
@@ -167,7 +167,7 @@ static void on_tick(nw_timer *timer, void *privdata)
     }
     while (expired) {
         request *next = expired->next;
-        request_answer(pool, expired, UT_PG_TIMEOUT, NULL, NULL, "waited too long for a connection");
+        request_answer(pool, expired, UT_PGSQL_TIMEOUT, NULL, NULL, "waited too long for a connection");
         expired = next;
     }
 }
@@ -176,7 +176,7 @@ static void on_tick(nw_timer *timer, void *privdata)
  * connections
  */
 
-static void watch(ut_pg_conn *c, int events)
+static void watch(ut_pgsql_conn *c, int events)
 {
     ev_io_stop(c->pool->loop, &c->io);
     ev_io_set(&c->io, PQsocket(c->conn), events);
@@ -184,7 +184,7 @@ static void watch(ut_pg_conn *c, int events)
 }
 
 /* what libpq says, without its line breaks */
-static void conn_message(ut_pg_conn *c, const char *what, const char *detail, char *message, size_t size)
+static void conn_message(ut_pgsql_conn *c, const char *what, const char *detail, char *message, size_t size)
 {
     if (detail == NULL)
         detail = c->conn ? PQerrorMessage(c->conn) : "out of memory";
@@ -202,9 +202,9 @@ static void on_retry(nw_timer *timer, void *privdata);
 
 /* closed: the query on it, if any, is told with status. connected again
  * after reconnect seconds; 0: in the next turn of the loop, still up */
-static void conn_close(ut_pg_conn *c, ut_pg_status status, const char *message, double reconnect)
+static void conn_close(ut_pgsql_conn *c, ut_pgsql_status status, const char *message, double reconnect)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     ev_io_stop(pool->loop, &c->io);
     nw_timer_stop(&c->timer);
     if (c->dns) {
@@ -227,16 +227,16 @@ static void conn_close(ut_pg_conn *c, ut_pg_status status, const char *message, 
 }
 
 /* something went wrong: told, closed, tried again later */
-static void conn_fail(ut_pg_conn *c, ut_pg_status status, const char *what, const char *detail)
+static void conn_fail(ut_pgsql_conn *c, ut_pgsql_status status, const char *what, const char *detail)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     char message[512];
     conn_message(c, what, detail, message, sizeof(message));
     if (pool->cfg.on_error)
         pool->cfg.on_error(message);
     conn_close(c, status, message, pool->cfg.retry);
     if (!pool_up(pool))
-        fail_waiting(pool, UT_PG_CONN_LOST, message);
+        fail_waiting(pool, UT_PGSQL_CONN_LOST, message);
 }
 
 static void on_retry(nw_timer *timer, void *privdata)
@@ -246,16 +246,16 @@ static void on_retry(nw_timer *timer, void *privdata)
 
 static void on_query_timeout(nw_timer *timer, void *privdata)
 {
-    ut_pg_conn *c = privdata;
+    ut_pgsql_conn *c = privdata;
     /* closing it is the one way to stop it that does not block */
-    conn_close(c, UT_PG_TIMEOUT, "no answer in time", 0);
+    conn_close(c, UT_PGSQL_TIMEOUT, "no answer in time", 0);
 }
 
-static void conn_flush(ut_pg_conn *c)
+static void conn_flush(ut_pgsql_conn *c)
 {
     int ret = PQflush(c->conn);
     if (ret < 0) {
-        conn_fail(c, UT_PG_CONN_LOST, "send", NULL);
+        conn_fail(c, UT_PGSQL_CONN_LOST, "send", NULL);
         return;
     }
     /* 1: the rest goes out when the socket can take it; meanwhile the
@@ -265,12 +265,12 @@ static void conn_flush(ut_pg_conn *c)
 
 static void on_send_failed(nw_timer *timer, void *privdata)
 {
-    conn_fail(privdata, UT_PG_CONN_LOST, "query", NULL);
+    conn_fail(privdata, UT_PGSQL_CONN_LOST, "query", NULL);
 }
 
 /* a failure here is told from the loop, by the timer: this may be inside a
- * call of the caller (ut_pg_conn_query) */
-static void conn_send(ut_pg_conn *c, request *q)
+ * call of the caller (ut_pgsql_conn_query) */
+static void conn_send(ut_pgsql_conn *c, request *q)
 {
     c->query = q;
     c->state = BUSY;
@@ -288,9 +288,9 @@ static void conn_send(ut_pg_conn *c, request *q)
 }
 
 /* the answer is all there */
-static void conn_done(ut_pg_conn *c)
+static void conn_done(ut_pgsql_conn *c)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     request *q = c->query;
     PGresult *res = c->result;
     c->query = NULL;
@@ -301,19 +301,19 @@ static void conn_done(ut_pg_conn *c)
 
     ExecStatusType status = PQresultStatus(res);
     if (status == PGRES_TUPLES_OK || status == PGRES_COMMAND_OK || status == PGRES_EMPTY_QUERY) {
-        request_answer(pool, q, UT_PG_OK, res, NULL, NULL);
+        request_answer(pool, q, UT_PGSQL_OK, res, NULL, NULL);
     } else {
         char message[512];
         conn_message(c, "query", res ? PQresultErrorMessage(res) : "no result", message, sizeof(message));
         const char *sqlstate = res ? PQresultErrorField(res, PG_DIAG_SQLSTATE) : NULL;
-        request_answer(pool, q, UT_PG_SQL_ERROR, NULL, sqlstate, message);
+        request_answer(pool, q, UT_PGSQL_SQL_ERROR, NULL, sqlstate, message);
     }
     PQclear(res);
     /* the callback may have put a query on it already */
     conn_next(c);
 }
 
-static void conn_read(ut_pg_conn *c)
+static void conn_read(ut_pgsql_conn *c)
 {
     int ok = PQconsumeInput(c->conn);
     if (c->state == IDLE) {
@@ -327,12 +327,12 @@ static void conn_read(ut_pg_conn *c)
             conn_message(c, "connection", NULL, message, sizeof(message));
             if (c->pool->cfg.on_error)
                 c->pool->cfg.on_error(message);
-            conn_close(c, UT_PG_CONN_LOST, message, 0);
+            conn_close(c, UT_PGSQL_CONN_LOST, message, 0);
         }
         return;
     }
     if (!ok) {
-        conn_fail(c, UT_PG_CONN_LOST, "read", NULL);
+        conn_fail(c, UT_PGSQL_CONN_LOST, "read", NULL);
         return;
     }
     while (!PQisBusy(c->conn)) {
@@ -345,7 +345,7 @@ static void conn_read(ut_pg_conn *c)
         if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT || status == PGRES_COPY_BOTH) {
             /* the connection would wait for data that never comes */
             PQclear(res);
-            conn_close(c, UT_PG_SQL_ERROR, "COPY is not supported", 0);
+            conn_close(c, UT_PGSQL_SQL_ERROR, "COPY is not supported", 0);
             return;
         }
         if (c->result)
@@ -355,7 +355,7 @@ static void conn_read(ut_pg_conn *c)
     }
 }
 
-static void conn_poll(ut_pg_conn *c)
+static void conn_poll(ut_pgsql_conn *c)
 {
     switch (PQconnectPoll(c->conn)) {
     case PGRES_POLLING_READING:
@@ -367,7 +367,7 @@ static void conn_poll(ut_pg_conn *c)
     case PGRES_POLLING_OK:
         nw_timer_stop(&c->timer);
         if (PQsetnonblocking(c->conn, 1) != 0) {
-            conn_fail(c, UT_PG_CONN_LOST, "nonblocking", NULL);
+            conn_fail(c, UT_PGSQL_CONN_LOST, "nonblocking", NULL);
             return;
         }
         c->state = IDLE;
@@ -375,14 +375,14 @@ static void conn_poll(ut_pg_conn *c)
         conn_next(c);
         break;
     default:
-        conn_fail(c, UT_PG_CONN_LOST, "connect", NULL);
+        conn_fail(c, UT_PGSQL_CONN_LOST, "connect", NULL);
         break;
     }
 }
 
 static void on_io(struct ev_loop *loop, ev_io *io, int events)
 {
-    ut_pg_conn *c = (ut_pg_conn *)io;
+    ut_pgsql_conn *c = (ut_pgsql_conn *)io;
     switch (c->state) {
     case CONNECTING:
         conn_poll(c);
@@ -404,14 +404,14 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
 
 static void on_connect_timeout(nw_timer *timer, void *privdata)
 {
-    ut_pg_conn *c = privdata;
+    ut_pgsql_conn *c = privdata;
     if (c->state == CONNECTING)
-        conn_fail(c, UT_PG_CONN_LOST, "connect", "no answer in time");
+        conn_fail(c, UT_PGSQL_CONN_LOST, "connect", "no answer in time");
 }
 
-static void conn_start(ut_pg_conn *c, const char *hostaddr)
+static void conn_start(ut_pgsql_conn *c, const char *hostaddr)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     int n = pool->count;
     if (hostaddr) {
         pool->keywords[n] = "hostaddr";
@@ -422,7 +422,7 @@ static void conn_start(ut_pg_conn *c, const char *hostaddr)
     pool->values[n] = NULL;
     c->conn = PQconnectStartParams(pool->keywords, pool->values, 0);
     if (c->conn == NULL || PQstatus(c->conn) == CONNECTION_BAD) {
-        conn_fail(c, UT_PG_CONN_LOST, "connect", NULL);
+        conn_fail(c, UT_PGSQL_CONN_LOST, "connect", NULL);
         return;
     }
     c->state = CONNECTING;
@@ -438,10 +438,10 @@ static void conn_start(ut_pg_conn *c, const char *hostaddr)
 
 static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdata)
 {
-    ut_pg_conn *c = privdata;
+    ut_pgsql_conn *c = privdata;
     c->dns = NULL;
     if (error) {
-        conn_fail(c, UT_PG_CONN_LOST, "lookup", nw_dns_strerror(error));
+        conn_fail(c, UT_PGSQL_CONN_LOST, "lookup", nw_dns_strerror(error));
         return;
     }
     const void *ip = addrs[0].family == AF_INET6 ? (const void *)&addrs[0].in6.sin6_addr
@@ -450,9 +450,9 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
     conn_start(c, c->hostaddr);
 }
 
-static void conn_connect(ut_pg_conn *c)
+static void conn_connect(ut_pgsql_conn *c)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     if (pool->host == NULL) {
         conn_start(c, NULL);
         return;
@@ -460,18 +460,18 @@ static void conn_connect(ut_pg_conn *c)
     c->state = RESOLVING;
     c->dns = nw_dns_resolve(pool->host, 0, on_resolved, c);
     if (c->dns == NULL)
-        conn_fail(c, UT_PG_CONN_LOST, "lookup", pool->host);
+        conn_fail(c, UT_PGSQL_CONN_LOST, "lookup", pool->host);
 }
 
 /* a free connection takes what waits: a query, or an acquire, whose
  * callback may give it back at once */
-static void conn_next(ut_pg_conn *c)
+static void conn_next(ut_pgsql_conn *c)
 {
-    ut_pg_pool *pool = c->pool;
+    ut_pgsql_pool *pool = c->pool;
     while (c->state == IDLE && !c->held && pool->head) {
         request *q = queue_pop(pool);
         if (q->deadline <= nw_loop_monotonic()) {
-            request_answer(pool, q, UT_PG_TIMEOUT, NULL, NULL, "waited too long for a connection");
+            request_answer(pool, q, UT_PGSQL_TIMEOUT, NULL, NULL, "waited too long for a connection");
             continue;
         }
         if (q->kind == QUERY) {
@@ -491,12 +491,12 @@ static void conn_next(ut_pg_conn *c)
 
 static void on_kick(nw_timer *timer, void *privdata)
 {
-    ut_pg_pool *pool = privdata;
+    ut_pgsql_pool *pool = privdata;
     for (uint32_t i = 0; i < pool->cfg.size && pool->head; ++i)
         conn_next(&pool->conns[i]);
 }
 
-static void kick(ut_pg_pool *pool)
+static void kick(ut_pgsql_pool *pool)
 {
     if (nw_timer_active(&pool->kick))
         return;
@@ -513,12 +513,12 @@ static bool is_name(const char *host)
     return inet_pton(AF_INET, host, buf) != 1 && inet_pton(AF_INET6, host, buf) != 1;
 }
 
-ut_pg_pool *ut_pg_create(ut_pg_cfg *cfg)
+ut_pgsql_pool *ut_pgsql_create(ut_pgsql_cfg *cfg)
 {
     if (cfg->conninfo == NULL)
         return NULL;
     nw_loop_init();
-    ut_pg_pool *pool = calloc(1, sizeof(ut_pg_pool));
+    ut_pgsql_pool *pool = calloc(1, sizeof(ut_pgsql_pool));
     if (pool == NULL)
         return NULL;
     pool->loop = nw_default_loop;
@@ -539,7 +539,7 @@ ut_pg_pool *ut_pg_create(ut_pg_cfg *cfg)
         total++;
     pool->keywords = calloc(total + 2, sizeof(char *));
     pool->values = calloc(total + 2, sizeof(char *));
-    pool->conns = calloc(pool->cfg.size, sizeof(ut_pg_conn));
+    pool->conns = calloc(pool->cfg.size, sizeof(ut_pgsql_conn));
     if (pool->options == NULL || pool->keywords == NULL || pool->values == NULL || pool->conns == NULL) {
         PQconninfoFree(pool->options);
         free(pool->keywords);
@@ -568,7 +568,7 @@ ut_pg_pool *ut_pg_create(ut_pg_cfg *cfg)
     nw_timer_start(&pool->tick);
     nw_timer_set(&pool->kick, 0, false, on_kick, pool);
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
-        ut_pg_conn *c = &pool->conns[i];
+        ut_pgsql_conn *c = &pool->conns[i];
         c->pool = pool;
         c->state = DOWN;
         ev_io_init(&c->io, on_io, -1, EV_READ);
@@ -579,8 +579,8 @@ ut_pg_pool *ut_pg_create(ut_pg_cfg *cfg)
     return pool;
 }
 
-int ut_pg_query(ut_pg_pool *pool, const char *sql, int nparams, const char *const *params,
-        ut_pg_callback callback, void *privdata)
+int ut_pgsql_query(ut_pgsql_pool *pool, const char *sql, int nparams, const char *const *params,
+        ut_pgsql_callback callback, void *privdata)
 {
     if (pool->releasing || sql == NULL || nparams < 0 || pool->waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
@@ -594,7 +594,7 @@ int ut_pg_query(ut_pg_pool *pool, const char *sql, int nparams, const char *cons
     return 0;
 }
 
-int ut_pg_acquire(ut_pg_pool *pool, ut_pg_acquire_callback callback, void *privdata)
+int ut_pgsql_acquire(ut_pgsql_pool *pool, ut_pgsql_acquire_callback callback, void *privdata)
 {
     if (pool->releasing || pool->waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
@@ -609,8 +609,8 @@ int ut_pg_acquire(ut_pg_pool *pool, ut_pg_acquire_callback callback, void *privd
     return 0;
 }
 
-int ut_pg_conn_query(ut_pg_conn *c, const char *sql, int nparams, const char *const *params,
-        ut_pg_callback callback, void *privdata)
+int ut_pgsql_conn_query(ut_pgsql_conn *c, const char *sql, int nparams, const char *const *params,
+        ut_pgsql_callback callback, void *privdata)
 {
     if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0)
         return -1;
@@ -623,7 +623,7 @@ int ut_pg_conn_query(ut_pg_conn *c, const char *sql, int nparams, const char *co
     return 0;
 }
 
-void ut_pg_conn_release(ut_pg_conn *c)
+void ut_pgsql_conn_release(ut_pgsql_conn *c)
 {
     if (!c->held)
         return;
@@ -635,24 +635,24 @@ void ut_pg_conn_release(ut_pg_conn *c)
         return;
     }
     if (c->state == BUSY) {
-        conn_close(c, UT_PG_CONN_LOST, "given back with a query on it", 0);
+        conn_close(c, UT_PGSQL_CONN_LOST, "given back with a query on it", 0);
         return;
     }
     if (c->state == IDLE && PQtransactionStatus(c->conn) != PQTRANS_IDLE) {
         /* inside a transaction: never to the next one as it is */
-        conn_close(c, UT_PG_CONN_LOST, "given back inside a transaction", 0);
+        conn_close(c, UT_PGSQL_CONN_LOST, "given back inside a transaction", 0);
         return;
     }
     kick(c->pool);
 }
 
-void ut_pg_get_stats(ut_pg_pool *pool, ut_pg_stats *stats)
+void ut_pgsql_get_stats(ut_pgsql_pool *pool, ut_pgsql_stats *stats)
 {
     memset(stats, 0, sizeof(*stats));
     stats->size = pool->cfg.size;
     stats->up = stats->busy = stats->held = 0;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
-        ut_pg_conn *c = &pool->conns[i];
+        ut_pgsql_conn *c = &pool->conns[i];
         stats->up += c->state == IDLE || c->state == BUSY;
         stats->busy += c->state == BUSY;
         stats->held += c->held;
@@ -660,14 +660,14 @@ void ut_pg_get_stats(ut_pg_pool *pool, ut_pg_stats *stats)
     stats->waiting = pool->waiting;
 }
 
-void ut_pg_release(ut_pg_pool *pool)
+void ut_pgsql_release(ut_pgsql_pool *pool)
 {
     pool->releasing = true;
     nw_timer_stop(&pool->tick);
     nw_timer_stop(&pool->kick);
     request *inflight = NULL;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
-        ut_pg_conn *c = &pool->conns[i];
+        ut_pgsql_conn *c = &pool->conns[i];
         ev_io_stop(pool->loop, &c->io);
         nw_timer_stop(&c->timer);
         if (c->dns)
@@ -681,10 +681,10 @@ void ut_pg_release(ut_pg_pool *pool)
     }
     while (inflight) {
         request *next = inflight->next;
-        request_answer(pool, inflight, UT_PG_SHUTDOWN, NULL, NULL, "shutting down");
+        request_answer(pool, inflight, UT_PGSQL_SHUTDOWN, NULL, NULL, "shutting down");
         inflight = next;
     }
-    fail_waiting(pool, UT_PG_SHUTDOWN, "shutting down");
+    fail_waiting(pool, UT_PGSQL_SHUTDOWN, "shutting down");
     PQconninfoFree(pool->options);
     free(pool->keywords);
     free(pool->values);

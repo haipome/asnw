@@ -1,8 +1,8 @@
 /*
- * Example: PostgreSQL behind an HTTP server, with clients/ut_pg: the queries
+ * Example: PostgreSQL behind an HTTP server, with clients/ut_pgsql: the queries
  * on the loop, with the asynchronous interface of libpq, no threads.
  *
- *   pg_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=asnw password=asnw dbname=asnw' [connections, default 4]
+ *   pgsql_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=asnw password=asnw dbname=asnw' [connections, default 4]
  *   curl http://127.0.0.1:8080/accounts/7
  *   curl -X POST 'http://127.0.0.1:8080/accounts/7/deposit?amount=100'
  *   curl -X POST 'http://127.0.0.1:8080/transfer?from=7&to=8&amount=50'
@@ -11,10 +11,10 @@
  * at start, before the loop runs, it creates the table accounts with 1000
  * rows if there is none, the one place where it waits for the database.
  *
- * a query is one call, ut_pg_query, and its callback answers the request by
+ * a query is one call, ut_pgsql_query, and its callback answers the request by
  * the id of the connection (nw_http_reply_id, which does nothing if the
  * client has left meanwhile). a transfer is a transaction, several queries
- * on one connection: ut_pg_acquire gets one, and a small state takes it
+ * on one connection: ut_pgsql_acquire gets one, and a small state takes it
  * through BEGIN, the two updates and COMMIT. a step that fails gives the
  * connection back as it is, and the pool, which sees it inside the
  * transaction, closes it: the server rolls the transaction back.
@@ -26,12 +26,12 @@
 # include <signal.h>
 
 # include "nw_http.h"
-# include "ut_pg.h"
+# include "ut_pgsql.h"
 
 # define MAX_SLEEP_MS   10000
 
 static nw_http_svr *svr;
-static ut_pg_pool *pool;
+static ut_pgsql_pool *pool;
 
 static void reply(uint64_t id, int status, const char *type, const char *body)
 {
@@ -45,20 +45,20 @@ static void reply(uint64_t id, int status, const char *type, const char *body)
 }
 
 /* what went wrong, as an http status */
-static void reply_error(uint64_t id, ut_pg_reply *r)
+static void reply_error(uint64_t id, ut_pgsql_reply *r)
 {
     char body[600];
     snprintf(body, sizeof(body), "%s\n", r->message);
     /* a statement refused: the request asked for something wrong. the rest:
      * the database is not there for it now */
-    reply(id, r->status == UT_PG_SQL_ERROR ? 400 : 503, "text/plain", body);
+    reply(id, r->status == UT_PGSQL_SQL_ERROR ? 400 : 503, "text/plain", body);
 }
 
 /* the id of the connection rides in privdata */
-static void on_account(ut_pg_reply *r, void *privdata)
+static void on_account(ut_pgsql_reply *r, void *privdata)
 {
     uint64_t id = (uintptr_t)privdata;
-    if (r->status != UT_PG_OK) {
+    if (r->status != UT_PGSQL_OK) {
         reply_error(id, r);
         return;
     }
@@ -73,9 +73,9 @@ static void on_account(ut_pg_reply *r, void *privdata)
     reply(id, 200, "application/json", body);
 }
 
-static void on_sleep(ut_pg_reply *r, void *privdata)
+static void on_sleep(ut_pgsql_reply *r, void *privdata)
 {
-    if (r->status != UT_PG_OK)
+    if (r->status != UT_PGSQL_OK)
         reply_error((uintptr_t)privdata, r);
     else
         reply((uintptr_t)privdata, 200, "text/plain", "slept\n");
@@ -90,7 +90,7 @@ typedef struct transfer {
     char from[20];
     char to[20];
     char amount[20];
-    ut_pg_conn *conn;
+    ut_pgsql_conn *conn;
     int step;
 } transfer;
 
@@ -107,11 +107,11 @@ static void transfer_end(transfer *t)
     /* after COMMIT the connection is out of its transaction and goes back
      * to the pool; after a failure it is not, and is closed */
     if (t->conn)
-        ut_pg_conn_release(t->conn);
+        ut_pgsql_conn_release(t->conn);
     free(t);
 }
 
-static void on_step(ut_pg_reply *r, void *privdata);
+static void on_step(ut_pgsql_reply *r, void *privdata);
 
 static void transfer_next(transfer *t)
 {
@@ -126,16 +126,16 @@ static void transfer_next(transfer *t)
         params[1] = t->amount;
         nparams = 2;
     }
-    if (ut_pg_conn_query(t->conn, steps[t->step], nparams, params, on_step, t) < 0) {
+    if (ut_pgsql_conn_query(t->conn, steps[t->step], nparams, params, on_step, t) < 0) {
         reply(t->id, 503, "text/plain", "connection lost\n");
         transfer_end(t);
     }
 }
 
-static void on_step(ut_pg_reply *r, void *privdata)
+static void on_step(ut_pgsql_reply *r, void *privdata)
 {
     transfer *t = privdata;
-    if (r->status != UT_PG_OK) {
+    if (r->status != UT_PGSQL_OK) {
         reply_error(t->id, r);
         transfer_end(t);
         return;
@@ -154,7 +154,7 @@ static void on_step(ut_pg_reply *r, void *privdata)
     transfer_end(t);
 }
 
-static void on_acquired(ut_pg_conn *conn, const char *error, void *privdata)
+static void on_acquired(ut_pgsql_conn *conn, const char *error, void *privdata)
 {
     transfer *t = privdata;
     if (conn == NULL) {
@@ -228,7 +228,7 @@ static void on_request(nw_ses *ses, nw_http_request *req)
         account[len] = 0;
         if (slash == NULL && strcmp(req->method, "GET") == 0) {
             const char *params[] = { account };
-            ret = ut_pg_query(pool, "SELECT id, name, balance FROM accounts WHERE id = $1", 1, params, on_account, privdata);
+            ret = ut_pgsql_query(pool, "SELECT id, name, balance FROM accounts WHERE id = $1", 1, params, on_account, privdata);
         } else if (slash && strcmp(slash, "/deposit") == 0 && strcmp(req->method, "POST") == 0) {
             /* below 0: taken out */
             if (!get_value(req->query, "amount", true, amount)) {
@@ -236,7 +236,7 @@ static void on_request(nw_ses *ses, nw_http_request *req)
                 return;
             }
             const char *params[] = { account, amount };
-            ret = ut_pg_query(pool, "UPDATE accounts SET balance = balance + $2 WHERE id = $1 RETURNING id, name, balance",
+            ret = ut_pgsql_query(pool, "UPDATE accounts SET balance = balance + $2 WHERE id = $1 RETURNING id, name, balance",
                     2, params, on_account, privdata);
         } else {
             nw_http_reply_body(ses, 404, "text/plain", "not found\n", 10);
@@ -251,7 +251,7 @@ static void on_request(nw_ses *ses, nw_http_request *req)
             return;
         }
         t->id = ses->id;
-        ret = ut_pg_acquire(pool, on_acquired, t);
+        ret = ut_pgsql_acquire(pool, on_acquired, t);
         if (ret < 0)
             free(t);
     } else if (strcmp(path, "/sleep") == 0) {
@@ -261,7 +261,7 @@ static void on_request(nw_ses *ses, nw_http_request *req)
             return;
         }
         const char *params[] = { ms };
-        ret = ut_pg_query(pool, "SELECT pg_sleep($1::float8 / 1000)", 1, params, on_sleep, privdata);
+        ret = ut_pgsql_query(pool, "SELECT pg_sleep($1::float8 / 1000)", 1, params, on_sleep, privdata);
     } else {
         nw_http_reply_body(ses, 404, "text/plain", "not found\n", 10);
         return;
@@ -340,25 +340,25 @@ int main(int argc, char *argv[])
         exit(1);
     }
 
-    ut_pg_cfg pg_cfg;
+    ut_pgsql_cfg pg_cfg;
     memset(&pg_cfg, 0, sizeof(pg_cfg));
     pg_cfg.conninfo = argv[2];
     pg_cfg.size = argc == 4 ? atoi(argv[3]) : 4;
     pg_cfg.on_error = on_pg_error;
-    pool = ut_pg_create(&pg_cfg);
+    pool = ut_pgsql_create(&pg_cfg);
     if (pool == NULL) {
-        printf("ut_pg_create fail\n");
+        printf("ut_pgsql_create fail\n");
         exit(1);
     }
 
     nw_loop_signal(SIGINT, on_signal, NULL);
     nw_loop_signal(SIGTERM, on_signal, NULL);
-    printf("pg_async start, %u connections\n", pg_cfg.size);
+    printf("pgsql_async start, %u connections\n", pg_cfg.size);
     nw_loop_run();
-    printf("pg_async stop\n");
+    printf("pgsql_async stop\n");
 
     /* the pool first: its callbacks still answer, through the server */
-    ut_pg_release(pool);
+    ut_pgsql_release(pool);
     nw_http_svr_release(svr);
     nw_loop_release();
     return 0;

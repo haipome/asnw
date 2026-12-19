@@ -3,8 +3,8 @@
  * libpq, on a pool of connections, without threads.
  */
 
-# ifndef _UT_PG_H_
-# define _UT_PG_H_
+# ifndef _UT_PGSQL_H_
+# define _UT_PGSQL_H_
 
 # include <stdint.h>
 # include <libpq-fe.h>
@@ -20,13 +20,13 @@
  * not to be used from another thread; with a nw_hub, every worker creates a
  * pool of its own in on_thread_start.
  *
- *   ut_pg_create          connects, in the background: queries may be given
+ *   ut_pgsql_create       connects, in the background: queries may be given
  *                         at once and wait for a connection
- *   ut_pg_query           a query on any free connection, or after the ones
+ *   ut_pgsql_query        a query on any free connection, or after the ones
  *                         that wait for one
- *   ut_pg_acquire         a connection of its own, for a transaction: the
+ *   ut_pgsql_acquire      a connection of its own, for a transaction: the
  *                         queries of a transaction must be on one connection
- *   ut_pg_release         the end; every query not answered is told so
+ *   ut_pgsql_release      the end; every query not answered is told so
  *
  * a connection does one query at a time. a query string holds one statement
  * (PQsendQueryParams): BEGIN, the statements and COMMIT of a transaction are
@@ -51,43 +51,43 @@
  * the pool.
  */
 
-typedef struct ut_pg_pool ut_pg_pool;
-typedef struct ut_pg_conn ut_pg_conn;
+typedef struct ut_pgsql_pool ut_pgsql_pool;
+typedef struct ut_pgsql_conn ut_pgsql_conn;
 
-typedef enum ut_pg_status {
+typedef enum ut_pgsql_status {
     /* res holds the result */
-    UT_PG_OK,
+    UT_PGSQL_OK,
     /* the server refused the statement: sqlstate says why ("23505" for a
      * unique key that is taken ...), message in words. it was not done */
-    UT_PG_SQL_ERROR,
+    UT_PGSQL_SQL_ERROR,
     /* the connection broke while the query was on it: done or not, nobody
      * knows */
-    UT_PG_CONN_LOST,
+    UT_PGSQL_CONN_LOST,
     /* no answer within timeout: if it was sent, done or not, nobody knows */
-    UT_PG_TIMEOUT,
+    UT_PGSQL_TIMEOUT,
     /* the pool is being released */
-    UT_PG_SHUTDOWN,
-} ut_pg_status;
+    UT_PGSQL_SHUTDOWN,
+} ut_pgsql_status;
 
-typedef struct ut_pg_reply {
-    ut_pg_status status;
-    /* with UT_PG_OK: the result, read it with libpq (PQntuples,
+typedef struct ut_pgsql_reply {
+    ut_pgsql_status status;
+    /* with UT_PGSQL_OK: the result, read it with libpq (PQntuples,
      * PQgetvalue ...). NULL otherwise */
     PGresult *res;
-    /* with UT_PG_SQL_ERROR: the five characters of the error, "" otherwise */
+    /* with UT_PGSQL_SQL_ERROR: the five characters of the error, "" otherwise */
     const char *sqlstate;
-    /* what went wrong, "" with UT_PG_OK */
+    /* what went wrong, "" with UT_PGSQL_OK */
     const char *message;
-} ut_pg_reply;
+} ut_pgsql_reply;
 
 /* the reply and all it points to are only valid during the call */
-typedef void (*ut_pg_callback)(ut_pg_reply *reply, void *privdata);
+typedef void (*ut_pgsql_callback)(ut_pgsql_reply *reply, void *privdata);
 
-/* conn is the connection, yours until ut_pg_conn_release; or NULL, when
+/* conn is the connection, yours until ut_pgsql_conn_release; or NULL, when
  * error says why there is none (timeout, shutdown) */
-typedef void (*ut_pg_acquire_callback)(ut_pg_conn *conn, const char *error, void *privdata);
+typedef void (*ut_pgsql_acquire_callback)(ut_pgsql_conn *conn, const char *error, void *privdata);
 
-typedef struct ut_pg_cfg {
+typedef struct ut_pgsql_cfg {
     /* must: of the key=value form, "host=db.internal user=app dbname=app".
      * what libpq takes, a server setting too:
      * options='-c statement_timeout=5000' */
@@ -95,7 +95,7 @@ typedef struct ut_pg_cfg {
     /* connections, 0 for 4 */
     uint32_t size;
     /* queries and acquires that may wait for a connection, 0 for 10000.
-     * beyond it ut_pg_query and ut_pg_acquire return -1 */
+     * beyond it ut_pgsql_query and ut_pgsql_acquire return -1 */
     uint32_t max_waiting;
     /* seconds a query may take, waiting for a connection included, an
      * acquire may wait, and a connect may take. 0 for 10 */
@@ -107,14 +107,14 @@ typedef struct ut_pg_cfg {
      * nothing is printed otherwise */
     void (*on_error)(const char *message);
     /* optional: every query when it ends, with its status, the seconds it
-     * took from ut_pg_query on (the wait for a connection included), its sql
+     * took from ut_pgsql_query on (the wait for a connection included), its sql
      * and what went wrong ("" if nothing did): for the log of slow or failed
      * queries, or for counts of your own. called before the callback */
-    void (*on_done)(ut_pg_status status, double seconds, const char *sql, const char *message);
-} ut_pg_cfg;
+    void (*on_done)(ut_pgsql_status status, double seconds, const char *sql, const char *message);
+} ut_pgsql_cfg;
 
 /* how it stands now: counts over time are on_done's */
-typedef struct ut_pg_stats {
+typedef struct ut_pgsql_stats {
     uint32_t size;
     /* connected */
     uint32_t up;
@@ -123,19 +123,19 @@ typedef struct ut_pg_stats {
     /* acquired */
     uint32_t held;
     uint32_t waiting;
-} ut_pg_stats;
+} ut_pgsql_stats;
 
 /* a query or an acquire, inside the pool */
-struct ut_pg_request;
+struct ut_pgsql_request;
 
 /* the fields are for reading only */
-struct ut_pg_conn {
+struct ut_pgsql_conn {
     /* first: the watcher leads back to the connection */
     ev_io io;
-    ut_pg_pool *pool;
+    ut_pgsql_pool *pool;
     PGconn *conn;
     int state;
-    struct ut_pg_request *query;
+    struct ut_pgsql_request *query;
     /* the first result of the query */
     PGresult *result;
     /* the timeout of the connect or of the query on it, or when to connect
@@ -148,9 +148,9 @@ struct ut_pg_conn {
     char hostaddr[INET6_ADDRSTRLEN];
 };
 
-struct ut_pg_pool {
+struct ut_pgsql_pool {
     struct ev_loop *loop;
-    ut_pg_cfg cfg;
+    ut_pgsql_cfg cfg;
     /* the options of the conninfo that are set, as PQconnectStartParams
      * takes them, with room for hostaddr and the NULL at the end */
     PQconninfoOption *options;
@@ -159,9 +159,9 @@ struct ut_pg_pool {
     int count;
     /* the host to look up, NULL if there is none to look up */
     const char *host;
-    ut_pg_conn *conns;
-    struct ut_pg_request *head;
-    struct ut_pg_request *tail;
+    ut_pgsql_conn *conns;
+    struct ut_pgsql_request *head;
+    struct ut_pgsql_request *tail;
     uint32_t waiting;
     nw_timer tick;
     /* hands what waits to the free connections, in the next turn of the
@@ -172,39 +172,39 @@ struct ut_pg_pool {
 
 /* create the pool and start connecting. cfg is copied. return NULL if the
  * conninfo can't be parsed or memory runs out */
-ut_pg_pool *ut_pg_create(ut_pg_cfg *cfg);
+ut_pgsql_pool *ut_pgsql_create(ut_pgsql_cfg *cfg);
 
 /* send sql with its parameters ($1 ...; text, NULL for NULL; all copied) on
  * a free connection, or when one is free. callback is called once, on this
  * thread, never inside this call. return 0, or -1 if too many wait, or no
  * connection is up and none is coming up: callback is then not called */
-int ut_pg_query(ut_pg_pool *pool, const char *sql, int nparams, const char *const *params,
-        ut_pg_callback callback, void *privdata);
+int ut_pgsql_query(ut_pgsql_pool *pool, const char *sql, int nparams, const char *const *params,
+        ut_pgsql_callback callback, void *privdata);
 
 /* get a connection of its own, for the queries of a transaction. callback
  * is called once with it, or with NULL after timeout. return 0, or -1 as
- * ut_pg_query */
-int ut_pg_acquire(ut_pg_pool *pool, ut_pg_acquire_callback callback, void *privdata);
+ * ut_pgsql_query */
+int ut_pgsql_acquire(ut_pgsql_pool *pool, ut_pgsql_acquire_callback callback, void *privdata);
 
 /* a query on an acquired connection, one at a time: return -1 while one is
  * on it, or once the connection broke (its transaction is gone: release
- * it). the callback as with ut_pg_query */
-int ut_pg_conn_query(ut_pg_conn *conn, const char *sql, int nparams, const char *const *params,
-        ut_pg_callback callback, void *privdata);
+ * it). the callback as with ut_pgsql_query */
+int ut_pgsql_conn_query(ut_pgsql_conn *conn, const char *sql, int nparams, const char *const *params,
+        ut_pgsql_callback callback, void *privdata);
 
 /* give an acquired connection back. one that is not out of its transaction
  * (no COMMIT or ROLLBACK, or a query still on it) is closed and connected
  * again, never handed to someone else as it is: what it began is rolled
- * back by the server. a query still on it is told UT_PG_CONN_LOST, from
+ * back by the server. a query still on it is told UT_PGSQL_CONN_LOST, from
  * inside this call: the one case where a callback is */
-void ut_pg_conn_release(ut_pg_conn *conn);
+void ut_pgsql_conn_release(ut_pgsql_conn *conn);
 
-void ut_pg_get_stats(ut_pg_pool *pool, ut_pg_stats *stats);
+void ut_pgsql_get_stats(ut_pgsql_pool *pool, ut_pgsql_stats *stats);
 
 /* close the connections and free the pool. every query and acquire not
- * answered yet is, with UT_PG_SHUTDOWN or NULL. not from a callback of the
+ * answered yet is, with UT_PGSQL_SHUTDOWN or NULL. not from a callback of the
  * pool. the connections acquired end with it: don't use or release them
  * afterwards */
-void ut_pg_release(ut_pg_pool *pool);
+void ut_pgsql_release(ut_pgsql_pool *pool);
 
 # endif

@@ -49,11 +49,11 @@ RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/librpc.a
 
 # the clients of other services, a library each, as each needs a client
-# library of its own: libut_pg.a needs libpq
-PG_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
-PG_LIB  := $(B)/libut_pg.a
-MY_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
-MY_LIB  := $(B)/libut_my.a
+# library of its own: libut_pgsql.a needs libpq
+PGSQL_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
+PGSQL_LIB  := $(B)/libut_pgsql.a
+MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
+MYSQL_LIB  := $(B)/libut_mysql.a
 HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 HTTP_LIB := $(B)/libut_http.a
 # ut_ws needs nothing more than asnw and zlib
@@ -86,11 +86,11 @@ $(RPC_LIB): $(RPC_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
-$(PG_LIB): $(B)/clients/ut_pg.o
+$(PGSQL_LIB): $(B)/clients/ut_pgsql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(MY_LIB): $(B)/clients/ut_my.o
+$(MYSQL_LIB): $(B)/clients/ut_mysql.o
 	rm -f $@
 	ar rcs $@ $^
 
@@ -110,15 +110,15 @@ $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/example/shortlink: LDLIBS += -lsqlite3
-# what uses ut_pg: libasnw.a again after it, which it needs
-PG_USERS := $(B)/example/pg_async $(B)/unittest/t_pg
-$(B)/clients/ut_pg.o $(patsubst %,%.o,$(PG_USERS)): CFLAGS += $(PG_CFLAGS)
-$(PG_USERS): $(PG_LIB)
-$(PG_USERS): LDLIBS := $(PG_LIB) $(LIB) -lpq $(LDLIBS)
-MY_USERS := $(B)/unittest/t_my
-$(B)/clients/ut_my.o $(patsubst %,%.o,$(MY_USERS)): CFLAGS += $(MY_CFLAGS)
-$(MY_USERS): $(MY_LIB)
-$(MY_USERS): LDLIBS := $(MY_LIB) $(LIB) -lmariadb $(LDLIBS)
+# what uses ut_pgsql: libasnw.a again after it, which it needs
+PGSQL_USERS := $(B)/example/pgsql_async $(B)/unittest/t_pgsql
+$(B)/clients/ut_pgsql.o $(patsubst %,%.o,$(PGSQL_USERS)): CFLAGS += $(PGSQL_CFLAGS)
+$(PGSQL_USERS): $(PGSQL_LIB)
+$(PGSQL_USERS): LDLIBS := $(PGSQL_LIB) $(LIB) -lpq $(LDLIBS)
+MYSQL_USERS := $(B)/unittest/t_mysql
+$(B)/clients/ut_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
+$(MYSQL_USERS): $(MYSQL_LIB)
+$(MYSQL_USERS): LDLIBS := $(MYSQL_LIB) $(LIB) -lmariadb $(LDLIBS)
 HTTP_USERS := $(B)/unittest/t_http_client
 $(B)/clients/ut_http.o $(patsubst %,%.o,$(HTTP_USERS)): CFLAGS += $(HTTP_CFLAGS)
 $(HTTP_USERS): $(HTTP_LIB)

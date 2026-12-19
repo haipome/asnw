@@ -3,8 +3,8 @@
  * of MariaDB Connector/C, on a pool of connections, without threads.
  */
 
-# ifndef _UT_MY_H_
-# define _UT_MY_H_
+# ifndef _UT_MYSQL_H_
+# define _UT_MYSQL_H_
 
 # include <stdint.h>
 # include <mysql.h>
@@ -14,17 +14,17 @@
 # include "nw_dns.h"
 
 /*
- * as clients/ut_pg.h, for MySQL and MariaDB servers, with the client library
+ * as clients/ut_pgsql.h, for MySQL and MariaDB servers, with the client library
  * of MariaDB (libmariadb, "Connector/C"), whose calls have a form that does
  * not block (mysql_real_query_start / _cont ...). a pool is a few
  * connections to one server, all of it on the loop of the thread that
  * created it; with a nw_hub, a pool on every worker.
  *
- *   ut_my_create          connects, in the background
- *   ut_my_query           a query on any free connection, or after the ones
+ *   ut_mysql_create       connects, in the background
+ *   ut_mysql_query        a query on any free connection, or after the ones
  *                         that wait
- *   ut_my_acquire         a connection of its own, for a transaction
- *   ut_my_release         the end; every query not answered is told so
+ *   ut_mysql_acquire      a connection of its own, for a transaction
+ *   ut_mysql_release      the end; every query not answered is told so
  *
  * parameters: the text protocol of MySQL has none, so a ? of the query
  * (not one inside quotes or a comment) is replaced, when it is sent, by its
@@ -36,7 +36,7 @@
  * (mysql_store_result) and handed to the callback; the further results of a
  * CALL are read and dropped.
  *
- * the rest is as with ut_pg: a connection that breaks is connected again by
+ * the rest is as with ut_pgsql: a connection that breaks is connected again by
  * itself, retry seconds later; a query that was on it, or that timed out,
  * is told so and not sent again, as nobody knows whether it was done; a
  * query that timed out closes its connection, the way to stop it that does
@@ -52,48 +52,48 @@
  * the pool.
  */
 
-typedef struct ut_my_pool ut_my_pool;
-typedef struct ut_my_conn ut_my_conn;
+typedef struct ut_mysql_pool ut_mysql_pool;
+typedef struct ut_mysql_conn ut_mysql_conn;
 
-typedef enum ut_my_status {
+typedef enum ut_mysql_status {
     /* done: res, affected_rows, insert_id */
-    UT_MY_OK,
+    UT_MYSQL_OK,
     /* the server refused the statement: error (1062 for a duplicate key
      * ...), sqlstate, message. it was not done */
-    UT_MY_SQL_ERROR,
+    UT_MYSQL_SQL_ERROR,
     /* the connection broke while the query was on it: done or not, nobody
      * knows */
-    UT_MY_CONN_LOST,
+    UT_MYSQL_CONN_LOST,
     /* no answer within timeout: if it was sent, done or not, nobody knows */
-    UT_MY_TIMEOUT,
+    UT_MYSQL_TIMEOUT,
     /* the pool is being released */
-    UT_MY_SHUTDOWN,
-} ut_my_status;
+    UT_MYSQL_SHUTDOWN,
+} ut_mysql_status;
 
-typedef struct ut_my_reply {
-    ut_my_status status;
-    /* with UT_MY_OK and a statement that gives rows: the rows, read with
+typedef struct ut_mysql_reply {
+    ut_mysql_status status;
+    /* with UT_MYSQL_OK and a statement that gives rows: the rows, read with
      * mysql_fetch_row, mysql_num_rows ... NULL otherwise */
     MYSQL_RES *res;
-    /* with UT_MY_OK: rows changed, and the id given by AUTO_INCREMENT */
+    /* with UT_MYSQL_OK: rows changed, and the id given by AUTO_INCREMENT */
     uint64_t affected_rows;
     uint64_t insert_id;
-    /* with UT_MY_SQL_ERROR: the number of the error, its five characters;
+    /* with UT_MYSQL_SQL_ERROR: the number of the error, its five characters;
      * 0 and "" otherwise */
     unsigned int error;
     const char *sqlstate;
-    /* what went wrong, "" with UT_MY_OK */
+    /* what went wrong, "" with UT_MYSQL_OK */
     const char *message;
-} ut_my_reply;
+} ut_mysql_reply;
 
 /* the reply and all it points to are only valid during the call */
-typedef void (*ut_my_callback)(ut_my_reply *reply, void *privdata);
+typedef void (*ut_mysql_callback)(ut_mysql_reply *reply, void *privdata);
 
-/* conn is the connection, yours until ut_my_conn_release; or NULL, when
+/* conn is the connection, yours until ut_mysql_conn_release; or NULL, when
  * error says why there is none (timeout, shutdown) */
-typedef void (*ut_my_acquire_callback)(ut_my_conn *conn, const char *error, void *privdata);
+typedef void (*ut_mysql_acquire_callback)(ut_mysql_conn *conn, const char *error, void *privdata);
 
-typedef struct ut_my_cfg {
+typedef struct ut_mysql_cfg {
     /* must: a name, an address, or "localhost" for the unix socket */
     const char *host;
     /* 0 for 3306 */
@@ -119,33 +119,33 @@ typedef struct ut_my_cfg {
     /* optional: a connect that failed, a connection that broke, for the log */
     void (*on_error)(const char *message);
     /* optional: every query when it ends, with its status, the seconds it
-     * took from ut_my_query on (the wait for a connection included), its sql
+     * took from ut_mysql_query on (the wait for a connection included), its sql
      * and what went wrong ("" if nothing did): for the log of slow or failed
      * queries, or for counts of your own. called before the callback */
-    void (*on_done)(ut_my_status status, double seconds, const char *sql, const char *message);
-} ut_my_cfg;
+    void (*on_done)(ut_mysql_status status, double seconds, const char *sql, const char *message);
+} ut_mysql_cfg;
 
 /* how it stands now: counts over time are on_done's */
-typedef struct ut_my_stats {
+typedef struct ut_mysql_stats {
     uint32_t size;
     uint32_t up;
     uint32_t busy;
     uint32_t held;
     uint32_t waiting;
-} ut_my_stats;
+} ut_mysql_stats;
 
 /* a query or an acquire, inside the pool */
-struct ut_my_request;
+struct ut_mysql_request;
 
 /* the fields are for reading only */
-struct ut_my_conn {
+struct ut_mysql_conn {
     /* first: the watcher leads back to the connection */
     ev_io io;
-    ut_my_pool *pool;
+    ut_mysql_pool *pool;
     MYSQL *mysql;
     int state;
     int op;
-    struct ut_my_request *query;
+    struct ut_mysql_request *query;
     /* the query as sent, its ? replaced */
     char *text;
     /* the first result */
@@ -161,14 +161,14 @@ struct ut_my_conn {
     char hostaddr[INET6_ADDRSTRLEN];
 };
 
-struct ut_my_pool {
+struct ut_mysql_pool {
     struct ev_loop *loop;
-    ut_my_cfg cfg;
+    ut_mysql_cfg cfg;
     /* the host to look up, NULL if there is none */
     bool lookup;
-    ut_my_conn *conns;
-    struct ut_my_request *head;
-    struct ut_my_request *tail;
+    ut_mysql_conn *conns;
+    struct ut_mysql_request *head;
+    struct ut_mysql_request *tail;
     uint32_t waiting;
     nw_timer tick;
     nw_timer kick;
@@ -177,39 +177,39 @@ struct ut_my_pool {
 
 /* create the pool and start connecting. cfg and its strings are copied.
  * return NULL if host or user is missing, or memory runs out */
-ut_my_pool *ut_my_create(ut_my_cfg *cfg);
+ut_mysql_pool *ut_mysql_create(ut_mysql_cfg *cfg);
 
 /* send sql, its ? replaced by params (text, NULL for NULL), on a free
  * connection, or when one is free. callback is called once, on this thread,
  * never inside this call. return 0, or -1 if the number of ? is not
  * nparams, too many wait, or no connection is up and none is coming up:
  * callback is then not called */
-int ut_my_query(ut_my_pool *pool, const char *sql, int nparams, const char *const *params,
-        ut_my_callback callback, void *privdata);
+int ut_mysql_query(ut_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
+        ut_mysql_callback callback, void *privdata);
 
 /* get a connection of its own, for the queries of a transaction. callback
  * is called once with it, or with NULL after timeout. return 0, or -1 as
- * ut_my_query */
-int ut_my_acquire(ut_my_pool *pool, ut_my_acquire_callback callback, void *privdata);
+ * ut_mysql_query */
+int ut_mysql_acquire(ut_mysql_pool *pool, ut_mysql_acquire_callback callback, void *privdata);
 
 /* a query on an acquired connection, one at a time: return -1 while one is
  * on it, or once the connection broke (its transaction is gone: release
  * it) */
-int ut_my_conn_query(ut_my_conn *conn, const char *sql, int nparams, const char *const *params,
-        ut_my_callback callback, void *privdata);
+int ut_mysql_conn_query(ut_mysql_conn *conn, const char *sql, int nparams, const char *const *params,
+        ut_mysql_callback callback, void *privdata);
 
 /* give an acquired connection back. one still inside its transaction, or
  * with a query on it, is closed and connected again, never handed on as it
  * is: what it began is rolled back by the server. a query still on it is
- * told UT_MY_CONN_LOST, from inside this call: the one case where a
+ * told UT_MYSQL_CONN_LOST, from inside this call: the one case where a
  * callback is */
-void ut_my_conn_release(ut_my_conn *conn);
+void ut_mysql_conn_release(ut_mysql_conn *conn);
 
-void ut_my_get_stats(ut_my_pool *pool, ut_my_stats *stats);
+void ut_mysql_get_stats(ut_mysql_pool *pool, ut_mysql_stats *stats);
 
 /* close the connections and free the pool. every query and acquire not
- * answered yet is, with UT_MY_SHUTDOWN or NULL. not from a callback of the
+ * answered yet is, with UT_MYSQL_SHUTDOWN or NULL. not from a callback of the
  * pool. the connections acquired end with it */
-void ut_my_release(ut_my_pool *pool);
+void ut_mysql_release(ut_mysql_pool *pool);
 
 # endif
