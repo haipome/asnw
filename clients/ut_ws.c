@@ -270,7 +270,6 @@ static void send_close(ut_ws *ws, int code, const char *reason)
  * reconnect, unless ut_ws_stop */
 static void drop(ut_ws *ws)
 {
-    ws->restart = true;
     nw_clt_stop(ws->clt);
 }
 
@@ -386,14 +385,21 @@ static void on_close(nw_ses *ses)
         inflateEnd(&ws->inflater);
         ws->inflater_ready = false;
     }
-    if (was_open && ws->type.on_close)
+    if (was_open && ws->type.on_close) {
+        ws->in_close = true;
         ws->type.on_close(ws, code, reason);
-    /* lost: nw_clt connects again by itself. dropped here: this does */
-    if (ws->restart) {
-        ws->restart = false;
-        if (!ws->stopped)
-            timer_start(ws, ws->cfg.reconnect, on_restart);
+        ws->in_close = false;
+        /* started again from the callback: that start stands */
+        if (ws->started_in_close) {
+            ws->started_in_close = false;
+            return;
+        }
     }
+    /* however it ended, nw_clt would connect again at once after a loss:
+     * stopped here, and started again after reconnect, unless ut_ws_stop */
+    nw_clt_stop(ws->clt);
+    if (!ws->stopped)
+        timer_start(ws, ws->cfg.reconnect, on_restart);
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -842,7 +848,9 @@ ut_ws *ut_ws_create(ut_ws_cfg *cfg, ut_ws_type *type, void *privdata)
         clt_cfg.sock_type = SOCK_STREAM;
         clt_cfg.max_pkg_size = ws->cfg.max_message_size + FRAME_HEADER_MAX > HANDSHAKE_MAX_SIZE ?
             ws->cfg.max_message_size + FRAME_HEADER_MAX : HANDSHAKE_MAX_SIZE;
-        clt_cfg.reconnect_timeout = ws->cfg.reconnect;
+        /* what nw_clt gives a connect to answer: its own reconnect is not
+         * used, on_close stops it and this client starts it again */
+        clt_cfg.reconnect_timeout = ws->cfg.timeout;
         nw_clt_type clt_type;
         memset(&clt_type, 0, sizeof(clt_type));
         clt_type.decode_pkg = decode_pkg;
@@ -864,9 +872,18 @@ ut_ws *ut_ws_create(ut_ws_cfg *cfg, ut_ws_type *type, void *privdata)
 
 int ut_ws_start(ut_ws *ws)
 {
-    ws->stopped = false;
-    ws->restart = false;
     nw_timer_stop(&ws->timer);
+    if (ws->in_close) {
+        /* from on_close: the connection is over already */
+        ws->started_in_close = true;
+        ws->stopped = false;
+        return nw_clt_start(ws->clt);
+    }
+    /* what goes on ends first, as any connection ends: on_close if it was
+     * open, all of its state let go */
+    ws->stopped = true;
+    nw_clt_stop(ws->clt);
+    ws->stopped = false;
     return nw_clt_start(ws->clt);
 }
 

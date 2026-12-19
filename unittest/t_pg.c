@@ -324,6 +324,77 @@ static void test_no_server(void)
     ut_pg_release(pool);
 }
 
+static void test_idle_loss(void)
+{
+    /* the server ends a connection that waits for work (an idle timeout, a
+     * restart): it is told, and up again at once, not retry seconds later */
+    done_reset();
+    ut_pg_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PG_OK);
+    char pid[64];
+    snprintf(pid, sizeof(pid), "%s", a.value);
+
+    PGconn *admin = PQconnectdb(conninfo);
+    CHECK(PQstatus(admin) == CONNECTION_OK);
+    const char *params[] = { pid };
+    PGresult *res = PQexecParams(admin, "SELECT pg_terminate_backend($1::int)", 1, NULL, params, NULL, NULL, 0);
+    CHECK(PQresultStatus(res) == PGRES_TUPLES_OK);
+    PQclear(res);
+    PQfinish(admin);
+
+    wait_for(&errors, 1, 2);
+    CHECK_EQ(errors, 1);
+    run_for(0.1);
+    CHECK_EQ(query(pool, "SELECT pg_backend_pid()", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_PG_OK);
+    CHECK(strcmp(a.value, pid) != 0);
+    CHECK_EQ(told[UT_PG_CONN_LOST], 0);
+    ut_pg_release(pool);
+}
+
+static void test_connect_timeout(void)
+{
+    /* the kernel takes the connection, nobody answers it: the connect gives
+     * up after timeout, and says so */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(fd >= 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK_EQ(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(fd, 16), 0);
+    socklen_t len = sizeof(addr);
+    CHECK_EQ(getsockname(fd, (struct sockaddr *)&addr, &len), 0);
+
+    char info[128];
+    snprintf(info, sizeof(info), "host=127.0.0.1 port=%d user=asnw dbname=asnw", ntohs(addr.sin_port));
+    ut_pg_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    cfg.timeout = 0.5;
+    cfg.retry = 5;
+    cfg.on_done = on_done;
+    cfg.on_error = on_error;
+    done_reset();
+    ut_pg_pool *pool = ut_pg_create(&cfg);
+    CHECK(pool != NULL);
+    double start = now();
+    wait_for(&errors, 1, 3);
+    CHECK_EQ(errors, 1);
+    CHECK(now() - start < 1.5);
+    ut_pg_stats st;
+    ut_pg_get_stats(pool, &st);
+    CHECK_EQ(st.up, 0u);
+    ut_pg_release(pool);
+    close(fd);
+}
+
 int main(void)
 {
     conninfo = getenv("ASNW_PG_CONNINFO");
@@ -337,6 +408,8 @@ int main(void)
     test_transactions();
     test_name_and_release();
     test_no_server();
+    test_idle_loss();
+    test_connect_timeout();
     nw_loop_release();
     return 0;
 }

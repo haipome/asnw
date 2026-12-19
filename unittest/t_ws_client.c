@@ -10,6 +10,13 @@ static int mute_port;
 static nw_ws_svr *server;
 static nw_svr *mute;
 static int server_closed;
+/* takes connections and closes them at once */
+static nw_svr *slam;
+static int slam_port;
+static int slam_opened;
+/* a connection the server stops reading from, and drops a little later */
+static uint64_t drop_id;
+static nw_timer drop_timer;
 static nw_timer beat;
 
 static double now(void)
@@ -40,10 +47,25 @@ static void run_for(double seconds)
  * the server: echoes, and does what some messages ask
  */
 
+static void on_drop(nw_timer *timer, void *privdata)
+{
+    nw_svr *raw = privdata;
+    nw_ses *ses = nw_svr_get(raw, drop_id);
+    if (ses)
+        nw_svr_close(raw, ses);
+}
+
 static void on_server_message(nw_ses *ses, bool binary, void *data, size_t size)
 {
     const char *text = data;
-    if (!binary && strncmp(text, "close:", 6) == 0) {
+    if (!binary && strcmp(text, "pause-and-drop") == 0) {
+        /* what comes next is not read, a close frame neither: it is not
+         * answered, and the connection is dropped 0.3 s later */
+        nw_ses_pause_read(ses);
+        drop_id = ses->id;
+        nw_timer_set(&drop_timer, 0.3, false, on_drop, ses->svr);
+        nw_timer_start(&drop_timer);
+    } else if (!binary && strncmp(text, "close:", 6) == 0) {
         nw_ws_close(ses, atoi(text + 6), "bye");
     } else if (!binary && strncmp(text, "big:", 4) == 0) {
         size_t n = atoi(text + 4);
@@ -98,6 +120,34 @@ static int mute_decode(nw_ses *ses, void *data, size_t max)
 
 static void mute_recv(nw_ses *ses, void *data, size_t size)
 {
+}
+
+static void slam_open(nw_ses *ses)
+{
+    slam_opened++;
+    nw_svr_close(ses->svr, ses);
+}
+
+static void slam_start(void)
+{
+    char where[64];
+    snprintf(where, sizeof(where), "tcp@127.0.0.1:%d", slam_port);
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse(where, &bind.addr, &bind.sock_type), 0);
+    nw_svr_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+    cfg.max_pkg_size = 4096;
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = mute_decode;
+    type.on_recv_pkg = mute_recv;
+    type.on_open = slam_open;
+    slam = nw_svr_create(&cfg, &type, NULL);
+    CHECK(slam != NULL);
+    CHECK_EQ(nw_svr_start(slam), 0);
 }
 
 static void mute_start(void)
@@ -209,6 +259,13 @@ static void send_and_wait(ut_ws *ws, seen *s, const char *text)
     CHECK_EQ(ut_ws_send_text(ws, text), 0);
     wait_for(&s->messages, before + 1, 5);
     CHECK_EQ(s->messages, before + 1);
+}
+
+/* a message the server does not answer */
+static void send_and_wait_none(ut_ws *ws, const char *text)
+{
+    CHECK_EQ(ut_ws_send_text(ws, text), 0);
+    run_for(0.05);
 }
 
 static void test_messages(void)
@@ -392,13 +449,67 @@ static void test_ping_and_timeouts(void)
     run_for(0.1);
 }
 
+/* the life of a connection when it does not end the plain way */
+static void test_lifecycle(void)
+{
+    seen s;
+
+    /* stopped, then the server drops the connection instead of answering
+     * the close: closed it stays */
+    ut_ws *ws = client(&s, port, NULL, false, 0);
+    wait_for(&s.opened, 1, 5);
+    send_and_wait_none(ws, "pause-and-drop");
+    ut_ws_stop(ws);
+    wait_for(&s.closed, 1, 5);
+    run_for(1.0);
+    CHECK_EQ(s.closed, 1);
+    CHECK_EQ(s.opened, 1);
+    ut_ws_release(ws);
+    free(s.last);
+
+    /* started again while open: the connection there ends as any does,
+     * with on_close, before the next one has its on_open */
+    ws = client(&s, port, "chat", false, 0);
+    wait_for(&s.opened, 1, 5);
+    CHECK_EQ(ut_ws_start(ws), 0);
+    CHECK_EQ(s.closed, 1);
+    wait_for(&s.opened, 2, 5);
+    send_and_wait(ws, &s, "after a start");
+    /* stopped and started at once, the close not answered yet */
+    ut_ws_stop(ws);
+    CHECK_EQ(ut_ws_start(ws), 0);
+    CHECK_EQ(s.closed, 2);
+    wait_for(&s.opened, 3, 5);
+    send_and_wait(ws, &s, "and again");
+    ut_ws_release(ws);
+    free(s.last);
+
+    /* a server that takes the connection and closes it at once: tried again
+     * every reconnect seconds (0.2), not as fast as it can */
+    int before = slam_opened;
+    ws = client(&s, slam_port, NULL, false, 0);
+    run_for(1.0);
+    CHECK(slam_opened - before >= 2);
+    CHECK(slam_opened - before <= 8);
+    CHECK_EQ(s.opened, 0);
+    ut_ws_release(ws);
+
+    /* the connect has timeout, not reconnect, to take */
+    ws = client(&s, port, NULL, false, 0);
+    CHECK(ws->clt->reconnect_timeout >= ws->cfg.timeout);
+    ut_ws_release(ws);
+    run_for(0.1);
+}
+
 int main(void)
 {
     nw_loop_init();
     port = 20000 + getpid() % 20000;
     mute_port = port + 1;
+    slam_port = port + 2;
     server_start();
     mute_start();
+    slam_start();
     nw_timer_set(&beat, 0.01, true, on_beat, NULL);
     nw_timer_start(&beat);
 
@@ -406,11 +517,14 @@ int main(void)
     test_deflate_and_protocol();
     test_close_and_reconnect();
     test_ping_and_timeouts();
+    test_lifecycle();
 
     nw_timer_stop(&beat);
     if (server)
         nw_ws_svr_release(server);
     nw_svr_release(mute);
+    nw_svr_release(slam);
+    nw_timer_stop(&drop_timer);
     nw_loop_release();
     return 0;
 }

@@ -70,10 +70,12 @@ typedef struct ut_ws_cfg {
     uint32_t max_message_size;
     /* seconds between pings, 0 for 30 */
     double ping_interval;
-    /* seconds for the handshake, for a close to be answered, and beyond the
-     * ping interval for the server to say anything at all. 0 for 10 */
+    /* seconds for the connect, for the handshake, for a close to be answered,
+     * and beyond the ping interval for the server to say anything at all. 0
+     * for 10 */
     double timeout;
-    /* seconds before connecting again, 0 for 1 */
+    /* seconds before connecting again, however the connection ended or the
+     * attempt failed, 0 for 1 */
     double reconnect;
 } ut_ws_cfg;
 
@@ -109,8 +111,9 @@ struct ut_ws {
     int state;
     /* ut_ws_stop: stay closed */
     bool stopped;
-    /* the connection is dropped on purpose: connect again after reconnect */
-    bool restart;
+    /* on_close is running; and ut_ws_start was called from it */
+    bool in_close;
+    bool started_in_close;
     /* on_open was called for this connection */
     bool opened;
     char accept[32];

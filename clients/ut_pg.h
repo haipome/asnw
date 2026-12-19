@@ -32,8 +32,9 @@
  * (PQsendQueryParams): BEGIN, the statements and COMMIT of a transaction are
  * as many queries, on a connection that was acquired.
  *
- * a connection that breaks is connected again, retry seconds later, by
- * itself. a query that was sent on it is told that the connection was lost,
+ * a connection that the server closes while nothing is on it is connected
+ * again at once; one that breaks otherwise, or does not come up within
+ * timeout, retry seconds later, by itself. a query that was sent on it is told that the connection was lost,
  * and is not sent again: it may have been done or not, and to do an update
  * twice is worse than to say that it failed. the same holds for a query that
  * timed out, whose connection is closed, as the only way to stop it that does
@@ -96,8 +97,8 @@ typedef struct ut_pg_cfg {
     /* queries and acquires that may wait for a connection, 0 for 10000.
      * beyond it ut_pg_query and ut_pg_acquire return -1 */
     uint32_t max_waiting;
-    /* seconds a query may take, waiting for a connection included, and an
-     * acquire may wait. 0 for 10 */
+    /* seconds a query may take, waiting for a connection included, an
+     * acquire may wait, and a connect may take. 0 for 10 */
     double timeout;
     /* seconds before a connection that broke, or never came up, is tried
      * again. 0 for 1 */
@@ -137,7 +138,8 @@ struct ut_pg_conn {
     struct ut_pg_request *query;
     /* the first result of the query */
     PGresult *result;
-    /* the timeout of the query on it, or when to connect again: never both */
+    /* the timeout of the connect or of the query on it, or when to connect
+     * again: one at a time */
     nw_timer timer;
     nw_dns_query *dns;
     /* acquired; and, broken since, so that its transaction is gone */

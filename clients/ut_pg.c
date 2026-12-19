@@ -315,14 +315,24 @@ static void conn_done(ut_pg_conn *c)
 
 static void conn_read(ut_pg_conn *c)
 {
-    if (!PQconsumeInput(c->conn)) {
-        conn_fail(c, UT_PG_CONN_LOST, "read", NULL);
-        return;
-    }
+    int ok = PQconsumeInput(c->conn);
     if (c->state == IDLE) {
         /* a notice, or the end of the connection: nothing is waited for */
-        if (PQstatus(c->conn) == CONNECTION_BAD)
-            conn_fail(c, UT_PG_CONN_LOST, "connection", NULL);
+        if (!ok || PQstatus(c->conn) == CONNECTION_BAD) {
+            /* the server closed it while nothing was on it (an idle
+             * timeout, a restart, pg_terminate_backend): told, and
+             * connected again at once. if the server is down, that connect
+             * fails, and the next waits retry */
+            char message[512];
+            conn_message(c, "connection", NULL, message, sizeof(message));
+            if (c->pool->cfg.on_error)
+                c->pool->cfg.on_error(message);
+            conn_close(c, UT_PG_CONN_LOST, message, 0);
+        }
+        return;
+    }
+    if (!ok) {
+        conn_fail(c, UT_PG_CONN_LOST, "read", NULL);
         return;
     }
     while (!PQisBusy(c->conn)) {
@@ -355,6 +365,7 @@ static void conn_poll(ut_pg_conn *c)
         watch(c, EV_WRITE);
         break;
     case PGRES_POLLING_OK:
+        nw_timer_stop(&c->timer);
         if (PQsetnonblocking(c->conn, 1) != 0) {
             conn_fail(c, UT_PG_CONN_LOST, "nonblocking", NULL);
             return;
@@ -391,6 +402,13 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
     }
 }
 
+static void on_connect_timeout(nw_timer *timer, void *privdata)
+{
+    ut_pg_conn *c = privdata;
+    if (c->state == CONNECTING)
+        conn_fail(c, UT_PG_CONN_LOST, "connect", "no answer in time");
+}
+
 static void conn_start(ut_pg_conn *c, const char *hostaddr)
 {
     ut_pg_pool *pool = c->pool;
@@ -408,6 +426,11 @@ static void conn_start(ut_pg_conn *c, const char *hostaddr)
         return;
     }
     c->state = CONNECTING;
+    /* libpq's connect_timeout is for PQconnectdb alone: a server that
+     * takes the connection and says nothing would hold it for ever */
+    nw_timer_stop(&c->timer);
+    nw_timer_set(&c->timer, pool->cfg.timeout, false, on_connect_timeout, c);
+    nw_timer_start(&c->timer);
     /* as if PQconnectPoll had said PGRES_POLLING_WRITING, see the libpq
      * manual */
     watch(c, EV_WRITE);
