@@ -59,6 +59,7 @@ HTTP_CLT_LIB := $(B)/libut_http_clt.a
 # ut_ws_clt needs nothing more than asnw and zlib
 WS_CLT_LIB := $(B)/libut_ws_clt.a
 REDIS_LIB := $(B)/libut_redis.a
+KAFKA_LIB := $(B)/libut_kafka.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -106,6 +107,10 @@ $(REDIS_LIB): $(B)/clients/ut_redis.o
 	rm -f $@
 	ar rcs $@ $^
 
+$(KAFKA_LIB): $(B)/clients/ut_kafka.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -129,6 +134,9 @@ $(WS_CLT_USERS): LDLIBS := $(WS_CLT_LIB) $(LIB) $(LDLIBS)
 REDIS_USERS := $(B)/unittest/t_redis
 $(REDIS_USERS): $(REDIS_LIB)
 $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
+KAFKA_USERS := $(B)/unittest/t_kafka $(B)/unittest/t_kafka_consumer $(B)/unittest/t_kafka_broadcast
+$(KAFKA_USERS): $(KAFKA_LIB)
+$(KAFKA_USERS): LDLIBS := $(KAFKA_LIB) $(LIB) -lrdkafka $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
