@@ -147,43 +147,77 @@ struct ut_mysql_request;
 struct ut_mysql_conn {
     /* first: the watcher leads back to the connection */
     ev_io io;
+
+    /* for the user */
+
     ut_mysql_pool *pool;
-    MYSQL *mysql;
     int state;
-    int op;
-    struct ut_mysql_request *query;
-    /* the query as sent, its ? replaced */
-    char *text;
-    /* the first result */
-    MYSQL_RES *res;
-    uint64_t affected_rows;
-    uint64_t insert_id;
+    /* acquired; and, broken since, so that its transaction is gone */
+    bool held;
+    bool lost;
+
+    /* the rest is internal, grouped by what it is for */
+
+    MYSQL *mysql;
     /* the timeout of the query on it or of the connect, or when to connect
      * again */
     nw_timer timer;
-    nw_dns_query *dns;
-    bool held;
-    bool lost;
-    char hostaddr[INET6_ADDRSTRLEN];
-    /* the addresses of the last lookup, and the next to try: a connect
-     * that fails goes on to the next address before it gives up */
-    nw_addr *addrs;
-    uint32_t addr_count;
-    uint32_t addr_next;
+    /* the query on it */
+    struct {
+        struct ut_mysql_request *request;
+        /* what the client library is in the middle of */
+        int op;
+        /* the query as sent, its ? replaced */
+        char *text;
+        /* the first result */
+        MYSQL_RES *res;
+        uint64_t affected_rows;
+        uint64_t insert_id;
+    } query;
+    /* the lookup of the host, and the address it gave to connect to */
+    struct {
+        nw_dns_query *dns;
+        /* the addresses of the last lookup, and the next to try: a connect
+         * that fails goes on to the next address before it gives up */
+        nw_addr *list;
+        uint32_t count;
+        uint32_t next;
+        char hostaddr[INET6_ADDRSTRLEN];
+    } addr;
 };
 
+/* the fields are for reading only */
 struct ut_mysql_pool {
-    struct ev_loop *loop;
+    /* for the user */
+
     ut_mysql_cfg cfg;
-    /* the host to look up, NULL if there is none */
-    bool lookup;
+
+    /* the rest is internal, grouped by what it is for */
+
+    struct ev_loop *loop;
+    /* cfg.size of them */
     ut_mysql_conn *conns;
-    struct ut_mysql_request *head;
-    struct ut_mysql_request *tail;
-    uint32_t waiting;
-    nw_timer tick;
-    nw_timer kick;
+    /* ut_mysql_release is under way */
     bool releasing;
+    /* what a connect passes to the client library: cfg, its strings copied */
+    struct {
+        /* cfg.host is a name to look up, not an address or "localhost" */
+        bool lookup;
+    } connect;
+    /* the queries and acquires that wait for a connection, oldest first */
+    struct {
+        struct ut_mysql_request *head;
+        struct ut_mysql_request *tail;
+        uint32_t waiting;
+    } queue;
+    /* the timers of the pool */
+    struct {
+        /* times out what waited too long */
+        nw_timer tick;
+        /* hands what waits to the free connections, in the next turn of the
+         * loop: a callback is never called from inside a call of the caller */
+        nw_timer kick;
+    } timer;
 };
 
 /* create the pool and start connecting. cfg and its strings are copied.

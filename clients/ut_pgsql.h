@@ -138,47 +138,77 @@ struct ut_pgsql_request;
 struct ut_pgsql_conn {
     /* first: the watcher leads back to the connection */
     ev_io io;
+
+    /* for the user */
+
     ut_pgsql_pool *pool;
-    PGconn *conn;
     int state;
-    struct ut_pgsql_request *query;
-    /* the first result of the query */
-    PGresult *result;
-    /* the timeout of the connect or of the query on it, or when to connect
-     * again: one at a time */
-    nw_timer timer;
-    nw_dns_query *dns;
     /* acquired; and, broken since, so that its transaction is gone */
     bool held;
     bool lost;
-    char hostaddr[INET6_ADDRSTRLEN];
-    /* the addresses of the last lookup, and the next to try: a connect
-     * that fails goes on to the next address before it gives up */
-    nw_addr *addrs;
-    uint32_t addr_count;
-    uint32_t addr_next;
+
+    /* the rest is internal, grouped by what it is for */
+
+    PGconn *conn;
+    /* the timeout of the connect or of the query on it, or when to connect
+     * again: one at a time */
+    nw_timer timer;
+    /* the query on it */
+    struct {
+        struct ut_pgsql_request *request;
+        /* the first result of the query */
+        PGresult *result;
+    } query;
+    /* the lookup of the host, and the address it gave to connect to */
+    struct {
+        nw_dns_query *dns;
+        /* the addresses of the last lookup, and the next to try: a connect
+         * that fails goes on to the next address before it gives up */
+        nw_addr *list;
+        uint32_t count;
+        uint32_t next;
+        char hostaddr[INET6_ADDRSTRLEN];
+    } addr;
 };
 
+/* the fields are for reading only */
 struct ut_pgsql_pool {
-    struct ev_loop *loop;
+    /* for the user */
+
     ut_pgsql_cfg cfg;
-    /* the options of the conninfo that are set, as PQconnectStartParams
-     * takes them, with room for hostaddr and the NULL at the end */
-    PQconninfoOption *options;
-    const char **keywords;
-    const char **values;
-    int count;
-    /* the host to look up, NULL if there is none to look up */
-    const char *host;
+
+    /* the rest is internal, grouped by what it is for */
+
+    struct ev_loop *loop;
+    /* cfg.size of them */
     ut_pgsql_conn *conns;
-    struct ut_pgsql_request *head;
-    struct ut_pgsql_request *tail;
-    uint32_t waiting;
-    nw_timer tick;
-    /* hands what waits to the free connections, in the next turn of the
-     * loop: a callback is never called from inside a call of the caller */
-    nw_timer kick;
+    /* ut_pgsql_release is under way */
     bool releasing;
+    /* what a connect passes to libpq */
+    struct {
+        /* the options of the conninfo that are set, as PQconnectStartParams
+         * takes them, with room for hostaddr and the NULL at the end */
+        PQconninfoOption *options;
+        const char **keywords;
+        const char **values;
+        int count;
+        /* the host to look up, NULL if there is none to look up */
+        const char *host;
+    } connect;
+    /* the queries and acquires that wait for a connection, oldest first */
+    struct {
+        struct ut_pgsql_request *head;
+        struct ut_pgsql_request *tail;
+        uint32_t waiting;
+    } queue;
+    /* the timers of the pool */
+    struct {
+        /* times out what waited too long */
+        nw_timer tick;
+        /* hands what waits to the free connections, in the next turn of the
+         * loop: a callback is never called from inside a call of the caller */
+        nw_timer kick;
+    } timer;
 };
 
 /* create the pool and start connecting. cfg is copied. return NULL if the

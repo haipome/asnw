@@ -121,15 +121,21 @@ struct ut_http_clt_sock;
 
 /* the fields are for reading only */
 struct ut_http_clt {
+    /* for the user */
+    /* with the defaults filled in */
+    ut_http_clt_cfg cfg;
+    /* requests not ended yet, the ones waiting for a connection included */
+    uint32_t in_flight;
+
+    /* the rest is internal */
     struct ev_loop *loop;
     CURLM *multi;
-    ut_http_clt_cfg cfg;
+    /* the copy cfg.ca_file points to */
     char *ca_file;
     /* the one timer libcurl asks for */
     nw_timer timer;
     struct ut_http_clt_request *requests;
     struct ut_http_clt_sock *socks;
-    uint32_t in_flight;
     bool releasing;
 };
 

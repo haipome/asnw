@@ -211,7 +211,7 @@ static void request_free(request *q)
 /* the callback of a request, and the request is gone */
 static void request_answer(ut_redis_pool *pool, request *q, ut_redis_status status, const char *message)
 {
-    pool->pending--;
+    pool->queue.pending--;
     if (status == UT_REDIS_OK) {
         for (uint32_t i = 0; i < q->count; ++i) {
             if (q->replies[i]->type == REDIS_REPLY_ERROR) {
@@ -243,22 +243,22 @@ static void request_answer(ut_redis_pool *pool, request *q, ut_redis_status stat
 static void queue_push(ut_redis_pool *pool, request *q)
 {
     q->next = NULL;
-    if (pool->tail)
-        pool->tail->next = q;
+    if (pool->queue.tail)
+        pool->queue.tail->next = q;
     else
-        pool->head = q;
-    pool->tail = q;
-    pool->waiting++;
+        pool->queue.head = q;
+    pool->queue.tail = q;
+    pool->queue.waiting++;
 }
 
 static request *queue_pop(ut_redis_pool *pool)
 {
-    request *q = pool->head;
+    request *q = pool->queue.head;
     if (q) {
-        pool->head = q->next;
-        if (pool->head == NULL)
-            pool->tail = NULL;
-        pool->waiting--;
+        pool->queue.head = q->next;
+        if (pool->queue.head == NULL)
+            pool->queue.tail = NULL;
+        pool->queue.waiting--;
     }
     return q;
 }
@@ -266,9 +266,9 @@ static request *queue_pop(ut_redis_pool *pool)
 /* all that waits, told: taken off first, as the callbacks may queue again */
 static void fail_waiting(ut_redis_pool *pool, ut_redis_status status, const char *message)
 {
-    request *q = pool->head;
-    pool->head = pool->tail = NULL;
-    pool->waiting = 0;
+    request *q = pool->queue.head;
+    pool->queue.head = pool->queue.tail = NULL;
+    pool->queue.waiting = 0;
     while (q) {
         request *next = q->next;
         request_answer(pool, q, status, message);
@@ -301,11 +301,11 @@ static void on_retry(nw_timer *timer, void *privdata)
 static void conn_close(ut_redis_conn *c, const char *why, double reconnect)
 {
     nw_timer_stop(&c->timer);
-    if (c->dns) {
-        nw_dns_cancel(c->dns);
-        c->dns = NULL;
+    if (c->addr.dns) {
+        nw_dns_cancel(c->addr.dns);
+        c->addr.dns = NULL;
     }
-    snprintf(c->why, sizeof(c->why), "%s", why);
+    snprintf(c->life.why, sizeof(c->life.why), "%s", why);
     redisAsyncContext *ac = c->ac;
     if (ac) {
         /* first: so on_disconnect sees that it is ours */
@@ -323,7 +323,7 @@ static void conn_fail(ut_redis_conn *c, const char *what, const char *detail)
     ut_redis_pool *pool = c->pool;
     char message[512];
     snprintf(message, sizeof(message), "%s: %s", what, detail ? detail : "out of memory");
-    if ((c->state == RESOLVING || c->state == CONNECTING) && c->addr_next < c->addr_count) {
+    if ((c->state == RESOLVING || c->state == CONNECTING) && c->addr.next < c->addr.count) {
         /* the next address of the lookup, in the next turn of the loop */
         conn_close(c, message, 0);
         return;
@@ -337,18 +337,18 @@ static void conn_fail(ut_redis_conn *c, const char *what, const char *detail)
 
 static void kick(ut_redis_pool *pool)
 {
-    if (nw_timer_active(&pool->kick))
+    if (nw_timer_active(&pool->timer.kick))
         return;
-    nw_timer_set(&pool->kick, 0, false, on_kick, pool);
-    nw_timer_start(&pool->kick);
+    nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
+    nw_timer_start(&pool->timer.kick);
 }
 
 static void conn_up(ut_redis_conn *c)
 {
     nw_timer_stop(&c->timer);
     c->state = UP;
-    c->up_since = nw_loop_monotonic();
-    c->why[0] = 0;
+    c->life.up_since = nw_loop_monotonic();
+    c->life.why[0] = 0;
     kick(c->pool);
 }
 
@@ -372,15 +372,15 @@ static void on_reply(redisAsyncContext *ac, void *r, void *privdata)
 
     /* the oldest on the connection, as answers come in order; but for one
      * that could not be given to hiredis */
-    request **slot = &c->head, *prev = NULL;
+    request **slot = &c->sent.head, *prev = NULL;
     while (*slot != q) {
         prev = *slot;
         slot = &(*slot)->next;
     }
     *slot = q->next;
-    if (c->tail == q)
-        c->tail = prev;
-    c->sent--;
+    if (c->sent.tail == q)
+        c->sent.tail = prev;
+    c->sent.count--;
     if (!q->lost) {
         request_answer(pool, q, UT_REDIS_OK, NULL);
         return;
@@ -397,13 +397,13 @@ static void on_reply(redisAsyncContext *ac, void *r, void *privdata)
     else if (q->deadline <= nw_loop_monotonic())
         request_answer(pool, q, UT_REDIS_TIMEOUT, "no answer in time");
     else
-        request_answer(pool, q, UT_REDIS_CONN_LOST, c->why[0] ? c->why : ac->errstr);
+        request_answer(pool, q, UT_REDIS_CONN_LOST, c->life.why[0] ? c->life.why : ac->errstr);
 }
 
 static void on_hello_failed(nw_timer *timer, void *privdata)
 {
     ut_redis_conn *c = privdata;
-    conn_fail(c, "hello", c->why);
+    conn_fail(c, "hello", c->life.why);
 }
 
 /* the answer of AUTH or SELECT */
@@ -411,7 +411,7 @@ static void on_hello(redisAsyncContext *ac, void *r, void *privdata)
 {
     ut_redis_conn *c = privdata;
     redisReply *reply = r;
-    if (reply == NULL || c->hello < 0) {
+    if (reply == NULL || c->life.hello < 0) {
         /* going away, or failed already */
         if (reply)
             freeReplyObject(reply);
@@ -419,12 +419,12 @@ static void on_hello(redisAsyncContext *ac, void *r, void *privdata)
     }
     if (reply->type == REDIS_REPLY_ERROR) {
         /* closed from the loop: this is inside hiredis */
-        snprintf(c->why, sizeof(c->why), "%s", reply->str);
-        c->hello = -1;
+        snprintf(c->life.why, sizeof(c->life.why), "%s", reply->str);
+        c->life.hello = -1;
         nw_timer_stop(&c->timer);
         nw_timer_set(&c->timer, 0, false, on_hello_failed, c);
         nw_timer_start(&c->timer);
-    } else if (--c->hello == 0) {
+    } else if (--c->life.hello == 0) {
         conn_up(c);
     }
     freeReplyObject(reply);
@@ -441,31 +441,31 @@ static void on_connect(const redisAsyncContext *ac, int status)
         return;
     }
     /* up: the next connect looks the name up again */
-    c->addr_next = c->addr_count;
+    c->addr.next = c->addr.count;
     c->state = HELLO;
-    c->hello = 0;
+    c->life.hello = 0;
     redisAsyncContext *nac = c->ac;
     int ret = REDIS_OK;
-    if (pool->password) {
-        if (pool->user)
-            ret = redisAsyncCommand(nac, on_hello, c, "AUTH %s %s", pool->user, pool->password);
+    if (pool->connect.password) {
+        if (pool->connect.user)
+            ret = redisAsyncCommand(nac, on_hello, c, "AUTH %s %s", pool->connect.user, pool->connect.password);
         else
-            ret = redisAsyncCommand(nac, on_hello, c, "AUTH %s", pool->password);
-        c->hello += ret == REDIS_OK;
+            ret = redisAsyncCommand(nac, on_hello, c, "AUTH %s", pool->connect.password);
+        c->life.hello += ret == REDIS_OK;
     }
     if (ret == REDIS_OK && pool->cfg.db) {
         ret = redisAsyncCommand(nac, on_hello, c, "SELECT %d", pool->cfg.db);
-        c->hello += ret == REDIS_OK;
+        c->life.hello += ret == REDIS_OK;
     }
     if (ret != REDIS_OK) {
-        snprintf(c->why, sizeof(c->why), "out of memory");
-        c->hello = -1;
+        snprintf(c->life.why, sizeof(c->life.why), "out of memory");
+        c->life.hello = -1;
         nw_timer_stop(&c->timer);
         nw_timer_set(&c->timer, 0, false, on_hello_failed, c);
         nw_timer_start(&c->timer);
         return;
     }
-    if (c->hello == 0)
+    if (c->life.hello == 0)
         conn_up(c);
 }
 
@@ -478,7 +478,7 @@ static void on_disconnect(const redisAsyncContext *ac, int status)
     /* hiredis frees it, after this */
     c->ac = NULL;
     ut_redis_pool *pool = c->pool;
-    if (c->state == UP && nw_loop_monotonic() - c->up_since >= pool->cfg.retry) {
+    if (c->state == UP && nw_loop_monotonic() - c->life.up_since >= pool->cfg.retry) {
         /* the server closed it (a timeout, a restart, CLIENT KILL): told,
          * and connected again at once. if the server is down, that connect
          * fails, and the next waits retry */
@@ -530,7 +530,7 @@ static void conn_start(ut_redis_conn *c, const char *addr)
     redisAsyncSetDisconnectCallback(ac, on_disconnect);
     c->ac = ac;
     c->state = CONNECTING;
-    c->why[0] = 0;
+    c->life.why[0] = 0;
     nw_timer_stop(&c->timer);
     nw_timer_set(&c->timer, pool->cfg.timeout, false, on_connect_timeout, c);
     nw_timer_start(&c->timer);
@@ -539,27 +539,27 @@ static void conn_start(ut_redis_conn *c, const char *addr)
 /* the addresses of a lookup, kept, to try one after the other */
 static bool keep_addrs(ut_redis_conn *c, nw_addr *addrs, uint32_t count)
 {
-    free(c->addrs);
-    c->addrs = malloc(count * sizeof(nw_addr));
-    c->addr_count = c->addrs ? count : 0;
-    c->addr_next = 0;
-    if (c->addrs)
-        memcpy(c->addrs, addrs, count * sizeof(nw_addr));
-    return c->addrs != NULL;
+    free(c->addr.list);
+    c->addr.list = malloc(count * sizeof(nw_addr));
+    c->addr.count = c->addr.list ? count : 0;
+    c->addr.next = 0;
+    if (c->addr.list)
+        memcpy(c->addr.list, addrs, count * sizeof(nw_addr));
+    return c->addr.list != NULL;
 }
 
 /* the next address to try, into addr */
 static void next_addr(ut_redis_conn *c)
 {
-    nw_addr *a = &c->addrs[c->addr_next++];
+    nw_addr *a = &c->addr.list[c->addr.next++];
     const void *ip = a->family == AF_INET6 ? (const void *)&a->in6.sin6_addr : (const void *)&a->in.sin_addr;
-    inet_ntop(a->family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->addr, sizeof(c->addr));
+    inet_ntop(a->family == AF_INET6 ? AF_INET6 : AF_INET, ip, c->addr.hostaddr, sizeof(c->addr.hostaddr));
 }
 
 static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdata)
 {
     ut_redis_conn *c = privdata;
-    c->dns = NULL;
+    c->addr.dns = NULL;
     if (error) {
         conn_fail(c, "lookup", nw_dns_strerror(error));
         return;
@@ -569,45 +569,45 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
         return;
     }
     next_addr(c);
-    conn_start(c, c->addr);
+    conn_start(c, c->addr.hostaddr);
 }
 
 static void conn_connect(ut_redis_conn *c)
 {
     ut_redis_pool *pool = c->pool;
-    if (!pool->lookup) {
-        conn_start(c, pool->host);
+    if (!pool->connect.lookup) {
+        conn_start(c, pool->connect.host);
         return;
     }
-    if (c->addr_next < c->addr_count) {
+    if (c->addr.next < c->addr.count) {
         /* the one before failed */
         next_addr(c);
-        conn_start(c, c->addr);
+        conn_start(c, c->addr.hostaddr);
         return;
     }
-    c->addr_count = c->addr_next = 0;
+    c->addr.count = c->addr.next = 0;
     c->state = RESOLVING;
-    c->dns = nw_dns_resolve(pool->host, 0, on_resolved, c);
-    if (c->dns == NULL)
-        conn_fail(c, "lookup", pool->host);
+    c->addr.dns = nw_dns_resolve(pool->connect.host, 0, on_resolved, c);
+    if (c->addr.dns == NULL)
+        conn_fail(c, "lookup", pool->connect.host);
 }
 
 /* on the connection, after what is on it already */
 static void conn_send(ut_redis_conn *c, request *q)
 {
     q->next = NULL;
-    if (c->tail)
-        c->tail->next = q;
+    if (c->sent.tail)
+        c->sent.tail->next = q;
     else
-        c->head = q;
-    c->tail = q;
-    c->sent++;
+        c->sent.head = q;
+    c->sent.tail = q;
+    c->sent.count++;
     for (uint32_t i = 0; i < q->count; ++i) {
         if (redisAsyncFormattedCommand(c->ac, on_reply, q, q->cmds[i], q->lens[i]) != REDIS_OK) {
             /* out of memory: the ones given to hiredis are answered by it,
              * the rest here */
             q->lost = true;
-            snprintf(c->why, sizeof(c->why), "out of memory");
+            snprintf(c->life.why, sizeof(c->life.why), "out of memory");
             uint32_t sent = i;
             for (; i < q->count; ++i)
                 on_reply(c->ac, NULL, q);
@@ -624,7 +624,7 @@ static ut_redis_conn *pool_pick(ut_redis_pool *pool)
     ut_redis_conn *best = NULL;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         ut_redis_conn *c = &pool->conns[i];
-        if (c->state == UP && c->ac && (best == NULL || c->sent < best->sent))
+        if (c->state == UP && c->ac && (best == NULL || c->sent.count < best->sent.count))
             best = c;
     }
     return best;
@@ -637,7 +637,7 @@ static ut_redis_conn *pool_pick(ut_redis_pool *pool)
 static void on_kick(nw_timer *timer, void *privdata)
 {
     ut_redis_pool *pool = privdata;
-    while (pool->head) {
+    while (pool->queue.head) {
         ut_redis_conn *c = pool_pick(pool);
         if (c == NULL)
             return;
@@ -658,24 +658,24 @@ static void on_tick(nw_timer *timer, void *privdata)
     double now = nw_loop_monotonic();
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         ut_redis_conn *c = &pool->conns[i];
-        if (c->state == UP && c->head && c->head->deadline <= now)
+        if (c->state == UP && c->sent.head && c->sent.head->deadline <= now)
             /* the one way to stop waiting for it; the ones behind it are
              * lost with it */
             conn_close(c, "closed, as a command before it got no answer in time", 0);
     }
     request *expired = NULL, **tail = &expired;
-    request **slot = &pool->head;
-    pool->tail = NULL;
+    request **slot = &pool->queue.head;
+    pool->queue.tail = NULL;
     while (*slot) {
         request *q = *slot;
         if (q->deadline <= now) {
             *slot = q->next;
-            pool->waiting--;
+            pool->queue.waiting--;
             q->next = NULL;
             *tail = q;
             tail = &q->next;
         } else {
-            pool->tail = q;
+            pool->queue.tail = q;
             slot = &q->next;
         }
     }
@@ -726,25 +726,25 @@ ut_redis_pool *ut_redis_create(ut_redis_cfg *cfg)
     if (pool->cfg.retry <= 0)
         pool->cfg.retry = DEFAULT_RETRY;
     bool ok = true;
-    pool->host = strdup_or_null(cfg->host, &ok);
-    pool->user = strdup_or_null(cfg->user, &ok);
-    pool->password = strdup_or_null(cfg->password, &ok);
+    pool->connect.host = strdup_or_null(cfg->host, &ok);
+    pool->connect.user = strdup_or_null(cfg->user, &ok);
+    pool->connect.password = strdup_or_null(cfg->password, &ok);
     pool->cfg.host = pool->cfg.user = pool->cfg.password = NULL;
     pool->conns = calloc(pool->cfg.size, sizeof(ut_redis_conn));
     if (!ok || pool->conns == NULL) {
-        free(pool->host);
-        free(pool->user);
-        free(pool->password);
+        free(pool->connect.host);
+        free(pool->connect.user);
+        free(pool->connect.password);
         free(pool->conns);
         free(pool);
         return NULL;
     }
-    pool->lookup = is_name(pool->host);
+    pool->connect.lookup = is_name(pool->connect.host);
 
     double tick = pool->cfg.timeout / 10 < 1 ? pool->cfg.timeout / 10 : 1;
-    nw_timer_set(&pool->tick, tick, true, on_tick, pool);
-    nw_timer_start(&pool->tick);
-    nw_timer_set(&pool->kick, 0, false, on_kick, pool);
+    nw_timer_set(&pool->timer.tick, tick, true, on_tick, pool);
+    nw_timer_start(&pool->timer.tick);
+    nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         ut_redis_conn *c = &pool->conns[i];
         c->pool = pool;
@@ -760,7 +760,7 @@ ut_redis_pool *ut_redis_create(ut_redis_cfg *cfg)
 static int pool_send(ut_redis_pool *pool, char **cmds, size_t *lens, uint32_t count,
         ut_redis_callback callback, void *privdata)
 {
-    if (pool->releasing || count == 0 || pool->pending >= pool->cfg.max_pending || !pool_up(pool))
+    if (pool->releasing || count == 0 || pool->queue.pending >= pool->cfg.max_pending || !pool_up(pool))
         return -1;
     if (!cmds_allowed(cmds, lens, count))
         return -1;
@@ -779,7 +779,7 @@ static int pool_send(ut_redis_pool *pool, char **cmds, size_t *lens, uint32_t co
     q->privdata = privdata;
     q->start = nw_loop_monotonic();
     q->deadline = q->start + pool->cfg.timeout;
-    pool->pending++;
+    pool->queue.pending++;
     queue_push(pool, q);
     kick(pool);
     return 0;
@@ -918,27 +918,27 @@ void ut_redis_get_stats(ut_redis_pool *pool, ut_redis_stats *stats)
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         ut_redis_conn *c = &pool->conns[i];
         stats->up += c->state == UP;
-        stats->sent += c->sent;
+        stats->sent += c->sent.count;
     }
-    stats->waiting = pool->waiting;
+    stats->waiting = pool->queue.waiting;
 }
 
 void ut_redis_release(ut_redis_pool *pool)
 {
     pool->releasing = true;
-    nw_timer_stop(&pool->tick);
-    nw_timer_stop(&pool->kick);
+    nw_timer_stop(&pool->timer.tick);
+    nw_timer_stop(&pool->timer.kick);
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {
         ut_redis_conn *c = &pool->conns[i];
         /* what is on it is told UT_REDIS_SHUTDOWN, inside this */
         conn_close(c, "shutting down", 0);
         nw_timer_stop(&c->timer);
-        free(c->addrs);
+        free(c->addr.list);
     }
     fail_waiting(pool, UT_REDIS_SHUTDOWN, "shutting down");
-    free(pool->host);
-    free(pool->user);
-    free(pool->password);
+    free(pool->connect.host);
+    free(pool->connect.user);
+    free(pool->connect.password);
     free(pool->conns);
     free(pool);
 }

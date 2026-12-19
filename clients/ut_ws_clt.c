@@ -154,13 +154,13 @@ static bool reserve(uint8_t **buf, size_t *cap, size_t size)
 /* bytes for masks and keys, from getrandom, a pool at a time */
 static bool random_bytes(ut_ws_clt *ws, uint8_t *out, size_t size)
 {
-    if (ws->random_left < size) {
-        if (getrandom(ws->random, sizeof(ws->random), 0) != (ssize_t)sizeof(ws->random))
+    if (ws->send.random_left < size) {
+        if (getrandom(ws->send.random, sizeof(ws->send.random), 0) != (ssize_t)sizeof(ws->send.random))
             return false;
-        ws->random_left = sizeof(ws->random);
+        ws->send.random_left = sizeof(ws->send.random);
     }
-    memcpy(out, ws->random + sizeof(ws->random) - ws->random_left, size);
-    ws->random_left -= size;
+    memcpy(out, ws->send.random + sizeof(ws->send.random) - ws->send.random_left, size);
+    ws->send.random_left -= size;
     return true;
 }
 
@@ -180,9 +180,9 @@ static void report(ut_ws_clt *ws, const char *fmt, const char *detail)
 /* one frame, final, masked. first is FIN, RSV1 and the opcode */
 static int send_frame(ut_ws_clt *ws, uint8_t first, const void *data, size_t size)
 {
-    if (!reserve(&ws->out, &ws->out_cap, FRAME_HEADER_MAX + size))
+    if (!reserve(&ws->send.out, &ws->send.out_cap, FRAME_HEADER_MAX + size))
         return -1;
-    uint8_t *p = ws->out;
+    uint8_t *p = ws->send.out;
     size_t n = 0;
     p[n++] = first;
     if (size < 126) {
@@ -209,26 +209,26 @@ static int send_frame(ut_ws_clt *ws, uint8_t first, const void *data, size_t siz
 /* compressed on its own, as client_no_context_takeover says. -1 if not */
 static ssize_t deflate_message(ut_ws_clt *ws, const void *data, size_t size)
 {
-    z_stream *zs = &ws->deflater;
-    if (ws->deflater_ready) {
+    z_stream *zs = &ws->deflate.deflater;
+    if (ws->deflate.deflater_ready) {
         deflateReset(zs);
     } else {
         memset(zs, 0, sizeof(*zs));
         if (deflateInit2(zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK)
             return -1;
-        ws->deflater_ready = true;
+        ws->deflate.deflater_ready = true;
     }
-    if (!reserve(&ws->deflated, &ws->deflated_cap, deflateBound(zs, size) + 16))
+    if (!reserve(&ws->send.deflated, &ws->send.deflated_cap, deflateBound(zs, size) + 16))
         return -1;
     zs->next_in = (Bytef *)data;
     zs->avail_in = (uInt)size;
-    zs->next_out = ws->deflated;
-    zs->avail_out = (uInt)ws->deflated_cap;
+    zs->next_out = ws->send.deflated;
+    zs->avail_out = (uInt)ws->send.deflated_cap;
     if (deflate(zs, Z_SYNC_FLUSH) != Z_OK || zs->avail_in != 0 || zs->avail_out == 0)
         return -1;
-    size_t n = ws->deflated_cap - zs->avail_out;
+    size_t n = ws->send.deflated_cap - zs->avail_out;
     /* the 00 00 ff ff of the sync flush is left out */
-    if (n < 4 || memcmp(ws->deflated + n - 4, "\x00\x00\xff\xff", 4) != 0)
+    if (n < 4 || memcmp(ws->send.deflated + n - 4, "\x00\x00\xff\xff", 4) != 0)
         return -1;
     return n - 4;
 }
@@ -237,10 +237,10 @@ static int send_message(ut_ws_clt *ws, uint8_t opcode, const void *data, size_t 
 {
     if (ws->state != OPEN || size > ws->cfg.max_message_size)
         return -1;
-    if (ws->deflate && size >= DEFLATE_MIN_SIZE) {
+    if (ws->deflate.agreed && size >= DEFLATE_MIN_SIZE) {
         ssize_t n = deflate_message(ws, data, size);
         if (n >= 0 && (size_t)n < size)
-            return send_frame(ws, FIN | RSV1 | opcode, ws->deflated, n);
+            return send_frame(ws, FIN | RSV1 | opcode, ws->send.deflated, n);
     }
     return send_frame(ws, FIN | opcode, data, size);
 }
@@ -292,7 +292,7 @@ static void on_timeout(nw_timer *timer, void *privdata)
 static void on_restart(nw_timer *timer, void *privdata)
 {
     ut_ws_clt *ws = privdata;
-    if (!ws->stopped)
+    if (!ws->life.stopped)
         nw_clt_start(ws->clt);
 }
 
@@ -301,7 +301,7 @@ static void on_ping(nw_timer *timer, void *privdata)
     ut_ws_clt *ws = privdata;
     if (ws->state != OPEN)
         return;
-    if (nw_loop_monotonic() - ws->last_heard > ws->cfg.ping_interval + ws->cfg.timeout) {
+    if (nw_loop_monotonic() - ws->life.last_heard > ws->cfg.ping_interval + ws->cfg.timeout) {
         fail(ws, "%s", "the server said nothing in time");
         return;
     }
@@ -310,9 +310,9 @@ static void on_ping(nw_timer *timer, void *privdata)
 
 static void timer_start(ut_ws_clt *ws, double seconds, nw_timer_callback callback)
 {
-    nw_timer_stop(&ws->timer);
-    nw_timer_set(&ws->timer, seconds, false, callback, ws);
-    nw_timer_start(&ws->timer);
+    nw_timer_stop(&ws->life.timer);
+    nw_timer_set(&ws->life.timer, seconds, false, callback, ws);
+    nw_timer_start(&ws->life.timer);
 }
 
 static void on_connect(nw_ses *ses, bool result)
@@ -331,25 +331,25 @@ static void on_connect(nw_ses *ses, bool result)
     uint8_t digest[20];
     int len = snprintf(input, sizeof(input), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
     sha1(input, len, digest);
-    base64_encode(digest, sizeof(digest), ws->accept);
+    base64_encode(digest, sizeof(digest), ws->handshake.accept);
 
     char head[8192];
     size_t n = 0;
     char host[300];
     /* the port only if it is not the one of the scheme, as browsers do */
-    if (ws->port == (ws->tls ? 443 : 80))
-        snprintf(host, sizeof(host), "%s", ws->host);
+    if (ws->url.port == (ws->url.tls ? 443 : 80))
+        snprintf(host, sizeof(host), "%s", ws->url.host);
     else
-        snprintf(host, sizeof(host), "%s:%d", ws->host, ws->port);
+        snprintf(host, sizeof(host), "%s:%d", ws->url.host, ws->url.port);
     n += snprintf(head + n, sizeof(head) - n,
             "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", ws->path, host, key);
-    if (ws->protocol && n < sizeof(head))
-        n += snprintf(head + n, sizeof(head) - n, "Sec-WebSocket-Protocol: %s\r\n", ws->protocol);
+            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", ws->url.path, host, key);
+    if (ws->handshake.protocol && n < sizeof(head))
+        n += snprintf(head + n, sizeof(head) - n, "Sec-WebSocket-Protocol: %s\r\n", ws->handshake.protocol);
     if (ws->cfg.deflate && n < sizeof(head))
         n += snprintf(head + n, sizeof(head) - n,
                 "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover; server_no_context_takeover\r\n");
-    for (char **h = ws->headers; h && *h && n < sizeof(head); ++h)
+    for (char **h = ws->handshake.headers; h && *h && n < sizeof(head); ++h)
         n += snprintf(head + n, sizeof(head) - n, "%s\r\n", *h);
     if (n + 2 >= sizeof(head)) {
         fail(ws, "handshake: %s", "the request is too long");
@@ -366,40 +366,40 @@ static void on_connect(nw_ses *ses, bool result)
 static void on_close(nw_ses *ses)
 {
     ut_ws_clt *ws = ses->privdata;
-    nw_timer_stop(&ws->ping_timer);
-    nw_timer_stop(&ws->timer);
-    bool was_open = ws->opened;
-    int code = ws->close_code ? ws->close_code : CLOSE_ABNORMAL;
-    char reason[sizeof(ws->close_reason)];
-    snprintf(reason, sizeof(reason), "%s", ws->close_reason);
-    ws->opened = false;
+    nw_timer_stop(&ws->life.ping_timer);
+    nw_timer_stop(&ws->life.timer);
+    bool was_open = ws->life.opened;
+    int code = ws->close.code ? ws->close.code : CLOSE_ABNORMAL;
+    char reason[sizeof(ws->close.reason)];
+    snprintf(reason, sizeof(reason), "%s", ws->close.reason);
+    ws->life.opened = false;
     ws->state = CLOSED;
-    ws->in_message = false;
-    ws->msg_size = 0;
-    ws->error[0] = 0;
-    ws->close_code = 0;
-    ws->close_reason[0] = 0;
-    ws->deflate = false;
+    ws->recv.in_message = false;
+    ws->recv.msg_size = 0;
+    ws->recv.error[0] = 0;
+    ws->close.code = 0;
+    ws->close.reason[0] = 0;
+    ws->deflate.agreed = false;
     free(ws->chosen);
     ws->chosen = NULL;
-    if (ws->inflater_ready) {
-        inflateEnd(&ws->inflater);
-        ws->inflater_ready = false;
+    if (ws->deflate.inflater_ready) {
+        inflateEnd(&ws->deflate.inflater);
+        ws->deflate.inflater_ready = false;
     }
     if (was_open && ws->type.on_close) {
-        ws->in_close = true;
+        ws->life.in_close = true;
         ws->type.on_close(ws, code, reason);
-        ws->in_close = false;
+        ws->life.in_close = false;
         /* started again from the callback: that start stands */
-        if (ws->started_in_close) {
-            ws->started_in_close = false;
+        if (ws->life.started_in_close) {
+            ws->life.started_in_close = false;
             return;
         }
     }
     /* however it ended, nw_clt would connect again at once after a loss:
      * stopped here, and started again after reconnect, unless ut_ws_clt_stop */
     nw_clt_stop(ws->clt);
-    if (!ws->stopped)
+    if (!ws->life.stopped)
         timer_start(ws, ws->cfg.reconnect, on_restart);
 }
 
@@ -446,7 +446,7 @@ static bool deflate_answer_ok(ut_ws_clt *ws, const char *value)
             ++p;
         size_t len = strcspn(p, " =");
         if (len == 26 && strncasecmp(p, "server_no_context_takeover", 26) == 0)
-            ws->server_no_takeover = true;
+            ws->deflate.server_no_takeover = true;
         else if (len == 26 && strncasecmp(p, "client_no_context_takeover", 26) == 0)
             ;
         else if (len == 22 && strncasecmp(p, "server_max_window_bits", 22) == 0)
@@ -469,7 +469,7 @@ static void on_handshake(ut_ws_clt *ws, char *head)
     }
     bool upgrade = false, connection = false, accept = false, deflate = false;
     const char *protocol = NULL;
-    ws->server_no_takeover = false;
+    ws->deflate.server_no_takeover = false;
     while ((line = strtok_r(NULL, "\r\n", &save)) != NULL) {
         char *colon = strchr(line, ':');
         if (colon == NULL)
@@ -486,7 +486,7 @@ static void on_handshake(ut_ws_clt *ws, char *head)
         else if (strcasecmp(line, "Connection") == 0)
             connection |= has_token(value, "upgrade");
         else if (strcasecmp(line, "Sec-WebSocket-Accept") == 0)
-            accept = strcmp(value, ws->accept) == 0;
+            accept = strcmp(value, ws->handshake.accept) == 0;
         else if (strcasecmp(line, "Sec-WebSocket-Protocol") == 0)
             protocol = value;
         else if (strcasecmp(line, "Sec-WebSocket-Extensions") == 0) {
@@ -501,7 +501,7 @@ static void on_handshake(ut_ws_clt *ws, char *head)
         fail(ws, "handshake: %s", !accept ? "Sec-WebSocket-Accept is wrong" : "not an upgrade to websocket");
         return;
     }
-    if (protocol && (ws->protocol == NULL || strcmp(protocol, ws->protocol) != 0)) {
+    if (protocol && (ws->handshake.protocol == NULL || strcmp(protocol, ws->handshake.protocol) != 0)) {
         fail(ws, "handshake: a subprotocol not asked for: %s", protocol);
         return;
     }
@@ -512,13 +512,13 @@ static void on_handshake(ut_ws_clt *ws, char *head)
             return;
         }
     }
-    ws->deflate = deflate;
+    ws->deflate.agreed = deflate;
     ws->state = OPEN;
-    ws->opened = true;
-    ws->last_heard = nw_loop_monotonic();
-    nw_timer_stop(&ws->timer);
-    nw_timer_set(&ws->ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
-    nw_timer_start(&ws->ping_timer);
+    ws->life.opened = true;
+    ws->life.last_heard = nw_loop_monotonic();
+    nw_timer_stop(&ws->life.timer);
+    nw_timer_set(&ws->life.ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
+    nw_timer_start(&ws->life.ping_timer);
     if (ws->type.on_open)
         ws->type.on_open(ws, ws->chosen);
 }
@@ -527,7 +527,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
 {
     ut_ws_clt *ws = ses->privdata;
     uint8_t *p = data;
-    if (ws->error[0])
+    if (ws->recv.error[0])
         return max;
 
     if (ws->state == HANDSHAKE) {
@@ -538,7 +538,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         }
         if (max >= HANDSHAKE_MAX_SIZE) {
             /* decode_pkg must not close: on_recv_pkg does */
-            snprintf(ws->error, sizeof(ws->error), "the answer to the handshake is too big");
+            snprintf(ws->recv.error, sizeof(ws->recv.error), "the answer to the handshake is too big");
             return max;
         }
         return 0;
@@ -554,9 +554,9 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     /* a server never masks; RSV1 only on the first frame of a compressed
      * message; the other reserved bits never; a control frame is short and
      * whole */
-    if ((p[1] & 0x80) || (p[0] & 0x30) || ((p[0] & RSV1) && (!ws->deflate || control || opcode == OP_CONTINUATION)) ||
+    if ((p[1] & 0x80) || (p[0] & 0x30) || ((p[0] & RSV1) && (!ws->deflate.agreed || control || opcode == OP_CONTINUATION)) ||
             (opcode > OP_BINARY && opcode < OP_CLOSE) || opcode > OP_PONG || (control && (!fin || size > 125))) {
-        snprintf(ws->error, sizeof(ws->error), "protocol error in a frame");
+        snprintf(ws->recv.error, sizeof(ws->recv.error), "protocol error in a frame");
         return max;
     }
     if (size == 126) {
@@ -574,11 +574,11 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     }
     /* the length is checked before it is added to: it can be anything */
     if (size > ws->cfg.max_message_size) {
-        snprintf(ws->error, sizeof(ws->error), "a message over %u bytes", ws->cfg.max_message_size);
+        snprintf(ws->recv.error, sizeof(ws->recv.error), "a message over %u bytes", ws->cfg.max_message_size);
         return max;
     }
-    ws->header_size = header;
-    ws->payload_size = (uint32_t)size;
+    ws->recv.header_size = header;
+    ws->recv.payload_size = (uint32_t)size;
     size_t total = header + (size_t)size;
     return max >= total ? (int)total : 0;
 }
@@ -587,28 +587,28 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
  * -2 if too big */
 static ssize_t inflate_message(ut_ws_clt *ws)
 {
-    z_stream *zs = &ws->inflater;
-    if (!ws->inflater_ready) {
+    z_stream *zs = &ws->deflate.inflater;
+    if (!ws->deflate.inflater_ready) {
         memset(zs, 0, sizeof(*zs));
         if (inflateInit2(zs, -15) != Z_OK)
             return -1;
-        ws->inflater_ready = true;
-    } else if (ws->server_no_takeover) {
+        ws->deflate.inflater_ready = true;
+    } else if (ws->deflate.server_no_takeover) {
         inflateReset(zs);
     }
-    if (!reserve(&ws->msg, &ws->msg_cap, ws->msg_size + 4))
+    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 4))
         return -1;
-    memcpy(ws->msg + ws->msg_size, "\x00\x00\xff\xff", 4);
-    zs->next_in = ws->msg;
-    zs->avail_in = (uInt)(ws->msg_size + 4);
+    memcpy(ws->recv.msg + ws->recv.msg_size, "\x00\x00\xff\xff", 4);
+    zs->next_in = ws->recv.msg;
+    zs->avail_in = (uInt)(ws->recv.msg_size + 4);
     size_t have = 0;
     for (;;) {
-        if (!reserve(&ws->inflated, &ws->inflated_cap, have + 4096 + 1))
+        if (!reserve(&ws->recv.inflated, &ws->recv.inflated_cap, have + 4096 + 1))
             return -1;
-        zs->next_out = ws->inflated + have;
-        zs->avail_out = (uInt)(ws->inflated_cap - have - 1);
+        zs->next_out = ws->recv.inflated + have;
+        zs->avail_out = (uInt)(ws->recv.inflated_cap - have - 1);
         int ret = inflate(zs, Z_SYNC_FLUSH);
-        have = zs->next_out - ws->inflated;
+        have = zs->next_out - ws->recv.inflated;
         if (have > ws->cfg.max_message_size)
             return -2;
         if (ret == Z_STREAM_END) {
@@ -621,41 +621,41 @@ static ssize_t inflate_message(ut_ws_clt *ws)
         if (zs->avail_in == 0 && zs->avail_out != 0)
             break;
     }
-    ws->inflated[have] = 0;
+    ws->recv.inflated[have] = 0;
     return have;
 }
 
 static void deliver(ut_ws_clt *ws)
 {
-    bool binary = ws->msg_opcode == OP_BINARY;
-    ws->in_message = false;
-    if (ws->msg_deflated) {
+    bool binary = ws->recv.msg_opcode == OP_BINARY;
+    ws->recv.in_message = false;
+    if (ws->recv.msg_deflated) {
         ssize_t n = inflate_message(ws);
-        ws->msg_size = 0;
+        ws->recv.msg_size = 0;
         if (n < 0) {
             fail(ws, "%s", n == -2 ? "a message too big when inflated" : "a compressed message that is broken");
             return;
         }
-        ws->type.on_message(ws, binary, ws->inflated, n);
+        ws->type.on_message(ws, binary, ws->recv.inflated, n);
         return;
     }
-    if (!reserve(&ws->msg, &ws->msg_cap, ws->msg_size + 1)) {
+    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 1)) {
         fail(ws, "%s", "out of memory");
         return;
     }
-    ws->msg[ws->msg_size] = 0;
-    size_t size = ws->msg_size;
-    ws->msg_size = 0;
-    ws->type.on_message(ws, binary, ws->msg, size);
+    ws->recv.msg[ws->recv.msg_size] = 0;
+    size_t size = ws->recv.msg_size;
+    ws->recv.msg_size = 0;
+    ws->type.on_message(ws, binary, ws->recv.msg, size);
 }
 
 static void on_frame(ut_ws_clt *ws, uint8_t *frame)
 {
     uint8_t opcode = frame[0] & 0x0f;
     bool fin = (frame[0] & FIN) != 0;
-    uint8_t *payload = frame + ws->header_size;
-    uint32_t size = ws->payload_size;
-    ws->last_heard = nw_loop_monotonic();
+    uint8_t *payload = frame + ws->recv.header_size;
+    uint32_t size = ws->recv.payload_size;
+    ws->life.last_heard = nw_loop_monotonic();
 
     switch (opcode) {
     case OP_PING:
@@ -668,11 +668,11 @@ static void on_frame(ut_ws_clt *ws, uint8_t *frame)
         int code = CLOSE_NONE;
         if (size >= 2) {
             code = (payload[0] << 8) | payload[1];
-            size_t len = size - 2 < sizeof(ws->close_reason) - 1 ? size - 2 : sizeof(ws->close_reason) - 1;
-            memcpy(ws->close_reason, payload + 2, len);
-            ws->close_reason[len] = 0;
+            size_t len = size - 2 < sizeof(ws->close.reason) - 1 ? size - 2 : sizeof(ws->close.reason) - 1;
+            memcpy(ws->close.reason, payload + 2, len);
+            ws->close.reason[len] = 0;
         }
-        ws->close_code = code;
+        ws->close.code = code;
         if (ws->state == OPEN) {
             /* the server's close, answered, then connect again later */
             send_close(ws, code, NULL);
@@ -685,32 +685,32 @@ static void on_frame(ut_ws_clt *ws, uint8_t *frame)
     }
     case OP_TEXT:
     case OP_BINARY:
-        if (ws->in_message) {
+        if (ws->recv.in_message) {
             fail(ws, "%s", "a message began inside another");
             return;
         }
-        ws->in_message = true;
-        ws->msg_opcode = opcode;
-        ws->msg_deflated = (frame[0] & RSV1) != 0;
-        ws->msg_size = 0;
+        ws->recv.in_message = true;
+        ws->recv.msg_opcode = opcode;
+        ws->recv.msg_deflated = (frame[0] & RSV1) != 0;
+        ws->recv.msg_size = 0;
         break;
     default:
-        if (!ws->in_message) {
+        if (!ws->recv.in_message) {
             fail(ws, "%s", "a continuation of no message");
             return;
         }
         break;
     }
-    if (ws->msg_size + size > ws->cfg.max_message_size) {
+    if (ws->recv.msg_size + size > ws->cfg.max_message_size) {
         fail(ws, "a message over %s bytes", "max_message_size");
         return;
     }
-    if (!reserve(&ws->msg, &ws->msg_cap, ws->msg_size + size + 4)) {
+    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + size + 4)) {
         fail(ws, "%s", "out of memory");
         return;
     }
-    memcpy(ws->msg + ws->msg_size, payload, size);
-    ws->msg_size += size;
+    memcpy(ws->recv.msg + ws->recv.msg_size, payload, size);
+    ws->recv.msg_size += size;
     if (fin)
         deliver(ws);
 }
@@ -718,10 +718,10 @@ static void on_frame(ut_ws_clt *ws, uint8_t *frame)
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
     ut_ws_clt *ws = ses->privdata;
-    if (ws->error[0]) {
-        char error[sizeof(ws->error)];
-        snprintf(error, sizeof(error), "%s", ws->error);
-        ws->error[0] = 0;
+    if (ws->recv.error[0]) {
+        char error[sizeof(ws->recv.error)];
+        snprintf(error, sizeof(error), "%s", ws->recv.error);
+        ws->recv.error[0] = 0;
         fail(ws, "%s", error);
         return;
     }
@@ -747,58 +747,58 @@ static bool parse_url(ut_ws_clt *ws, const char *url)
         p = url + 5;
     } else if (strncasecmp(url, "wss://", 6) == 0) {
         p = url + 6;
-        ws->tls = true;
+        ws->url.tls = true;
     } else {
         return false;
     }
     size_t host_len = strcspn(p, ":/?");
     if (host_len == 0 || host_len > 255 || p[0] == '[')
         return false;
-    ws->host = strndup(p, host_len);
+    ws->url.host = strndup(p, host_len);
     p += host_len;
-    ws->port = ws->tls ? 443 : 80;
+    ws->url.port = ws->url.tls ? 443 : 80;
     if (*p == ':') {
         char *end;
         long port = strtol(p + 1, &end, 10);
         if (end == p + 1 || port < 1 || port > 65535 || (*end && *end != '/' && *end != '?'))
             return false;
-        ws->port = (int)port;
+        ws->url.port = (int)port;
         p = end;
     }
     if (*p == '?') {
-        ws->path = malloc(strlen(p) + 2);
-        if (ws->path)
-            sprintf(ws->path, "/%s", p);
+        ws->url.path = malloc(strlen(p) + 2);
+        if (ws->url.path)
+            sprintf(ws->url.path, "/%s", p);
     } else {
-        ws->path = strdup(*p ? p : "/");
+        ws->url.path = strdup(*p ? p : "/");
     }
-    if (ws->host == NULL || ws->path == NULL)
+    if (ws->url.host == NULL || ws->url.path == NULL)
         return false;
     /* no line break may get into the request */
-    return strpbrk(ws->path, "\r\n ") == NULL && strpbrk(ws->host, "\r\n @") == NULL;
+    return strpbrk(ws->url.path, "\r\n ") == NULL && strpbrk(ws->url.host, "\r\n @") == NULL;
 }
 
 static void ws_free(ut_ws_clt *ws)
 {
     if (ws->clt)
         nw_clt_release(ws->clt);
-    nw_timer_stop(&ws->ping_timer);
-    nw_timer_stop(&ws->timer);
-    if (ws->inflater_ready)
-        inflateEnd(&ws->inflater);
-    if (ws->deflater_ready)
-        deflateEnd(&ws->deflater);
-    for (char **h = ws->headers; h && *h; ++h)
+    nw_timer_stop(&ws->life.ping_timer);
+    nw_timer_stop(&ws->life.timer);
+    if (ws->deflate.inflater_ready)
+        inflateEnd(&ws->deflate.inflater);
+    if (ws->deflate.deflater_ready)
+        deflateEnd(&ws->deflate.deflater);
+    for (char **h = ws->handshake.headers; h && *h; ++h)
         free(*h);
-    free(ws->headers);
-    free(ws->host);
-    free(ws->path);
-    free(ws->protocol);
+    free(ws->handshake.headers);
+    free(ws->url.host);
+    free(ws->url.path);
+    free(ws->handshake.protocol);
     free(ws->chosen);
-    free(ws->msg);
-    free(ws->inflated);
-    free(ws->out);
-    free(ws->deflated);
+    free(ws->recv.msg);
+    free(ws->recv.inflated);
+    free(ws->send.out);
+    free(ws->send.deflated);
     free(ws);
 }
 
@@ -828,27 +828,27 @@ ut_ws_clt *ut_ws_clt_create(ut_ws_clt_cfg *cfg, ut_ws_clt_type *type, void *priv
 
     bool ok = parse_url(ws, cfg->url);
     if (ok && cfg->protocol) {
-        ws->protocol = strdup(cfg->protocol);
-        ok = ws->protocol && strpbrk(ws->protocol, "\r\n") == NULL;
+        ws->handshake.protocol = strdup(cfg->protocol);
+        ok = ws->handshake.protocol && strpbrk(ws->handshake.protocol, "\r\n") == NULL;
     }
     size_t count = 0;
     for (const char *const *h = cfg->headers; h && *h; ++h)
         count++;
     if (ok) {
-        ws->headers = calloc(count + 1, sizeof(char *));
-        ok = ws->headers != NULL;
+        ws->handshake.headers = calloc(count + 1, sizeof(char *));
+        ok = ws->handshake.headers != NULL;
     }
     for (size_t i = 0; ok && i < count; ++i) {
-        ws->headers[i] = strdup(cfg->headers[i]);
-        ok = ws->headers[i] && strpbrk(ws->headers[i], "\r\n") == NULL;
+        ws->handshake.headers[i] = strdup(cfg->headers[i]);
+        ok = ws->handshake.headers[i] && strpbrk(ws->handshake.headers[i], "\r\n") == NULL;
     }
     /* to the proxy if there is one; wss without one is refused: it would
      * go out in the clear */
     nw_addr addr;
     int sock_type = 0;
     char where[300];
-    snprintf(where, sizeof(where), "tcp@%s:%d", ws->host ? ws->host : "", ws->port);
-    if (ok && ws->tls && cfg->proxy == NULL)
+    snprintf(where, sizeof(where), "tcp@%s:%d", ws->url.host ? ws->url.host : "", ws->url.port);
+    if (ok && ws->url.tls && cfg->proxy == NULL)
         ok = false;
     if (ok)
         ok = nw_sock_addr_parse(cfg->proxy ? cfg->proxy : where, &addr, &sock_type) == 0 &&
@@ -878,31 +878,31 @@ ut_ws_clt *ut_ws_clt_create(ut_ws_clt_cfg *cfg, ut_ws_clt_type *type, void *priv
         ws_free(ws);
         return NULL;
     }
-    nw_timer_set(&ws->ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
-    nw_timer_set(&ws->timer, ws->cfg.timeout, false, on_timeout, ws);
+    nw_timer_set(&ws->life.ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
+    nw_timer_set(&ws->life.timer, ws->cfg.timeout, false, on_timeout, ws);
     return ws;
 }
 
 int ut_ws_clt_start(ut_ws_clt *ws)
 {
-    nw_timer_stop(&ws->timer);
-    if (ws->in_close) {
+    nw_timer_stop(&ws->life.timer);
+    if (ws->life.in_close) {
         /* from on_close: the connection is over already */
-        ws->started_in_close = true;
-        ws->stopped = false;
+        ws->life.started_in_close = true;
+        ws->life.stopped = false;
         return nw_clt_start(ws->clt);
     }
     /* what goes on ends first, as any connection ends: on_close if it was
      * open, all of its state let go */
-    ws->stopped = true;
+    ws->life.stopped = true;
     nw_clt_stop(ws->clt);
-    ws->stopped = false;
+    ws->life.stopped = false;
     return nw_clt_start(ws->clt);
 }
 
 void ut_ws_clt_stop(ut_ws_clt *ws)
 {
-    ws->stopped = true;
+    ws->life.stopped = true;
     if (ws->state == OPEN) {
         ws->state = CLOSING;
         send_close(ws, 1000, NULL);
@@ -911,7 +911,7 @@ void ut_ws_clt_stop(ut_ws_clt *ws)
     }
     if (ws->state == CLOSING)
         return;
-    nw_timer_stop(&ws->timer);
+    nw_timer_stop(&ws->life.timer);
     nw_clt_stop(ws->clt);
 }
 

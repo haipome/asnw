@@ -447,7 +447,7 @@ static void test_lookup(void)
     cfg_init(&cfg, 1, 5);
     cfg.host = "localhost";
     ut_redis_pool *pool = ut_redis_create(&cfg);
-    CHECK(pool->lookup);
+    CHECK(pool->connect.lookup);
     seen a;
     memset(&a, 0, sizeof(a));
     CHECK_EQ(ut_redis_command(pool, on_reply, &a, "PING"), 0);

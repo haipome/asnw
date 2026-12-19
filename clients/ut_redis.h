@@ -163,50 +163,79 @@ struct ut_redis_request;
 
 /* the fields are for reading only */
 struct ut_redis_conn {
+    /* for the user */
+
     ut_redis_pool *pool;
+    int state;
+
+    /* the rest is internal, grouped by what it is for */
+
     /* NULL while it is not connected */
     redisAsyncContext *ac;
-    int state;
-    /* what was sent on it, oldest first: answered in that order */
-    struct ut_redis_request *head;
-    struct ut_redis_request *tail;
-    uint32_t sent;
     /* the timeout of the connect, or when to connect again */
     nw_timer timer;
-    nw_dns_query *dns;
-    /* nw_loop_monotonic() when it came up */
-    double up_since;
-    /* answers of AUTH and SELECT still to come, -1 once one was an error */
-    int hello;
-    /* why it was closed, for what was on it; or why AUTH or SELECT failed */
-    char why[256];
-    char addr[INET6_ADDRSTRLEN];
-    /* the addresses of the last lookup, and the next to try: a connect
-     * that fails goes on to the next address before it gives up */
-    nw_addr *addrs;
-    uint32_t addr_count;
-    uint32_t addr_next;
+    /* how it came up, and why it went down */
+    struct {
+        /* nw_loop_monotonic() when it came up */
+        double up_since;
+        /* answers of AUTH and SELECT still to come, -1 once one was an error */
+        int hello;
+        /* why it was closed, for what was on it; or why AUTH or SELECT failed */
+        char why[256];
+    } life;
+    /* what was sent on it, oldest first: answered in that order */
+    struct {
+        struct ut_redis_request *head;
+        struct ut_redis_request *tail;
+        uint32_t count;
+    } sent;
+    /* the lookup of the host, and the address it gave to connect to */
+    struct {
+        nw_dns_query *dns;
+        /* the addresses of the last lookup, and the next to try: a connect
+         * that fails goes on to the next address before it gives up */
+        nw_addr *list;
+        uint32_t count;
+        uint32_t next;
+        char hostaddr[INET6_ADDRSTRLEN];
+    } addr;
 };
 
 struct ut_redis_pool {
-    struct ev_loop *loop;
+    /* for the user */
+    /* with the defaults filled in, its strings NULL: see connect */
     ut_redis_cfg cfg;
-    /* copies of the strings of cfg */
-    char *host;
-    char *user;
-    char *password;
-    /* host is a name to look up */
-    bool lookup;
+    /* cfg.size of them */
     ut_redis_conn *conns;
-    struct ut_redis_request *head;
-    struct ut_redis_request *tail;
-    uint32_t waiting;
-    /* waiting and sent */
-    uint32_t pending;
-    nw_timer tick;
-    /* hands what waits to the connections, in the next turn of the loop: a
-     * callback is never called from inside a call of the caller */
-    nw_timer kick;
+
+    /* the rest is internal, grouped by what it is for */
+    struct ev_loop *loop;
+    /* where the connections go, and as whom */
+    struct {
+        /* copies of the strings of cfg */
+        char *host;
+        char *user;
+        char *password;
+        /* host is a name to look up */
+        bool lookup;
+    } connect;
+    /* the requests that wait for a connection, oldest first; and the count
+     * of all not answered yet */
+    struct {
+        struct ut_redis_request *head;
+        struct ut_redis_request *tail;
+        uint32_t waiting;
+        /* waiting and sent */
+        uint32_t pending;
+    } queue;
+    /* the timers of the pool */
+    struct {
+        /* what waited too long, every tick */
+        nw_timer tick;
+        /* hands what waits to the connections, in the next turn of the loop:
+         * a callback is never called from inside a call of the caller */
+        nw_timer kick;
+    } timer;
     bool releasing;
 };
 

@@ -106,64 +106,90 @@ typedef struct ut_ws_clt_type {
 
 /* the fields are for reading only */
 struct ut_ws_clt {
-    nw_clt *clt;
-    ut_ws_clt_cfg cfg;
-    ut_ws_clt_type type;
+    /* for the user */
+
     /* the one given to ut_ws_clt_create */
     void *privdata;
+    ut_ws_clt_cfg cfg;
+    ut_ws_clt_type type;
     /* what the url gave */
-    char *host;
-    char *path;
-    int port;
-    /* wss://: the TLS is the proxy's */
-    bool tls;
-    char *protocol;
-    char **headers;
+    struct {
+        char *host;
+        char *path;
+        int port;
+        /* wss://: the TLS is the proxy's */
+        bool tls;
+    } url;
     int state;
-    /* ut_ws_clt_stop: stay closed */
-    bool stopped;
-    /* on_close is running; and ut_ws_clt_start was called from it */
-    bool in_close;
-    bool started_in_close;
-    /* on_open was called for this connection */
-    bool opened;
-    char accept[32];
+    /* the subprotocol the server chose, or NULL */
     char *chosen;
-    /* permessage-deflate agreed on; the server compresses each message on
-     * its own */
-    bool deflate;
-    bool server_no_takeover;
-    z_stream inflater;
-    bool inflater_ready;
-    z_stream deflater;
-    bool deflater_ready;
-    /* what decode_pkg found wrong, for on_recv_pkg to act on */
-    char error[96];
-    /* the frame decode_pkg found */
-    uint32_t header_size;
-    uint32_t payload_size;
-    /* the message being put together */
-    uint8_t *msg;
-    size_t msg_size;
-    size_t msg_cap;
-    uint8_t msg_opcode;
-    bool msg_deflated;
-    bool in_message;
-    uint8_t *inflated;
-    size_t inflated_cap;
+
+    /* the rest is internal, grouped by what it is for */
+
+    nw_clt *clt;
+    /* what the opening handshake asks for and waits for */
+    struct {
+        char *protocol;
+        char **headers;
+        char accept[32];
+    } handshake;
+    /* starting, stopping, and how each connection is going */
+    struct {
+        /* ut_ws_clt_stop: stay closed */
+        bool stopped;
+        /* on_close is running; and ut_ws_clt_start was called from it */
+        bool in_close;
+        bool started_in_close;
+        /* on_open was called for this connection */
+        bool opened;
+        /* the handshake, a close to be answered, or when to connect again */
+        nw_timer timer;
+        nw_timer ping_timer;
+        double last_heard;
+    } life;
+    /* permessage-deflate */
+    struct {
+        /* agreed on in the handshake */
+        bool agreed;
+        /* the server compresses each message on its own */
+        bool server_no_takeover;
+        bool inflater_ready;
+        bool deflater_ready;
+        z_stream inflater;
+        z_stream deflater;
+    } deflate;
+    /* what comes from the server */
+    struct {
+        /* what decode_pkg found wrong, for on_recv_pkg to act on */
+        char error[96];
+        /* the frame decode_pkg found */
+        uint32_t header_size;
+        uint32_t payload_size;
+        /* the message being put together */
+        uint8_t *msg;
+        size_t msg_size;
+        size_t msg_cap;
+        uint8_t msg_opcode;
+        bool msg_deflated;
+        bool in_message;
+        uint8_t *inflated;
+        size_t inflated_cap;
+    } recv;
     /* where frames are put together to be sent */
-    uint8_t *out;
-    size_t out_cap;
-    uint8_t *deflated;
-    size_t deflated_cap;
-    uint8_t random[256];
-    size_t random_left;
-    nw_timer ping_timer;
-    /* the handshake, a close to be answered, or when to connect again */
-    nw_timer timer;
-    double last_heard;
-    int close_code;
-    char close_reason[128];
+    struct {
+        uint8_t *out;
+        size_t out_cap;
+        uint8_t *deflated;
+        size_t deflated_cap;
+        /* bytes for masks and keys, from getrandom, a pool at a time */
+        uint8_t random[256];
+        size_t random_left;
+    } send;
+    /* the close frame of the server */
+    struct {
+        int code;
+        char reason[128];
+    } close;
 };
 
 /* return NULL if the url is not ws://, a must callback is missing, or memory
