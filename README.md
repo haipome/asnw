@@ -55,7 +55,7 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, and pg_async libpq.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, and `clients/ut_pg` with pg_async libpq.
 
 ```
 sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev
@@ -450,7 +450,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 | `example/memcached` | A cache that speaks the text protocol of memcached, on N threads: the connections are spread with `nw_hub`, the items are shared in shards with a lock each, on jemalloc. `memcached 4 'tcp@127.0.0.1:11211' 64`, then any memcached client |
 | `example/redis_list` | A server for the lists of redis (lpush, lpop, lrange, blpop ...), its data on one thread (`nw_exe`) behind N network threads, as redis 6 is with io-threads. `redis_list 4 'tcp@127.0.0.1:6379'`, then `redis-cli` |
 | `example/shortlink` | A link shortener on SQLite: the queries run on `nw_job` pools, reads on several threads with a connection each, writes on one, and the hits are counted in memory and written once a second. `shortlink 'tcp@127.0.0.1:8080' links.db`, then `curl` |
-| `example/pg_async` | PostgreSQL queries on the loop with the asynchronous interface of libpq: a small pool of connections watched with `ev_io`, no threads, behind an HTTP server. `pg_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=... dbname=...'`, then `curl` |
+| `example/pg_async` | PostgreSQL behind an HTTP server with `clients/ut_pg`: queries on the loop, no threads, and a transfer as a transaction on an acquired connection. `pg_async 'tcp@127.0.0.1:8080' 'host=127.0.0.1 user=... dbname=...'`, then `curl` |
 | `example/tcp_proxy` | TCP proxy with flow control, one upstream connection for each client: `tcp_proxy 'tcp@0.0.0.0:8000' 'tcp@db.internal:5432'` |
 | `example/ping_clt` | Client that pings one of its servers once a second: `ping_clt 'tcp@127.0.0.1:1234'`, or `ping_clt 'tcp@a.internal:1234' 'tcp@b.internal:1234'` |
 | `example/rpc_server`, `example/rpc_clt` | `ut_rpc` (see `rpc/`): an echo server, and a client that pings one of its servers once a second and goes on to the next when it stops answering: `rpc_server 'tcp@127.0.0.1:4000'`, `rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'` |
@@ -465,6 +465,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 Also in the repository:
 
 - `rpc/` is `ut_rpc`, a small binary RPC protocol built on `nw_svr` and `nw_clt`: packets with a checksum, heartbeats, a client that fails over between servers, a server on one thread or several. Use it inside a trusted network, or take it as the starting point of a protocol of your own. See [rpc/README.md](rpc/README.md).
+- `clients/` holds clients of other services that run on the loop, a library each, as each needs a client library of its own. `ut_pg` (`libut_pg.a`, needs libpq) is PostgreSQL with the asynchronous interface of libpq: a pool of connections, no threads, a timeout for every query, errors told apart (a statement refused, with its SQLSTATE, from a connection lost or a timeout, after which nobody knows whether it was done), an acquired connection for a transaction, and a host name looked up with `nw_dns`. See [clients/ut_pg.h](clients/ut_pg.h).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing
@@ -479,7 +480,7 @@ make coverage         # line coverage per source file
 make lint             # gcc -Wextra and cppcheck
 ```
 
-The tests live in `unittest/`, one executable per test.
+The tests live in `unittest/`, one executable per test. `t_pg` needs a PostgreSQL to talk to, given as `ASNW_PG_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`; without it, it checks nothing and passes.
 
 ## License
 

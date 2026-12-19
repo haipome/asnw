@@ -22,7 +22,7 @@ VARIANT ?= debug
 CC      ?= gcc
 B       := build/$(VARIANT)
 
-CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Irpc
+CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Irpc -Iclients
 CFLAGS_debug   := -O0
 CFLAGS_release := -O2
 CFLAGS_asan    := -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -47,6 +47,11 @@ LIB     := $(B)/libasnw.a
 RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/librpc.a
+
+# the clients of other services, a library each, as each needs a client
+# library of its own: libut_pg.a needs libpq
+PG_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
+PG_LIB  := $(B)/libut_pg.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -74,12 +79,19 @@ $(RPC_LIB): $(RPC_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
+$(PG_LIB): $(B)/clients/ut_pg.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/example/shortlink: LDLIBS += -lsqlite3
-$(B)/example/pg_async.o: CFLAGS += $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
-$(B)/example/pg_async: LDLIBS += -lpq
+# what uses ut_pg: libasnw.a again after it, which it needs
+PG_USERS := $(B)/example/pg_async $(B)/unittest/t_pg
+$(B)/clients/ut_pg.o $(patsubst %,%.o,$(PG_USERS)): CFLAGS += $(PG_CFLAGS)
+$(PG_USERS): $(PG_LIB)
+$(PG_USERS): LDLIBS := $(PG_LIB) $(LIB) -lpq $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
