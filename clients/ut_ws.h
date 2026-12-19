@@ -1,0 +1,118 @@
+/*
+ * WebSocket client on the loop, on a nw_clt: connected again by itself, a
+ * new handshake each time.
+ */
+
+# ifndef _UT_WS_H_
+# define _UT_WS_H_
+
+# include <stdint.h>
+# include <stddef.h>
+# include <stdbool.h>
+
+/*
+ * a client keeps one connection to the server of its url, on the loop of the
+ * thread that created it, where all of it happens. nw_clt makes the
+ * connection, looks the host up with nw_dns, and connects again whenever it
+ * is lost; on each connection the client does the opening handshake (RFC
+ * 6455), then the messages go both ways.
+ *
+ *   on_open       the handshake is done: messages may be sent
+ *   on_message    a message came, whole, the frames of a fragmented one
+ *                 put together
+ *   on_close      the connection is over, with the code and reason of the
+ *                 server's close frame, or 1006 when none came. the client
+ *                 connects again later, unless ut_ws_stop was called
+ *
+ * on_open and on_close come in pairs: a connection whose handshake failed
+ * has neither, only on_error.
+ *
+ * the client masks what it sends, with keys from getrandom, as the RFC
+ * asks of a client. it pings the server every ping_interval; a connection
+ * that has said nothing at all for ping_interval + timeout is taken as lost.
+ * with deflate, it offers permessage-deflate, each message compressed on its
+ * own (client_no_context_takeover; it asks the server for the same, and
+ * copes if the server does not agree).
+ *
+ * a connection the server breaks the protocol on (a masked frame, a reserved
+ * bit, a message over max_message_size, a refused handshake) is dropped, said
+ * through on_error, and tried again reconnect seconds later. no close frame
+ * is sent then.
+ *
+ * what is not supported:
+ *   - wss: TLS is for a proxy in front, as nw_ws says for the server. a
+ *     wss:// url is refused by ut_ws_create
+ *   - the checking of the UTF-8 of text messages, as with nw_ws: the
+ *     application does it as it reads them
+ *   - an IPv6 address in the url: give a name
+ */
+
+typedef struct ut_ws ut_ws;
+
+typedef struct ut_ws_cfg {
+    /* must: ws://host[:port][/path][?query] */
+    const char *url;
+    /* optional: more lines of the handshake request, "Name: value", NULL at
+     * the end (Authorization, Origin, Cookie ...). copied */
+    const char *const *headers;
+    /* optional: the subprotocol to ask for. the server answers with it, or
+     * with none (then on_open gets NULL); with another one the handshake
+     * fails */
+    const char *protocol;
+    /* offer permessage-deflate */
+    bool deflate;
+    /* bytes of a message, sent or received, 0 for 1 MB. it is the size of the
+     * read buffer as well */
+    uint32_t max_message_size;
+    /* seconds between pings, 0 for 30 */
+    double ping_interval;
+    /* seconds for the handshake, for a close to be answered, and beyond the
+     * ping interval for the server to say anything at all. 0 for 10 */
+    double timeout;
+    /* seconds before connecting again, 0 for 1 */
+    double reconnect;
+} ut_ws_cfg;
+
+typedef struct ut_ws_type {
+    /* optional: the handshake is done. protocol is the subprotocol the server
+     * chose, or NULL */
+    void (*on_open)(ut_ws *ws, const char *protocol);
+    /* must: data is only valid during the call; a text message is '\0'
+     * terminated too */
+    void (*on_message)(ut_ws *ws, bool binary, const void *data, size_t size);
+    /* optional: the connection that on_open told of is over */
+    void (*on_close)(ut_ws *ws, int code, const char *reason);
+    /* optional: what went wrong, for the log: a server that can't be reached,
+     * a handshake refused, the protocol broken, no answer in time */
+    void (*on_error)(ut_ws *ws, const char *message);
+} ut_ws_type;
+
+/* return NULL if the url is not ws://, a must callback is missing, or memory
+ * runs out. cfg, its strings and type are copied. nothing is connected yet */
+ut_ws *ut_ws_create(ut_ws_cfg *cfg, ut_ws_type *type, void *privdata);
+
+/* start connecting, or start again after ut_ws_stop. no callback is called
+ * from inside it. return 0, or -1 */
+int ut_ws_start(ut_ws *ws);
+
+/* close and stay closed: a close frame (1000) to an open connection, which is
+ * then closed when the server answers, or after timeout; on_close comes
+ * then. may be called from a callback */
+void ut_ws_stop(ut_ws *ws);
+
+/* is the handshake done, may messages be sent */
+bool ut_ws_is_open(ut_ws *ws);
+
+/* send a message, compressed if deflate was agreed on and it is worth it.
+ * return 0, or -1 if the connection is not open, the message is bigger than
+ * max_message_size, or it can't be queued */
+int ut_ws_send_text(ut_ws *ws, const char *text);
+int ut_ws_send_binary(ut_ws *ws, const void *data, size_t size);
+
+void *ut_ws_privdata(ut_ws *ws);
+
+/* close at once, without on_close, and free the client. not from a callback
+ * of it */
+void ut_ws_release(ut_ws *ws);
+
+# endif

@@ -56,6 +56,8 @@ MY_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/i
 MY_LIB  := $(B)/libut_my.a
 HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 HTTP_LIB := $(B)/libut_http.a
+# ut_ws needs nothing more than asnw and zlib
+WS_LIB  := $(B)/libut_ws.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -95,6 +97,10 @@ $(HTTP_LIB): $(B)/clients/ut_http.o
 	rm -f $@
 	ar rcs $@ $^
 
+$(WS_LIB): $(B)/clients/ut_ws.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -112,6 +118,9 @@ HTTP_USERS := $(B)/unittest/t_http_client
 $(B)/clients/ut_http.o $(patsubst %,%.o,$(HTTP_USERS)): CFLAGS += $(HTTP_CFLAGS)
 $(HTTP_USERS): $(HTTP_LIB)
 $(HTTP_USERS): LDLIBS := $(HTTP_LIB) $(LIB) -lcurl $(LDLIBS)
+WS_USERS := $(B)/unittest/t_ws_client
+$(WS_USERS): $(WS_LIB)
+$(WS_USERS): LDLIBS := $(WS_LIB) $(LIB) $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc

@@ -1,0 +1,416 @@
+/* clients/ut_ws against a nw_ws server on the same loop */
+# include "common.h"
+# include <time.h>
+# include <unistd.h>
+# include "nw_ws.h"
+# include "ut_ws.h"
+
+static int port;
+static int mute_port;
+static nw_ws_svr *server;
+static nw_svr *mute;
+static int server_closed;
+static nw_timer beat;
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void on_beat(nw_timer *timer, void *privdata)
+{
+}
+
+static void wait_for(int *count, int want, double max)
+{
+    double end = now() + max;
+    while (*count < want && now() < end)
+        ev_run(nw_default_loop, EVRUN_ONCE);
+}
+
+static void run_for(double seconds)
+{
+    int never = 0;
+    wait_for(&never, 1, seconds);
+}
+
+/*
+ * the server: echoes, and does what some messages ask
+ */
+
+static void on_server_message(nw_ses *ses, bool binary, void *data, size_t size)
+{
+    const char *text = data;
+    if (!binary && strncmp(text, "close:", 6) == 0) {
+        nw_ws_close(ses, atoi(text + 6), "bye");
+    } else if (!binary && strncmp(text, "big:", 4) == 0) {
+        size_t n = atoi(text + 4);
+        char *big = malloc(n);
+        memset(big, 'b', n);
+        nw_ws_send_binary(ses, big, n);
+        free(big);
+    } else if (!binary && strcmp(text, "deflated?") == 0) {
+        nw_ws_send_text(ses, nw_ws_deflated(ses) ? "yes" : "no");
+    } else if (binary) {
+        nw_ws_send_binary(ses, data, size);
+    } else {
+        nw_ws_send_text(ses, text);
+    }
+}
+
+static void on_server_close(nw_ses *ses)
+{
+    server_closed++;
+}
+
+static void server_start(void)
+{
+    char where[64];
+    snprintf(where, sizeof(where), "tcp@127.0.0.1:%d", port);
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse(where, &bind.addr, &bind.sock_type), 0);
+    nw_ws_svr_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+    cfg.max_message_size = 2 * 1024 * 1024;
+    cfg.protocol = "chat";
+    cfg.deflate = true;
+    /* the server compresses too, so that the client inflates */
+    cfg.deflate_min_size = 64;
+    nw_ws_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_message = on_server_message;
+    type.on_close = on_server_close;
+    server = nw_ws_svr_create(&cfg, &type, NULL);
+    CHECK(server != NULL);
+    CHECK_EQ(nw_ws_svr_start(server), 0);
+}
+
+/* takes connections and never answers */
+static int mute_decode(nw_ses *ses, void *data, size_t max)
+{
+    return max;
+}
+
+static void mute_recv(nw_ses *ses, void *data, size_t size)
+{
+}
+
+static void mute_start(void)
+{
+    char where[64];
+    snprintf(where, sizeof(where), "tcp@127.0.0.1:%d", mute_port);
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse(where, &bind.addr, &bind.sock_type), 0);
+    nw_svr_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+    cfg.max_pkg_size = 4096;
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = mute_decode;
+    type.on_recv_pkg = mute_recv;
+    mute = nw_svr_create(&cfg, &type, NULL);
+    CHECK(mute != NULL);
+    CHECK_EQ(nw_svr_start(mute), 0);
+}
+
+/*
+ * the client side
+ */
+
+typedef struct seen {
+    int opened;
+    int closed;
+    int messages;
+    int errors;
+    char protocol[32];
+    int code;
+    char reason[64];
+    bool binary;
+    char *last;
+    size_t last_size;
+    char error[256];
+} seen;
+
+static void on_open(ut_ws *ws, const char *protocol)
+{
+    seen *s = ut_ws_privdata(ws);
+    s->opened++;
+    snprintf(s->protocol, sizeof(s->protocol), "%s", protocol ? protocol : "(none)");
+}
+
+static void on_message(ut_ws *ws, bool binary, const void *data, size_t size)
+{
+    seen *s = ut_ws_privdata(ws);
+    s->messages++;
+    s->binary = binary;
+    free(s->last);
+    s->last = malloc(size + 1);
+    memcpy(s->last, data, size);
+    s->last[size] = 0;
+    s->last_size = size;
+    /* a text message is '\0' terminated */
+    if (!binary)
+        CHECK(((const char *)data)[size] == 0);
+}
+
+static void on_close(ut_ws *ws, int code, const char *reason)
+{
+    seen *s = ut_ws_privdata(ws);
+    s->closed++;
+    s->code = code;
+    snprintf(s->reason, sizeof(s->reason), "%s", reason);
+}
+
+static void on_error(ut_ws *ws, const char *message)
+{
+    seen *s = ut_ws_privdata(ws);
+    s->errors++;
+    snprintf(s->error, sizeof(s->error), "%s", message);
+}
+
+static ut_ws *client(seen *s, int to, const char *protocol, bool deflate, uint32_t max)
+{
+    char url[128];
+    snprintf(url, sizeof(url), "ws://127.0.0.1:%d/path?x=1", to);
+    ut_ws_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.protocol = protocol;
+    cfg.deflate = deflate;
+    cfg.max_message_size = max;
+    cfg.reconnect = 0.2;
+    cfg.timeout = 0.5;
+    ut_ws_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
+    type.on_message = on_message;
+    type.on_close = on_close;
+    type.on_error = on_error;
+    memset(s, 0, sizeof(*s));
+    ut_ws *ws = ut_ws_create(&cfg, &type, s);
+    CHECK(ws != NULL);
+    CHECK_EQ(ut_ws_start(ws), 0);
+    /* nothing from inside the call */
+    CHECK_EQ(s->opened + s->errors, 0);
+    return ws;
+}
+
+static void send_and_wait(ut_ws *ws, seen *s, const char *text)
+{
+    int before = s->messages;
+    CHECK_EQ(ut_ws_send_text(ws, text), 0);
+    wait_for(&s->messages, before + 1, 5);
+    CHECK_EQ(s->messages, before + 1);
+}
+
+static void test_messages(void)
+{
+    seen s;
+    ut_ws *ws = client(&s, port, NULL, false, 0);
+    CHECK(!ut_ws_is_open(ws));
+    CHECK_EQ(ut_ws_send_text(ws, "early"), -1);
+    wait_for(&s.opened, 1, 5);
+    CHECK(ut_ws_is_open(ws));
+    CHECK(strcmp(s.protocol, "(none)") == 0);
+
+    send_and_wait(ws, &s, "hello");
+    CHECK(!s.binary && strcmp(s.last, "hello") == 0);
+
+    /* every byte, binary */
+    uint8_t bytes[256];
+    for (int i = 0; i < 256; ++i)
+        bytes[i] = (uint8_t)i;
+    int before = s.messages;
+    CHECK_EQ(ut_ws_send_binary(ws, bytes, sizeof(bytes)), 0);
+    wait_for(&s.messages, before + 1, 5);
+    CHECK(s.binary && s.last_size == 256 && memcmp(s.last, bytes, 256) == 0);
+
+    /* big, with a 64 bit length */
+    size_t n = 300 * 1024;
+    char *big = malloc(n + 1);
+    for (size_t i = 0; i < n; ++i)
+        big[i] = 'a' + i % 26;
+    big[n] = 0;
+    send_and_wait(ws, &s, big);
+    CHECK(s.last_size == n && memcmp(s.last, big, n) == 0);
+    send_and_wait(ws, &s, "deflated?");
+    CHECK(strcmp(s.last, "no") == 0);
+
+    /* bigger than max_message_size: refused */
+    char *huge = malloc(1024 * 1024 + 2);
+    memset(huge, 'h', 1024 * 1024 + 1);
+    huge[1024 * 1024 + 1] = 0;
+    CHECK_EQ(ut_ws_send_text(ws, huge), -1);
+    free(huge);
+    free(big);
+    CHECK_EQ(s.closed, 0);
+    ut_ws_release(ws);
+    free(s.last);
+    /* released at once, without on_close */
+    CHECK_EQ(s.closed, 0);
+    run_for(0.1);
+}
+
+static void test_deflate_and_protocol(void)
+{
+    seen s;
+    ut_ws *ws = client(&s, port, "chat", true, 0);
+    wait_for(&s.opened, 1, 5);
+    CHECK(strcmp(s.protocol, "chat") == 0);
+    send_and_wait(ws, &s, "deflated?");
+    CHECK(strcmp(s.last, "yes") == 0);
+    /* compressed both ways */
+    size_t n = 200 * 1024;
+    char *text = malloc(n + 1);
+    for (size_t i = 0; i < n; ++i)
+        text[i] = "the quick brown fox "[i % 20];
+    text[n] = 0;
+    for (int i = 0; i < 3; ++i) {
+        send_and_wait(ws, &s, text);
+        CHECK(s.last_size == n && strcmp(s.last, text) == 0);
+        send_and_wait(ws, &s, "short one");
+        CHECK(strcmp(s.last, "short one") == 0);
+    }
+    free(text);
+    ut_ws_release(ws);
+    free(s.last);
+
+    /* a subprotocol the server does not speak: refused, never open */
+    ws = client(&s, port, "other", false, 0);
+    wait_for(&s.errors, 1, 5);
+    run_for(0.3);
+    CHECK_EQ(s.opened, 0);
+    CHECK(strstr(s.error, "handshake") != NULL);
+    ut_ws_release(ws);
+    run_for(0.1);
+}
+
+static void test_close_and_reconnect(void)
+{
+    seen s;
+    ut_ws *ws = client(&s, port, NULL, false, 0);
+    wait_for(&s.opened, 1, 5);
+
+    /* the server closes: told, connected again */
+    CHECK_EQ(ut_ws_send_text(ws, "close:4001"), 0);
+    wait_for(&s.closed, 1, 5);
+    CHECK_EQ(s.code, 4001);
+    CHECK(strcmp(s.reason, "bye") == 0);
+    CHECK(!ut_ws_is_open(ws));
+    wait_for(&s.opened, 2, 5);
+    send_and_wait(ws, &s, "again");
+
+    /* the server goes away: 1006, and back when it is */
+    nw_ws_svr_release(server);
+    server = NULL;
+    wait_for(&s.closed, 2, 5);
+    CHECK_EQ(s.code, 1006);
+    run_for(0.5);
+    CHECK_EQ(s.opened, 2);
+    server_start();
+    wait_for(&s.opened, 3, 5);
+    send_and_wait(ws, &s, "back");
+
+    /* a message over our max: dropped, said why, connected again */
+    ut_ws_release(ws);
+    free(s.last);
+    ws = client(&s, port, NULL, false, 64 * 1024);
+    wait_for(&s.opened, 1, 5);
+    CHECK_EQ(ut_ws_send_text(ws, "big:100000"), 0);
+    wait_for(&s.closed, 1, 5);
+    CHECK(s.errors >= 1);
+    CHECK(strstr(s.error, "over") != NULL);
+    wait_for(&s.opened, 2, 5);
+
+    /* we close: the server is told, we stay closed */
+    int before = server_closed;
+    ut_ws_stop(ws);
+    wait_for(&s.closed, 2, 5);
+    CHECK_EQ(s.code, 1000);
+    wait_for(&server_closed, before + 1, 5);
+    run_for(0.5);
+    CHECK_EQ(s.opened, 2);
+    /* and start again */
+    CHECK_EQ(ut_ws_start(ws), 0);
+    wait_for(&s.opened, 3, 5);
+    ut_ws_release(ws);
+    free(s.last);
+    run_for(0.1);
+}
+
+static void test_ping_and_timeouts(void)
+{
+    /* pings every 0.2 s, answered: the connection stays */
+    seen s;
+    char url[128];
+    snprintf(url, sizeof(url), "ws://localhost:%d/", port);
+    ut_ws_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.ping_interval = 0.2;
+    cfg.timeout = 0.3;
+    ut_ws_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
+    type.on_message = on_message;
+    type.on_close = on_close;
+    type.on_error = on_error;
+    memset(&s, 0, sizeof(s));
+    ut_ws *ws = ut_ws_create(&cfg, &type, &s);
+    CHECK(ws != NULL);
+    CHECK_EQ(ut_ws_start(ws), 0);
+    wait_for(&s.opened, 1, 5);
+    run_for(1.5);
+    CHECK_EQ(s.closed, 0);
+    CHECK_EQ(s.opened, 1);
+    ut_ws_release(ws);
+
+    /* a server that never answers the handshake */
+    ws = client(&s, mute_port, NULL, false, 0);
+    wait_for(&s.errors, 1, 5);
+    CHECK(strstr(s.error, "no answer") != NULL);
+    CHECK_EQ(s.opened, 0);
+    /* and tries again */
+    wait_for(&s.errors, 2, 5);
+    ut_ws_release(ws);
+
+    /* urls it does not take */
+    const char *bad[] = { "wss://127.0.0.1/", "http://127.0.0.1/", "ws://", "ws://[::1]:80/", "ws://h:0/", "ws://h:99999/",
+        "ws://h/a b", NULL };
+    for (const char **u = bad; *u; ++u) {
+        cfg.url = *u;
+        CHECK(ut_ws_create(&cfg, &type, &s) == NULL);
+    }
+    run_for(0.1);
+}
+
+int main(void)
+{
+    nw_loop_init();
+    port = 20000 + getpid() % 20000;
+    mute_port = port + 1;
+    server_start();
+    mute_start();
+    nw_timer_set(&beat, 0.01, true, on_beat, NULL);
+    nw_timer_start(&beat);
+
+    test_messages();
+    test_deflate_and_protocol();
+    test_close_and_reconnect();
+    test_ping_and_timeouts();
+
+    nw_timer_stop(&beat);
+    if (server)
+        nw_ws_svr_release(server);
+    nw_svr_release(mute);
+    nw_loop_release();
+    return 0;
+}
