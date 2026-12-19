@@ -14,10 +14,11 @@
  * a query is one call, ut_pgsql_query, and its callback answers the request by
  * the id of the connection (nw_http_reply_id, which does nothing if the
  * client has left meanwhile). a transfer is a transaction, several queries
- * on one connection: ut_pgsql_acquire gets one, and a small state takes it
- * through BEGIN, the two updates and COMMIT. a step that fails gives the
- * connection back as it is, and the pool, which sees it inside the
- * transaction, closes it: the server rolls the transaction back.
+ * on one connection: ut_pgsql_acquire gets one, then a function for each
+ * step, BEGIN, the two updates and COMMIT, where the callback of one query
+ * sends the next. a step that fails gives the connection back as it is,
+ * and the pool, which sees it inside the transaction, closes it: the
+ * server rolls the transaction back.
  */
 
 # include <stdio.h>
@@ -91,73 +92,93 @@ typedef struct transfer {
     char to[20];
     char amount[20];
     ut_pgsql_conn *conn;
-    int step;
 } transfer;
 
-static const char *steps[] = {
-    "BEGIN",
-    /* no more than there is: no row, and the transfer stops */
-    "UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2",
-    "UPDATE accounts SET balance = balance + $2 WHERE id = $1",
-    "COMMIT",
-};
-
+/* the one way out, done or not: after COMMIT the connection is out of its
+ * transaction and goes back to the pool; after a failure it is not, and is
+ * closed, so the server rolls the transaction back */
 static void transfer_end(transfer *t)
 {
-    /* after COMMIT the connection is out of its transaction and goes back
-     * to the pool; after a failure it is not, and is closed */
     if (t->conn)
         ut_pgsql_conn_release(t->conn);
     free(t);
 }
 
-static void on_step(ut_pgsql_reply *r, void *privdata);
-
-static void transfer_next(transfer *t)
+/* the next query of the transfer, with next as its callback. -1: the
+ * connection broke, and no callback comes */
+static void transfer_query(transfer *t, const char *sql, int nparams, const char *const *params,
+        ut_pgsql_callback next)
 {
-    const char *params[2];
-    int nparams = 0;
-    if (t->step == 1) {
-        params[0] = t->from;
-        params[1] = t->amount;
-        nparams = 2;
-    } else if (t->step == 2) {
-        params[0] = t->to;
-        params[1] = t->amount;
-        nparams = 2;
-    }
-    if (ut_pgsql_conn_query(t->conn, steps[t->step], nparams, params, on_step, t) < 0) {
+    if (ut_pgsql_conn_query(t->conn, sql, nparams, params, next, t) < 0) {
         reply(t->id, 503, "text/plain", "connection lost\n");
         transfer_end(t);
     }
 }
 
-static void on_step(ut_pgsql_reply *r, void *privdata)
+/* a step that failed: told, and the end */
+static bool transfer_failed(transfer *t, ut_pgsql_reply *r)
+{
+    if (r->status == UT_PGSQL_OK)
+        return false;
+    reply_error(t->id, r);
+    transfer_end(t);
+    return true;
+}
+
+/* each step is a function: the callback of one query sends the next */
+
+static void on_commit(ut_pgsql_reply *r, void *privdata)
 {
     transfer *t = privdata;
-    if (r->status != UT_PGSQL_OK) {
-        reply_error(t->id, r);
-        transfer_end(t);
+    if (transfer_failed(t, r))
         return;
-    }
-    if ((t->step == 1 || t->step == 2) && atoi(PQcmdTuples(r->res)) != 1) {
-        reply(t->id, t->step == 1 ? 409 : 404, "text/plain",
-                t->step == 1 ? "not enough, or no such account\n" : "no such account\n");
-        transfer_end(t);
-        return;
-    }
-    if (++t->step < (int)(sizeof(steps) / sizeof(steps[0]))) {
-        transfer_next(t);
-        return;
-    }
     reply(t->id, 200, "text/plain", "done\n");
     transfer_end(t);
+}
+
+static void on_given(ut_pgsql_reply *r, void *privdata)
+{
+    transfer *t = privdata;
+    if (transfer_failed(t, r))
+        return;
+    if (atoi(PQcmdTuples(r->res)) != 1) {
+        reply(t->id, 404, "text/plain", "no such account\n");
+        transfer_end(t);
+        return;
+    }
+    transfer_query(t, "COMMIT", 0, NULL, on_commit);
+}
+
+static void on_taken(ut_pgsql_reply *r, void *privdata)
+{
+    transfer *t = privdata;
+    if (transfer_failed(t, r))
+        return;
+    /* no row: no such account, or not enough on it */
+    if (atoi(PQcmdTuples(r->res)) != 1) {
+        reply(t->id, 409, "text/plain", "not enough, or no such account\n");
+        transfer_end(t);
+        return;
+    }
+    const char *params[] = { t->to, t->amount };
+    transfer_query(t, "UPDATE accounts SET balance = balance + $2 WHERE id = $1", 2, params, on_given);
+}
+
+static void on_begun(ut_pgsql_reply *r, void *privdata)
+{
+    transfer *t = privdata;
+    if (transfer_failed(t, r))
+        return;
+    const char *params[] = { t->from, t->amount };
+    transfer_query(t, "UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2",
+            2, params, on_taken);
 }
 
 static void on_acquired(ut_pgsql_conn *conn, const char *error, void *privdata)
 {
     transfer *t = privdata;
     if (conn == NULL) {
+        /* none in time, or the pool is going */
         char body[300];
         snprintf(body, sizeof(body), "%s\n", error);
         reply(t->id, 503, "text/plain", body);
@@ -165,7 +186,7 @@ static void on_acquired(ut_pgsql_conn *conn, const char *error, void *privdata)
         return;
     }
     t->conn = conn;
-    transfer_next(t);
+    transfer_query(t, "BEGIN", 0, NULL, on_begun);
 }
 
 /*
