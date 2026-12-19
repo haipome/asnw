@@ -1,0 +1,239 @@
+/*
+ * A log for programs of many threads: a line costs the thread that logs it
+ * no lock and no system call, and a thread of its own writes the files.
+ */
+
+# ifndef _NW_LOG_H_
+# define _NW_LOG_H_
+
+# include <stdint.h>
+# include <stddef.h>
+# include <stdarg.h>
+# include <stdbool.h>
+
+/*
+ * a thread that logs formats the line on its own stack and copies it into
+ * the buffer of the log, a place taken with one compare and swap, as
+ * nw_exe takes a task: no lock, nothing that waits for the disk. one
+ * thread for the process, started by the first nw_log_create, writes the
+ * buffers of all the logs to their files every 10 ms, sooner when one is
+ * half full, and rotates and expires the files there.
+ *
+ *   nw_log_create        a log, and the thread of the writes the first time
+ *   log_error ...        a line to nw_log_default, of the levels in nw_log_flag
+ *   nw_log_write         a line to a log of yours
+ *   nw_log_flush         wait until what was logged is written
+ *   nw_log_release       write what is left, and free the log
+ *
+ * a buffer that is full drops the line, counted in the stats and told in
+ * the file once there is room again: a thread that logs never waits. the
+ * buffer is 8 MB by default, in two halves: one is filled while the other
+ * is written, and a half takes the lines of 10 ms.
+ *
+ * create the logs after any fork: a thread does not go on in the child.
+ * a child that forks from a process with logs writes its lines to stderr,
+ * and can't create a log.
+ *
+ * the files: a line is "[2026-12-19 12:34:56.789012] [error]main.c:42(f): msg",
+ * with the thread id after the time if asked for. by size: app.log,
+ * app.log.1 ...; by time: app.20261219.log (day), app.2026121912.log
+ * (hour), app.202612191234.log (minute), and app.20261219.log.1 ... once
+ * one is over max_file_size. several logs, of one process or of several, may
+ * write one file: every write is one write(2) in append mode, and a
+ * rotation by size takes a flock. a line logged within a few milliseconds
+ * of a new minute, hour or day may be in the file of the other.
+ *
+ * on a crash, catch the signal with SA_RESETHAND and call
+ * nw_log_flush_all_signal, then nw_log_backtrace_signal: see them below.
+ *
+ * the macros take the names of dlog: a program that used dlog changes the
+ * lines that create the log and set its levels, not those that log.
+ */
+
+enum {
+    NW_LOG_SHIFT_BY_SIZE = 1,
+    NW_LOG_SHIFT_BY_MIN,
+    NW_LOG_SHIFT_BY_HOUR,
+    NW_LOG_SHIFT_BY_DAY,
+};
+
+typedef struct nw_log_cfg {
+    /* must: the start of the name of the files, "logs/app" */
+    const char *path;
+    /* must: when a new file starts, NW_LOG_SHIFT_BY_... */
+    int shift;
+    /* a file that reaches it in bytes goes on in a new one, 0 for no limit.
+     * must with NW_LOG_SHIFT_BY_SIZE */
+    size_t max_file_size;
+    /* the files of a rotation by size that are kept, 0 for all */
+    int max_file_count;
+    /* the minutes, hours or days of files that are kept, by calendar, 0
+     * for all of them; the file of now is never removed */
+    int keep;
+    /* bytes of the buffer, 0 for 8 MB; at least 64 KB, at most 1 GB */
+    size_t buffer_size;
+    /* the lines as they are, no time in front */
+    bool no_timestamp;
+    /* the id of the thread (gettid) after the time */
+    bool thread_id;
+} nw_log_cfg;
+
+typedef struct nw_log nw_log;
+
+/* all since the log was created */
+typedef struct nw_log_stats {
+    /* taken from the buffer by the thread of the writes: those still in
+     * the buffer come in at its next write, so nw_log_flush first for a
+     * count of all */
+    uint64_t lines;
+    uint64_t bytes;
+    /* dropped: the buffer was full. counted at once */
+    uint64_t dropped;
+    /* writes to the file that failed (disk full, permissions ...): their
+     * lines are lost, as the thread of the writes never waits either */
+    uint64_t write_fails;
+    /* rotations that failed: the lines went on in the old file */
+    uint64_t shift_fails;
+} nw_log_stats;
+
+/* create a log, and start the thread of the writes the first time. cfg is
+ * copied. the file is opened once here, to know that it can be. return
+ * NULL with a bad cfg, a file that can't be opened, in a child that forked
+ * from a process with logs, or if memory runs out */
+nw_log *nw_log_create(nw_log_cfg *cfg);
+
+/* a line, '\n' added; errno is left as it was, and %m is the errno of the
+ * caller. any thread. return 0, or -1 if the line was dropped. a line is
+ * cut at 64 KB (or at the half of a smaller buffer), and ends with "..." */
+int nw_log_write(nw_log *log, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+int nw_log_writev(nw_log *log, const char *fmt, va_list ap) __attribute__((format(printf, 2, 0)));
+
+/* wait until the lines logged before it are written (handed to the
+ * kernel). any thread but the one of the writes; NULL for all the logs */
+void nw_log_flush(nw_log *log);
+
+/* write what is left and free the log; nw_log_default becomes NULL if it
+ * was this one. no thread may log to it any more */
+void nw_log_release(nw_log *log);
+
+void nw_log_get_stats(nw_log *log, nw_log_stats *stats);
+
+/*
+ * in a signal handler of a crash: write what is in the buffers of all the
+ * logs, with open, write and close only, no lock. best effort: a line that
+ * another thread is copying at that moment may be cut, and lines that the
+ * thread of the writes is writing may be written twice.
+ */
+void nw_log_flush_all_signal(void);
+
+/* the stack of the calling thread, a line a frame */
+void nw_log_backtrace(nw_log *log);
+
+/* in a signal handler of a crash, after nw_log_flush_all_signal: the stack
+ * to the file of log, or to stderr if log is NULL. best effort, as
+ * backtrace is not async-signal-safe by the standard (libgcc is loaded in
+ * advance, so nothing is allocated) */
+void nw_log_backtrace_signal(nw_log *log);
+
+/*
+ * the macros
+ */
+
+enum {
+    NW_LOG_FATAL  = 0x1,
+    NW_LOG_ERROR  = 0x2,
+    NW_LOG_WARN   = 0x4,
+    NW_LOG_INFO   = 0x8,
+    NW_LOG_NOTICE = 0x10,
+    NW_LOG_DEBUG  = 0x20,
+    NW_LOG_TRACE  = 0x40,
+    NW_LOG_USER1  = 0x80,
+    NW_LOG_USER2  = 0x100,
+};
+
+/* the log of the macros; NULL: they write to stderr */
+extern nw_log *nw_log_default;
+/* the levels of the macros, NW_LOG_FATAL | NW_LOG_ERROR ..., all by
+ * default. it may be changed at any time, by any thread or a signal
+ * handler (nw_log_level_up on SIGUSR1, say) */
+extern int nw_log_flag;
+
+/* "fatal, error, info": the levels named, any case, by commas or spaces */
+int nw_log_read_flag(const char *str);
+/* one level more (the next one off) or one less (the last one on) */
+void nw_log_level_up(void);
+void nw_log_level_down(void);
+
+/* called by log_fatal after the line is logged, as on_fatal("%s", message),
+ * the message cut at 4 KB; on the thread that logged it, so an alert is to
+ * be sent without waiting for it */
+typedef int (*nw_log_on_fatal_cb)(const char *fmt, ...);
+extern nw_log_on_fatal_cb nw_log_on_fatal;
+
+/* what the macros call */
+void nw_log_line(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void nw_log_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+# define nw_log_on(level) (__atomic_load_n(&nw_log_flag, __ATOMIC_RELAXED) & (level))
+
+# define loga(fmt, args...) nw_log_line(fmt, ##args)
+
+# define log_vip(fmt, args...) do { \
+    loga("[vip]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_fatal(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_FATAL)) \
+        nw_log_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_error(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_ERROR)) \
+        loga("[error]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_warn(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_WARN)) \
+        loga("[warn]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_info(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_INFO)) \
+        loga("[info]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_notice(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_NOTICE)) \
+        loga("[notice]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_debug(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_DEBUG)) \
+        loga("[debug]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_trace(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_TRACE)) \
+        loga("[trace]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_user1(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_USER1)) \
+        loga("[user1]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+# define log_user2(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_USER2)) \
+        loga("[user2]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+} while (0)
+
+/* a fatal line (on_fatal too), and the stack after it */
+# define log_exception(fmt, args...) do { \
+    if (nw_log_on(NW_LOG_FATAL)) { \
+        nw_log_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
+        if (nw_log_default) \
+            nw_log_backtrace(nw_log_default); \
+    } \
+} while (0)
+
+# endif
