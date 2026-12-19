@@ -230,65 +230,114 @@ static bool get_number(const char *query, const char *name, char *value)
     return get_value(query, name, false, value);
 }
 
-static void on_request(nw_ses *ses, nw_http_request *req)
+static void reply_text(nw_ses *ses, int status, const char *text)
 {
-    void *privdata = (void *)(uintptr_t)ses->id;
-    const char *path = req->path;
-    int ret;
+    nw_http_reply_body(ses, status, "text/plain", text, strlen(text));
+}
 
-    if (strncmp(path, "/accounts/", 10) == 0) {
-        const char *num = path + 10;
-        const char *slash = strchr(num, '/');
-        size_t len = slash ? (size_t)(slash - num) : strlen(num);
-        char account[20], amount[20];
-        if (!is_number(num, len)) {
-            nw_http_reply_body(ses, 400, "text/plain", "bad account\n", 12);
-            return;
-        }
-        memcpy(account, num, len);
-        account[len] = 0;
-        if (slash == NULL && strcmp(req->method, "GET") == 0) {
-            const char *params[] = { account };
-            ret = ut_pgsql_query(pool, "SELECT id, name, balance FROM accounts WHERE id = $1", 1, params, on_account, privdata);
-        } else if (slash && strcmp(slash, "/deposit") == 0 && strcmp(req->method, "POST") == 0) {
-            /* below 0: taken out */
-            if (!get_value(req->query, "amount", true, amount)) {
-                nw_http_reply_body(ses, 400, "text/plain", "bad amount\n", 11);
-                return;
-            }
-            const char *params[] = { account, amount };
-            ret = ut_pgsql_query(pool, "UPDATE accounts SET balance = balance + $2 WHERE id = $1 RETURNING id, name, balance",
-                    2, params, on_account, privdata);
-        } else {
-            nw_http_reply_body(ses, 404, "text/plain", "not found\n", 10);
-            return;
-        }
-    } else if (strcmp(path, "/transfer") == 0 && strcmp(req->method, "POST") == 0) {
-        transfer *t = calloc(1, sizeof(transfer));
-        if (t == NULL || !get_number(req->query, "from", t->from) || !get_number(req->query, "to", t->to) ||
-                !get_number(req->query, "amount", t->amount)) {
-            free(t);
-            nw_http_reply_body(ses, 400, "text/plain", "from, to and amount\n", 20);
-            return;
-        }
-        t->id = ses->id;
-        ret = ut_pgsql_acquire(pool, on_acquired, t);
-        if (ret < 0)
-            free(t);
-    } else if (strcmp(path, "/sleep") == 0) {
-        char ms[20];
-        if (!get_number(req->query, "ms", ms) || atoi(ms) > MAX_SLEEP_MS) {
-            nw_http_reply_body(ses, 400, "text/plain", "bad ms\n", 7);
-            return;
-        }
-        const char *params[] = { ms };
-        ret = ut_pgsql_query(pool, "SELECT pg_sleep($1::float8 / 1000)", 1, params, on_sleep, privdata);
-    } else {
-        nw_http_reply_body(ses, 404, "text/plain", "not found\n", 10);
+/* the id of the connection, as privdata: the callback answers by it */
+static void *id_of(nw_ses *ses)
+{
+    return (void *)(uintptr_t)ses->id;
+}
+
+/* /accounts/<digits>, then what follows, in *rest: "" or "/deposit" ... */
+static bool match_account(const char *path, char *account, const char **rest)
+{
+    if (strncmp(path, "/accounts/", 10) != 0)
+        return false;
+    const char *num = path + 10;
+    size_t len = strcspn(num, "/");
+    if (!is_number(num, len))
+        return false;
+    memcpy(account, num, len);
+    account[len] = 0;
+    *rest = num + len;
+    return true;
+}
+
+/* GET /accounts/7 */
+static void account_get(nw_ses *ses, const char *account)
+{
+    const char *params[] = { account };
+    if (ut_pgsql_query(pool, "SELECT id, name, balance FROM accounts WHERE id = $1",
+                1, params, on_account, id_of(ses)) < 0)
+        reply_text(ses, 503, "busy\n");
+}
+
+/* POST /accounts/7/deposit?amount=100, below 0: taken out */
+static void account_deposit(nw_ses *ses, nw_http_request *req, const char *account)
+{
+    char amount[20];
+    if (!get_value(req->query, "amount", true, amount)) {
+        reply_text(ses, 400, "bad amount\n");
         return;
     }
-    if (ret < 0)
-        nw_http_reply_body(ses, 503, "text/plain", "busy\n", 5);
+    const char *params[] = { account, amount };
+    if (ut_pgsql_query(pool, "UPDATE accounts SET balance = balance + $2 WHERE id = $1 RETURNING id, name, balance",
+                2, params, on_account, id_of(ses)) < 0)
+        reply_text(ses, 503, "busy\n");
+}
+
+/* POST /transfer?from=7&to=8&amount=50: a transaction, from on_acquired on */
+static void transfer_start(nw_ses *ses, nw_http_request *req)
+{
+    char from[20], to[20], amount[20];
+    if (!get_number(req->query, "from", from) || !get_number(req->query, "to", to) ||
+            !get_number(req->query, "amount", amount)) {
+        reply_text(ses, 400, "from, to and amount\n");
+        return;
+    }
+    transfer *t = calloc(1, sizeof(transfer));
+    if (t == NULL) {
+        reply_text(ses, 503, "busy\n");
+        return;
+    }
+    t->id = ses->id;
+    strcpy(t->from, from);
+    strcpy(t->to, to);
+    strcpy(t->amount, amount);
+    if (ut_pgsql_acquire(pool, on_acquired, t) < 0) {
+        free(t);
+        reply_text(ses, 503, "busy\n");
+    }
+}
+
+/* GET /sleep?ms=200: a slow query */
+static void sleep_start(nw_ses *ses, nw_http_request *req)
+{
+    char ms[20];
+    if (!get_number(req->query, "ms", ms) || atoi(ms) > MAX_SLEEP_MS) {
+        reply_text(ses, 400, "bad ms\n");
+        return;
+    }
+    const char *params[] = { ms };
+    if (ut_pgsql_query(pool, "SELECT pg_sleep($1::float8 / 1000)", 1, params, on_sleep, id_of(ses)) < 0)
+        reply_text(ses, 503, "busy\n");
+}
+
+/* the routes, and nothing else: each handler answers by itself */
+static void on_request(nw_ses *ses, nw_http_request *req)
+{
+    bool get = strcmp(req->method, "GET") == 0;
+    bool post = strcmp(req->method, "POST") == 0;
+    char account[20];
+    const char *rest;
+
+    if (match_account(req->path, account, &rest)) {
+        if (rest[0] == 0 && get)
+            account_get(ses, account);
+        else if (strcmp(rest, "/deposit") == 0 && post)
+            account_deposit(ses, req, account);
+        else
+            reply_text(ses, 404, "not found\n");
+    } else if (strcmp(req->path, "/transfer") == 0 && post) {
+        transfer_start(ses, req);
+    } else if (strcmp(req->path, "/sleep") == 0 && get) {
+        sleep_start(ses, req);
+    } else {
+        reply_text(ses, 404, "not found\n");
+    }
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
