@@ -1,0 +1,405 @@
+/* clients/ut_my against a running MySQL or MariaDB, given by ASNW_MY_CONN
+ * ("host=127.0.0.1 user=... password=... database=..."); without it,
+ * nothing is checked and the test passes, as there is no server to check
+ * against */
+# include "common.h"
+# include <time.h>
+# include <netdb.h>
+# include <arpa/inet.h>
+# include "ut_my.h"
+
+static char host[128], user[64], password[64], database[64];
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void wait_for(int *count, int want, double max)
+{
+    double end = now() + max;
+    while (*count < want && now() < end)
+        ev_run(nw_default_loop, EVRUN_ONCE);
+}
+
+static void run_for(double seconds)
+{
+    int never = 0;
+    wait_for(&never, 1, seconds);
+}
+
+/* key=value pairs, separated by spaces */
+static bool parse_conn(const char *conn)
+{
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s", conn);
+    for (char *tok = strtok(buf, " "); tok; tok = strtok(NULL, " ")) {
+        char *eq = strchr(tok, '=');
+        if (eq == NULL)
+            return false;
+        *eq = 0;
+        char *dst = strcmp(tok, "host") == 0 ? host : strcmp(tok, "user") == 0 ? user :
+            strcmp(tok, "password") == 0 ? password : strcmp(tok, "database") == 0 ? database : NULL;
+        if (dst == NULL)
+            return false;
+        snprintf(dst, 64, "%s", eq + 1);
+    }
+    return host[0] && user[0];
+}
+
+static ut_my_pool *pool_new(const char *h, uint32_t size, double timeout, uint32_t max_waiting)
+{
+    ut_my_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = h ? h : host;
+    cfg.user = user;
+    cfg.password = password;
+    cfg.database = database;
+    cfg.size = size;
+    cfg.timeout = timeout;
+    cfg.max_waiting = max_waiting;
+    ut_my_pool *pool = ut_my_create(&cfg);
+    CHECK(pool != NULL);
+    return pool;
+}
+
+typedef struct seen {
+    int count;
+    ut_my_status status;
+    char value[64];
+    unsigned int error;
+    char sqlstate[8];
+    uint64_t affected_rows;
+    uint64_t insert_id;
+    double at;
+} seen;
+
+static void on_reply(ut_my_reply *r, void *privdata)
+{
+    seen *s = privdata;
+    s->count++;
+    s->status = r->status;
+    s->at = now();
+    s->error = r->error;
+    s->affected_rows = r->affected_rows;
+    s->insert_id = r->insert_id;
+    snprintf(s->sqlstate, sizeof(s->sqlstate), "%s", r->sqlstate);
+    s->value[0] = 0;
+    if (r->status == UT_MY_OK && r->res) {
+        MYSQL_ROW row = mysql_fetch_row(r->res);
+        if (row)
+            snprintf(s->value, sizeof(s->value), "%s", row[0] ? row[0] : "(null)");
+    }
+}
+
+static int query(ut_my_pool *pool, const char *sql, seen *s)
+{
+    memset(s, 0, sizeof(*s));
+    return ut_my_query(pool, sql, 0, NULL, on_reply, s);
+}
+
+/* a query that has to work */
+static void must(ut_my_pool *pool, const char *sql)
+{
+    seen s;
+    CHECK_EQ(query(pool, sql, &s), 0);
+    wait_for(&s.count, 1, 5);
+    if (s.status != UT_MY_OK)
+        printf("%s: status %d, error %u\n", sql, s.status, s.error);
+    CHECK_EQ(s.status, UT_MY_OK);
+}
+
+static void test_queries(void)
+{
+    ut_my_pool *pool = pool_new(NULL, 2, 5, 0);
+    seen a, b, c;
+
+    /* never from inside the call */
+    CHECK_EQ(query(pool, "SELECT 1 + 1", &a), 0);
+    CHECK_EQ(a.count, 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_MY_OK);
+    CHECK(strcmp(a.value, "2") == 0);
+
+    /* parameters escaped and quoted, NULL; a ? in quotes or a comment is not
+     * one */
+    const char *params[] = { "it's \\ \"x\"", NULL };
+    memset(&b, 0, sizeof(b));
+    CHECK_EQ(ut_my_query(pool, "SELECT CONCAT(?, '/?/', ? IS NULL) /* ? */", 2, params, on_reply, &b), 0);
+    wait_for(&b.count, 1, 5);
+    CHECK_EQ(b.status, UT_MY_OK);
+    CHECK(strcmp(b.value, "it's \\ \"x\"/?/1") == 0);
+    /* as many parameters as ?, or refused */
+    CHECK_EQ(ut_my_query(pool, "SELECT ?", 0, NULL, on_reply, &b), -1);
+    CHECK_EQ(ut_my_query(pool, "SELECT '?'", 1, params, on_reply, &b), -1);
+
+    /* refused by the server: its error, the connection is fine */
+    CHECK_EQ(query(pool, "SELECT * FROM t_my_no_such_table", &c), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK_EQ(c.status, UT_MY_SQL_ERROR);
+    CHECK_EQ(c.error, 1146u);
+    CHECK(strcmp(c.sqlstate, "42S02") == 0);
+
+    /* rows changed, the id given */
+    must(pool, "DROP TABLE IF EXISTS t_my");
+    must(pool, "CREATE TABLE t_my (id INT AUTO_INCREMENT PRIMARY KEY, k VARCHAR(32) UNIQUE) ENGINE=InnoDB");
+    CHECK_EQ(query(pool, "INSERT INTO t_my (k) VALUES ('a'), ('b')", &c), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK_EQ(c.status, UT_MY_OK);
+    CHECK_EQ(c.affected_rows, 2u);
+    CHECK(c.insert_id >= 1);
+    CHECK_EQ(query(pool, "INSERT INTO t_my (k) VALUES ('a')", &c), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK_EQ(c.status, UT_MY_SQL_ERROR);
+    CHECK_EQ(c.error, 1062u);
+    CHECK(strcmp(c.sqlstate, "23000") == 0);
+
+    /* a CALL with two results: the first one, and the connections stay in
+     * step */
+    must(pool, "DROP PROCEDURE IF EXISTS t_my_two");
+    must(pool, "CREATE PROCEDURE t_my_two() BEGIN SELECT 'first'; SELECT 'second'; END");
+    for (int i = 0; i < 4; ++i) {
+        CHECK_EQ(query(pool, "CALL t_my_two()", &c), 0);
+        wait_for(&c.count, 1, 5);
+        CHECK_EQ(c.status, UT_MY_OK);
+        CHECK(strcmp(c.value, "first") == 0);
+    }
+    CHECK_EQ(query(pool, "SELECT 'after'", &c), 0);
+    wait_for(&c.count, 1, 5);
+    CHECK(strcmp(c.value, "after") == 0);
+    must(pool, "DROP PROCEDURE t_my_two");
+
+    /* more than there are connections: they wait, and all are done */
+    seen many[10];
+    double t0 = now();
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(query(pool, "SELECT SLEEP(0.1)", &many[i]), 0);
+    int done = 0;
+    while (done < 10 && now() - t0 < 5) {
+        ev_run(nw_default_loop, EVRUN_ONCE);
+        done = 0;
+        for (int i = 0; i < 10; ++i)
+            done += many[i].count;
+    }
+    CHECK_EQ(done, 10);
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(many[i].status, UT_MY_OK);
+    CHECK(now() - t0 >= 0.45);
+
+    ut_my_stats st;
+    ut_my_get_stats(pool, &st);
+    CHECK_EQ(st.size, 2u);
+    CHECK_EQ(st.up, 2u);
+    CHECK_EQ(st.sql_errors, 2u);
+    ut_my_release(pool);
+}
+
+static void test_timeouts(void)
+{
+    /* margins wide enough for valgrind */
+    ut_my_pool *pool = pool_new(NULL, 1, 0.5, 2);
+    seen slow, waits, third, after;
+
+    double t0 = now();
+    CHECK_EQ(query(pool, "SELECT SLEEP(2)", &slow), 0);
+    wait_for(&slow.count, 1, 5);
+    CHECK_EQ(slow.status, UT_MY_TIMEOUT);
+    CHECK(slow.at - t0 >= 0.45 && slow.at - t0 < 1.5);
+    CHECK_EQ(query(pool, "SELECT 7", &after), 0);
+    wait_for(&after.count, 1, 5);
+    CHECK_EQ(after.status, UT_MY_OK);
+    CHECK(strcmp(after.value, "7") == 0);
+
+    /* the time waited counts: sent after 0.3 s, 0.2 s left for 0.3 */
+    CHECK_EQ(query(pool, "SELECT SLEEP(0.3)", &slow), 0);
+    CHECK_EQ(query(pool, "SELECT SLEEP(0.3)", &waits), 0);
+    CHECK_EQ(query(pool, "SELECT 1", &third), -1);
+    wait_for(&waits.count, 1, 5);
+    CHECK_EQ(slow.status, UT_MY_OK);
+    CHECK_EQ(waits.status, UT_MY_TIMEOUT);
+    run_for(0.1);
+    CHECK_EQ(third.count, 0);
+
+    ut_my_stats st;
+    ut_my_get_stats(pool, &st);
+    CHECK_EQ(st.timeouts, 2u);
+    ut_my_release(pool);
+}
+
+typedef struct tx {
+    ut_my_conn *conn;
+    int acquired;
+    seen step;
+} tx;
+
+static void on_acquired(ut_my_conn *conn, const char *error, void *privdata)
+{
+    tx *t = privdata;
+    t->conn = conn;
+    t->acquired++;
+}
+
+static void tx_query(tx *t, const char *sql)
+{
+    int before = t->step.count;
+    CHECK_EQ(ut_my_conn_query(t->conn, sql, 0, NULL, on_reply, &t->step), 0);
+    wait_for(&t->step.count, before + 1, 5);
+    CHECK_EQ(t->step.status, UT_MY_OK);
+}
+
+static void test_transactions(void)
+{
+    ut_my_pool *pool = pool_new(NULL, 1, 5, 0);
+    must(pool, "DELETE FROM t_my");
+
+    tx t;
+    memset(&t, 0, sizeof(t));
+    CHECK_EQ(ut_my_acquire(pool, on_acquired, &t), 0);
+    CHECK_EQ(t.acquired, 0);
+    wait_for(&t.acquired, 1, 5);
+    CHECK(t.conn != NULL);
+    tx_query(&t, "BEGIN");
+    tx_query(&t, "INSERT INTO t_my (k) VALUES ('kept')");
+
+    /* held: a query waits for it */
+    seen other;
+    CHECK_EQ(query(pool, "SELECT COUNT(*) FROM t_my", &other), 0);
+    run_for(0.2);
+    CHECK_EQ(other.count, 0);
+
+    /* one query at a time */
+    seen busy;
+    memset(&busy, 0, sizeof(busy));
+    CHECK_EQ(ut_my_conn_query(t.conn, "SELECT SLEEP(0.1)", 0, NULL, on_reply, &busy), 0);
+    CHECK_EQ(ut_my_conn_query(t.conn, "SELECT 1", 0, NULL, on_reply, &busy), -1);
+    wait_for(&busy.count, 1, 5);
+    tx_query(&t, "COMMIT");
+    ut_my_conn_release(t.conn);
+    wait_for(&other.count, 1, 5);
+    CHECK(strcmp(other.value, "1") == 0);
+
+    /* given back inside its transaction: closed, rolled back */
+    memset(&t, 0, sizeof(t));
+    CHECK_EQ(ut_my_acquire(pool, on_acquired, &t), 0);
+    wait_for(&t.acquired, 1, 5);
+    tx_query(&t, "BEGIN");
+    tx_query(&t, "INSERT INTO t_my (k) VALUES ('dropped')");
+    ut_my_conn_release(t.conn);
+    seen s;
+    CHECK_EQ(query(pool, "SELECT COUNT(*) FROM t_my", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, UT_MY_OK);
+    CHECK(strcmp(s.value, "1") == 0);
+
+    must(pool, "DROP TABLE t_my");
+    ut_my_release(pool);
+}
+
+/* a name of this machine that is not localhost and leads to 127.0.0.1 */
+static bool loopback_name(char *name, size_t size)
+{
+    if (gethostname(name, size) != 0 || strcmp(name, "localhost") == 0)
+        return false;
+    struct addrinfo hints, *res;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    if (getaddrinfo(name, NULL, &hints, &res) != 0)
+        return false;
+    bool ok = ((struct sockaddr_in *)res->ai_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+    freeaddrinfo(res);
+    return ok;
+}
+
+static void test_name_and_release(void)
+{
+    char name[128];
+    if (strcmp(host, "127.0.0.1") == 0 && loopback_name(name, sizeof(name))) {
+        /* looked up with nw_dns */
+        ut_my_pool *pool = pool_new(name, 1, 5, 0);
+        seen a;
+        CHECK_EQ(query(pool, "SELECT 'by name'", &a), 0);
+        wait_for(&a.count, 1, 5);
+        CHECK_EQ(a.status, UT_MY_OK);
+        ut_my_release(pool);
+    } else {
+        printf("lookup not checked: no name of this machine leads to 127.0.0.1\n");
+    }
+
+    ut_my_pool *pool = pool_new(NULL, 2, 5, 0);
+    seen running[2], waiting;
+    CHECK_EQ(query(pool, "SELECT SLEEP(2)", &running[0]), 0);
+    CHECK_EQ(query(pool, "SELECT SLEEP(2)", &running[1]), 0);
+    CHECK_EQ(query(pool, "SELECT 1", &waiting), 0);
+    tx t;
+    memset(&t, 0, sizeof(t));
+    CHECK_EQ(ut_my_acquire(pool, on_acquired, &t), 0);
+    run_for(0.2);
+    ut_my_release(pool);
+    CHECK_EQ(running[0].status, UT_MY_SHUTDOWN);
+    CHECK_EQ(running[1].status, UT_MY_SHUTDOWN);
+    CHECK_EQ(waiting.count, 1);
+    CHECK_EQ(waiting.status, UT_MY_SHUTDOWN);
+    CHECK_EQ(t.acquired, 1);
+    CHECK(t.conn == NULL);
+}
+
+/* the server closes a connection idle for longer than wait_timeout: seen on
+ * the idle connection, connected again at once, and the next query works */
+static void test_idle_close(void)
+{
+    ut_my_pool *pool = pool_new(NULL, 1, 5, 0);
+    must(pool, "SET SESSION wait_timeout = 1");
+    run_for(2.5);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT @@SESSION.wait_timeout", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_MY_OK);
+    /* a new connection, with the timeout of the server again */
+    CHECK(strcmp(a.value, "1") != 0);
+    ut_my_release(pool);
+}
+
+static void test_no_server(void)
+{
+    ut_my_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = 1;
+    cfg.user = "nobody";
+    cfg.size = 1;
+    cfg.timeout = 2;
+    ut_my_pool *pool = ut_my_create(&cfg);
+    CHECK(pool != NULL);
+    seen a;
+    CHECK_EQ(query(pool, "SELECT 1", &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, UT_MY_CONN_LOST);
+    CHECK_EQ(query(pool, "SELECT 1", &a), -1);
+    ut_my_stats st;
+    ut_my_get_stats(pool, &st);
+    CHECK(st.failures >= 1);
+    CHECK_EQ(st.up, 0u);
+    ut_my_release(pool);
+}
+
+int main(void)
+{
+    const char *conn = getenv("ASNW_MY_CONN");
+    if (conn == NULL || conn[0] == 0) {
+        printf("skipped: ASNW_MY_CONN is not set\n");
+        return 0;
+    }
+    CHECK(parse_conn(conn));
+    nw_loop_init();
+    test_queries();
+    test_timeouts();
+    test_transactions();
+    test_name_and_release();
+    test_idle_close();
+    test_no_server();
+    nw_loop_release();
+    mysql_library_end();
+    return 0;
+}

@@ -1,0 +1,170 @@
+/*
+ * MySQL / MariaDB client on the loop: queries with the non-blocking interface
+ * of MariaDB Connector/C, on a pool of connections, without threads.
+ */
+
+# ifndef _UT_MY_H_
+# define _UT_MY_H_
+
+# include <stdint.h>
+# include <mysql.h>
+
+/*
+ * as clients/ut_pg.h, for MySQL and MariaDB servers, with the client library
+ * of MariaDB (libmariadb, "Connector/C"), whose calls have a form that does
+ * not block (mysql_real_query_start / _cont ...). a pool is a few
+ * connections to one server, all of it on the loop of the thread that
+ * created it; with a nw_hub, a pool on every worker.
+ *
+ *   ut_my_create          connects, in the background
+ *   ut_my_query           a query on any free connection, or after the ones
+ *                         that wait
+ *   ut_my_acquire         a connection of its own, for a transaction
+ *   ut_my_release         the end; every query not answered is told so
+ *
+ * parameters: the text protocol of MySQL has none, so a ? of the query
+ * (not one inside quotes or a comment) is replaced, when it is sent, by its
+ * parameter, escaped for the connection (mysql_real_escape_string) and
+ * quoted, or by NULL. the server compares a quoted number with a number as
+ * a number: WHERE id = ? works with "7".
+ *
+ * a query string holds one statement. its result is read whole
+ * (mysql_store_result) and handed to the callback; the further results of a
+ * CALL are read and dropped.
+ *
+ * the rest is as with ut_pg: a connection that breaks is connected again by
+ * itself, retry seconds later; a query that was on it, or that timed out,
+ * is told so and not sent again, as nobody knows whether it was done; a
+ * query that timed out closes its connection, the way to stop it that does
+ * not block; the time waited for a connection counts. the server closes a
+ * connection left idle for long (wait_timeout): that is seen on the idle
+ * connection, which is connected again at once.
+ *
+ * a host given by name is looked up with nw_dns on each connect, as the
+ * client library would block the loop to do it. "localhost" is not: for
+ * MySQL it is the unix socket.
+ *
+ * the callbacks may query, acquire and release a connection, but not release
+ * the pool.
+ */
+
+typedef struct ut_my_pool ut_my_pool;
+typedef struct ut_my_conn ut_my_conn;
+
+typedef enum ut_my_status {
+    /* done: res, affected_rows, insert_id */
+    UT_MY_OK,
+    /* the server refused the statement: error (1062 for a duplicate key
+     * ...), sqlstate, message. it was not done */
+    UT_MY_SQL_ERROR,
+    /* the connection broke while the query was on it: done or not, nobody
+     * knows */
+    UT_MY_CONN_LOST,
+    /* no answer within timeout: if it was sent, done or not, nobody knows */
+    UT_MY_TIMEOUT,
+    /* the pool is being released */
+    UT_MY_SHUTDOWN,
+} ut_my_status;
+
+typedef struct ut_my_reply {
+    ut_my_status status;
+    /* with UT_MY_OK and a statement that gives rows: the rows, read with
+     * mysql_fetch_row, mysql_num_rows ... NULL otherwise */
+    MYSQL_RES *res;
+    /* with UT_MY_OK: rows changed, and the id given by AUTO_INCREMENT */
+    uint64_t affected_rows;
+    uint64_t insert_id;
+    /* with UT_MY_SQL_ERROR: the number of the error, its five characters;
+     * 0 and "" otherwise */
+    unsigned int error;
+    const char *sqlstate;
+    /* what went wrong, "" with UT_MY_OK */
+    const char *message;
+} ut_my_reply;
+
+/* the reply and all it points to are only valid during the call */
+typedef void (*ut_my_callback)(ut_my_reply *reply, void *privdata);
+
+/* conn is the connection, yours until ut_my_conn_release; or NULL, when
+ * error says why there is none (timeout, shutdown) */
+typedef void (*ut_my_acquire_callback)(ut_my_conn *conn, const char *error, void *privdata);
+
+typedef struct ut_my_cfg {
+    /* must: a name, an address, or "localhost" for the unix socket */
+    const char *host;
+    /* 0 for 3306 */
+    unsigned int port;
+    const char *user;
+    const char *password;
+    /* optional */
+    const char *database;
+    /* optional, with "localhost": the path of the socket */
+    const char *unix_socket;
+    /* of the connection, NULL for utf8mb4 */
+    const char *charset;
+    /* connections, 0 for 4 */
+    uint32_t size;
+    /* queries and acquires that may wait for a connection, 0 for 10000 */
+    uint32_t max_waiting;
+    /* seconds a query may take, waiting for a connection included, an
+     * acquire may wait, and a connect may take. 0 for 10 */
+    double timeout;
+    /* seconds before a connection that broke, or never came up, is tried
+     * again. 0 for 1 */
+    double retry;
+    /* optional: a connect that failed, a connection that broke, for the log */
+    void (*on_error)(const char *message);
+} ut_my_cfg;
+
+typedef struct ut_my_stats {
+    uint32_t size;
+    uint32_t up;
+    uint32_t busy;
+    uint32_t held;
+    uint32_t waiting;
+    uint64_t queries;
+    uint64_t sql_errors;
+    uint64_t lost;
+    uint64_t timeouts;
+    /* connects that failed, connections that broke */
+    uint64_t failures;
+} ut_my_stats;
+
+/* create the pool and start connecting. cfg and its strings are copied.
+ * return NULL if host or user is missing, or memory runs out */
+ut_my_pool *ut_my_create(ut_my_cfg *cfg);
+
+/* send sql, its ? replaced by params (text, NULL for NULL), on a free
+ * connection, or when one is free. callback is called once, on this thread,
+ * never inside this call. return 0, or -1 if the number of ? is not
+ * nparams, too many wait, or no connection is up and none is coming up:
+ * callback is then not called */
+int ut_my_query(ut_my_pool *pool, const char *sql, int nparams, const char *const *params,
+        ut_my_callback callback, void *privdata);
+
+/* get a connection of its own, for the queries of a transaction. callback
+ * is called once with it, or with NULL after timeout. return 0, or -1 as
+ * ut_my_query */
+int ut_my_acquire(ut_my_pool *pool, ut_my_acquire_callback callback, void *privdata);
+
+/* a query on an acquired connection, one at a time: return -1 while one is
+ * on it, or once the connection broke (its transaction is gone: release
+ * it) */
+int ut_my_conn_query(ut_my_conn *conn, const char *sql, int nparams, const char *const *params,
+        ut_my_callback callback, void *privdata);
+
+/* give an acquired connection back. one still inside its transaction, or
+ * with a query on it, is closed and connected again, never handed on as it
+ * is: what it began is rolled back by the server. a query still on it is
+ * told UT_MY_CONN_LOST, from inside this call: the one case where a
+ * callback is */
+void ut_my_conn_release(ut_my_conn *conn);
+
+void ut_my_get_stats(ut_my_pool *pool, ut_my_stats *stats);
+
+/* close the connections and free the pool. every query and acquire not
+ * answered yet is, with UT_MY_SHUTDOWN or NULL. not from a callback of the
+ * pool. the connections acquired end with it */
+void ut_my_release(ut_my_pool *pool);
+
+# endif

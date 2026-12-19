@@ -55,10 +55,10 @@ What the others are made of:
 
 ## Build
 
-It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, and `clients/ut_pg` with pg_async libpq.
+It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcached and redis_list examples also need jemalloc, shortlink SQLite, `clients/ut_pg` with pg_async libpq, and `clients/ut_my` libmariadb.
 
 ```
-sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev
+sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev
 make            # library, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
@@ -465,7 +465,7 @@ Built into `build/debug/example/` and `build/debug/c1000k/`.
 Also in the repository:
 
 - `rpc/` is `ut_rpc`, a small binary RPC protocol built on `nw_svr` and `nw_clt`: packets with a checksum, heartbeats, a client that fails over between servers, a server on one thread or several. Use it inside a trusted network, or take it as the starting point of a protocol of your own. See [rpc/README.md](rpc/README.md).
-- `clients/` holds clients of other services that run on the loop, a library each, as each needs a client library of its own. `ut_pg` (`libut_pg.a`, needs libpq) is PostgreSQL with the asynchronous interface of libpq: a pool of connections, no threads, a timeout for every query, errors told apart (a statement refused, with its SQLSTATE, from a connection lost or a timeout, after which nobody knows whether it was done), an acquired connection for a transaction, and a host name looked up with `nw_dns`. See [clients/ut_pg.h](clients/ut_pg.h).
+- `clients/` holds clients of other services that run on the loop, a library each, as each needs a client library of its own. `ut_pg` (`libut_pg.a`, needs libpq) is PostgreSQL with the asynchronous interface of libpq: a pool of connections, no threads, a timeout for every query, errors told apart (a statement refused, with its SQLSTATE, from a connection lost or a timeout, after which nobody knows whether it was done), an acquired connection for a transaction, and a host name looked up with `nw_dns`. See [clients/ut_pg.h](clients/ut_pg.h). `ut_my` (`libut_my.a`, needs libmariadb, MariaDB Connector/C) is the same for MySQL and MariaDB, with the calls of that library that do not block; its parameters are `?`, escaped and put into the query, as the text protocol has none. See [clients/ut_my.h](clients/ut_my.h).
 - `asnw/AGENTS.md` has notes for AI coding agents that use or change the library: the modules, the rules that are easy to get wrong, and the design decisions that are not bugs.
 
 ## Testing
@@ -480,7 +480,7 @@ make coverage         # line coverage per source file
 make lint             # gcc -Wextra and cppcheck
 ```
 
-The tests live in `unittest/`, one executable per test. `t_pg` needs a PostgreSQL to talk to, given as `ASNW_PG_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`; without it, it checks nothing and passes.
+The tests live in `unittest/`, one executable per test. `t_pg` needs a PostgreSQL to talk to, given as `ASNW_PG_CONNINFO='host=127.0.0.1 user=... password=... dbname=...'`, and `t_my` a MySQL or MariaDB, as `ASNW_MY_CONN='host=127.0.0.1 user=... password=... database=...'`; without them they check nothing and pass.
 
 ## License
 

@@ -52,6 +52,8 @@ RPC_LIB := $(B)/librpc.a
 # library of its own: libut_pg.a needs libpq
 PG_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
 PG_LIB  := $(B)/libut_pg.a
+MY_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
+MY_LIB  := $(B)/libut_my.a
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -83,6 +85,10 @@ $(PG_LIB): $(B)/clients/ut_pg.o
 	rm -f $@
 	ar rcs $@ $^
 
+$(MY_LIB): $(B)/clients/ut_my.o
+	rm -f $@
+	ar rcs $@ $^
+
 $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
@@ -92,6 +98,10 @@ PG_USERS := $(B)/example/pg_async $(B)/unittest/t_pg
 $(B)/clients/ut_pg.o $(patsubst %,%.o,$(PG_USERS)): CFLAGS += $(PG_CFLAGS)
 $(PG_USERS): $(PG_LIB)
 $(PG_USERS): LDLIBS := $(PG_LIB) $(LIB) -lpq $(LDLIBS)
+MY_USERS := $(B)/unittest/t_my
+$(B)/clients/ut_my.o $(patsubst %,%.o,$(MY_USERS)): CFLAGS += $(MY_CFLAGS)
+$(MY_USERS): $(MY_LIB)
+$(MY_USERS): LDLIBS := $(MY_LIB) $(LIB) -lmariadb $(LDLIBS)
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc
