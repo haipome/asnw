@@ -15,7 +15,8 @@
  * the id of the connection (nw_http_reply_id, which does nothing if the
  * client has left meanwhile). a transfer is a transaction, several queries
  * on one connection: ut_pgsql_acquire gets one, then a function for each
- * step, BEGIN, the two updates and COMMIT, where the callback of one query
+ * step, BEGIN, a lock of both rows in the order of their ids, the two
+ * updates and COMMIT, where the callback of one query
  * sends the next. a step that fails gives the connection back as it is,
  * and the pool, which sees it inside the transaction, closes it: the
  * server rolls the transaction back.
@@ -50,9 +51,11 @@ static void reply_error(uint64_t id, ut_pgsql_reply *r)
 {
     char body[600];
     snprintf(body, sizeof(body), "%s\n", r->message);
-    /* a statement refused: the request asked for something wrong. the rest:
-     * the database is not there for it now */
-    reply(id, r->status == UT_PGSQL_SQL_ERROR ? 400 : 503, "text/plain", body);
+    /* a statement refused: the request asked for something wrong, but for
+     * a deadlock or a serialization failure (40P01, 40001), which says try
+     * again. the rest: the database is not there for it now */
+    bool wrong = r->status == UT_PGSQL_SQL_ERROR && strncmp(r->sqlstate, "40", 2) != 0;
+    reply(id, wrong ? 400 : 503, "text/plain", body);
 }
 
 /* the id of the connection rides in privdata */
@@ -83,7 +86,8 @@ static void on_sleep(ut_pgsql_reply *r, void *privdata)
 }
 
 /*
- * a transfer: BEGIN, take from one, give to the other, COMMIT
+ * a transfer: BEGIN, lock both accounts, take from one, give to the other,
+ * COMMIT
  */
 
 typedef struct transfer {
@@ -164,7 +168,7 @@ static void on_taken(ut_pgsql_reply *r, void *privdata)
     transfer_query(t, "UPDATE accounts SET balance = balance + $2 WHERE id = $1", 2, params, on_given);
 }
 
-static void on_begun(ut_pgsql_reply *r, void *privdata)
+static void on_locked(ut_pgsql_reply *r, void *privdata)
 {
     transfer *t = privdata;
     if (transfer_failed(t, r))
@@ -172,6 +176,19 @@ static void on_begun(ut_pgsql_reply *r, void *privdata)
     const char *params[] = { t->from, t->amount };
     transfer_query(t, "UPDATE accounts SET balance = balance - $2 WHERE id = $1 AND balance >= $2",
             2, params, on_taken);
+}
+
+/* both rows locked first, the lower id first: two transfers between the
+ * same accounts, one each way, would otherwise each lock its from and wait
+ * for the other's, a deadlock the server breaks by failing one of them */
+static void on_begun(ut_pgsql_reply *r, void *privdata)
+{
+    transfer *t = privdata;
+    if (transfer_failed(t, r))
+        return;
+    const char *params[] = { t->from, t->to };
+    transfer_query(t, "SELECT id FROM accounts WHERE id IN ($1::bigint, $2::bigint) ORDER BY id FOR UPDATE",
+            2, params, on_locked);
 }
 
 static void on_acquired(ut_pgsql_conn *conn, const char *error, void *privdata)

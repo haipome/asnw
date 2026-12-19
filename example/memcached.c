@@ -104,12 +104,15 @@ typedef struct shard {
 
 static shard shards[SHARD_COUNT];
 static size_t mem_limit;
-/* the next three are shared by every thread, read and written atomically */
+/* the next four are shared by every thread, read and written atomically */
 static size_t mem_used;
 static uint64_t last_cas;
 /* flush_all with a delay: what was stored up to this time is gone once it
  * has come. 0: none */
 static uint32_t flush_at;
+/* the time of the last delayed flush that came: what was stored up to it
+ * stays gone, also once a later flush_all has replaced flush_at */
+static uint32_t flushed_up_to;
 
 static nw_hub *hub;
 static time_t start_time;
@@ -174,8 +177,23 @@ static bool is_dead(item *it, uint32_t t)
 {
     if (it->exptime && it->exptime <= t)
         return true;
+    if (it->stored <= __atomic_load_n(&flushed_up_to, __ATOMIC_RELAXED))
+        return true;
     uint32_t flush = __atomic_load_n(&flush_at, __ATOMIC_RELAXED);
     return flush && flush <= t && it->stored <= flush;
+}
+
+/* a delayed flush that has come is kept in flushed_up_to before flush_at
+ * is replaced, so that what it flushed does not come back */
+static void keep_flush_that_came(uint32_t t)
+{
+    uint32_t flush = __atomic_load_n(&flush_at, __ATOMIC_RELAXED);
+    if (flush == 0 || flush > t)
+        return;
+    uint32_t up_to = __atomic_load_n(&flushed_up_to, __ATOMIC_RELAXED);
+    while (up_to < flush &&
+            !__atomic_compare_exchange_n(&flushed_up_to, &up_to, flush, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ;
 }
 
 static item *item_new(uint64_t hash, const char *key, size_t key_size, size_t value_size,
@@ -763,8 +781,10 @@ static void do_flush_all(token *tokens, int n, bool *noreply)
         out_str("CLIENT_ERROR bad command line format\r\n");
         return;
     }
+    uint32_t t = now();
+    keep_flush_that_came(t);
     if (delay > 0) {
-        __atomic_store_n(&flush_at, absolute_time(delay, now()), __ATOMIC_RELAXED);
+        __atomic_store_n(&flush_at, absolute_time(delay, t), __ATOMIC_RELAXED);
     } else {
         /* at once: everything goes now, and a flush that was to come is
          * not needed any more */

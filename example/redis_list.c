@@ -91,6 +91,9 @@
 # define MAX_DEFERRED_SIZE  (4 * 1024 * 1024)
 /* the answer buffer of the exe that grew beyond this is given back */
 # define OUT_KEEP_SIZE      (1024 * 1024)
+/* a close the exe could not take (its queue was full) is tried again after
+ * this many seconds */
+# define CLOSE_RETRY        0.01
 
 /* read by jemalloc at start, MALLOC_CONF overrides it: see the README, the
  * allocator. not used when not linked with jemalloc */
@@ -1322,17 +1325,64 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         nw_svr_close(ses->svr, ses);
 }
 
-/* a client that waits must not take an element for a connection that is
- * gone. the close comes after every command of the connection: they were
- * added by this same thread, before it */
-static void on_close(nw_ses *ses)
+/* the closes the exe could not take yet, on this thread: tried again until
+ * it does. one that was lost would leave a client that waits for good, which
+ * takes every element pushed to its key for a connection that is gone */
+static __thread uint64_t *closes;
+static __thread uint32_t close_count;
+static __thread uint32_t close_cap;
+static __thread nw_timer close_timer;
+
+/* false: the queue of the exe is full, or the exe has stopped (at the end) */
+static bool add_close(uint64_t id)
 {
     task t;
     memset(&t, 0, sizeof(t));
-    t.id = ses->id;
+    t.id = id;
     t.kind = TASK_CLOSE;
-    /* fails when the exe is stopped, at the end, or its queue is full */
-    nw_exe_add(exe, &t, sizeof(t));
+    return nw_exe_add(exe, &t, sizeof(t)) == 0;
+}
+
+static void on_close_retry(nw_timer *timer, void *privdata)
+{
+    uint32_t left = 0;
+    for (uint32_t i = 0; i < close_count; ++i) {
+        if (!add_close(closes[i]))
+            closes[left++] = closes[i];
+    }
+    close_count = left;
+    if (close_count == 0)
+        nw_timer_stop(&close_timer);
+}
+
+/* kept to be tried again; without the memory for it, lost after all */
+static void keep_close(uint64_t id)
+{
+    if (close_count == close_cap) {
+        uint32_t cap = close_cap ? close_cap * 2 : 64;
+        uint64_t *bigger = realloc(closes, cap * sizeof(uint64_t));
+        if (bigger == NULL) {
+            fprintf(stderr, "close of %llu lost: out of memory\n", (unsigned long long)id);
+            return;
+        }
+        closes = bigger;
+        close_cap = cap;
+    }
+    closes[close_count++] = id;
+    if (!nw_timer_active(&close_timer)) {
+        nw_timer_set(&close_timer, CLOSE_RETRY, true, on_close_retry, NULL);
+        nw_timer_start(&close_timer);
+    }
+}
+
+/* a client that waits must not take an element for a connection that is
+ * gone. the close comes after every command of the connection: they were
+ * added by this same thread, before it, and one tried again later comes
+ * later still */
+static void on_close(nw_ses *ses)
+{
+    if (!add_close(ses->id))
+        keep_close(ses->id);
 }
 
 static void *on_privdata_alloc(void *svr)
@@ -1352,6 +1402,11 @@ static void on_error_msg(nw_ses *ses, const char *msg)
 
 static void on_thread_stop(nw_hub *h, uint32_t index)
 {
+    /* the exe has stopped by now: what is left would never be taken */
+    nw_timer_stop(&close_timer);
+    free(closes);
+    closes = NULL;
+    close_count = close_cap = 0;
     free(task_buf);
     task_buf = NULL;
     task_buf_size = 0;
