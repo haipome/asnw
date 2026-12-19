@@ -4,6 +4,9 @@
 # include <sys/stat.h>
 # include <time.h>
 # include "common.h"
+/* a header before it with macros of the same names: nw_log.h takes them over */
+# define log_error(fmt, args...) this_is_not_it
+# define loga(fmt, args...) this_is_not_it
 # include "nw_log.h"
 
 static char dir[64];

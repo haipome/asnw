@@ -176,58 +176,72 @@ void nw_log_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 # define nw_log_on(level) (__atomic_load_n(&nw_log_levels, __ATOMIC_RELAXED) & (level))
 
+/* the names of dlog, and maybe of another header: these are the ones,
+ * whatever came before */
+# undef loga
 # define loga(fmt, args...) nw_log_line(fmt, ##args)
 
+# undef log_vip
 # define log_vip(fmt, args...) do { \
     loga("[vip]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_fatal
 # define log_fatal(fmt, args...) do { \
     if (nw_log_on(NW_LOG_FATAL)) \
         nw_log_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_error
 # define log_error(fmt, args...) do { \
     if (nw_log_on(NW_LOG_ERROR)) \
         loga("[error]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_warn
 # define log_warn(fmt, args...) do { \
     if (nw_log_on(NW_LOG_WARN)) \
         loga("[warn]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_info
 # define log_info(fmt, args...) do { \
     if (nw_log_on(NW_LOG_INFO)) \
         loga("[info]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_notice
 # define log_notice(fmt, args...) do { \
     if (nw_log_on(NW_LOG_NOTICE)) \
         loga("[notice]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_debug
 # define log_debug(fmt, args...) do { \
     if (nw_log_on(NW_LOG_DEBUG)) \
         loga("[debug]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_trace
 # define log_trace(fmt, args...) do { \
     if (nw_log_on(NW_LOG_TRACE)) \
         loga("[trace]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_user1
 # define log_user1(fmt, args...) do { \
     if (nw_log_on(NW_LOG_USER1)) \
         loga("[user1]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
+# undef log_user2
 # define log_user2(fmt, args...) do { \
     if (nw_log_on(NW_LOG_USER2)) \
         loga("[user2]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
 } while (0)
 
 /* a fatal line (on_fatal too), and the stack after it */
+# undef log_exception
 # define log_exception(fmt, args...) do { \
     if (nw_log_on(NW_LOG_FATAL)) { \
         nw_log_fatal("[fatal]%s:%i(%s): " fmt, __FILE__, __LINE__, __func__, ##args); \
