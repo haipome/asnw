@@ -40,8 +40,9 @@
 # define MIN_BUFFER         (64 * 1024)
 /* a line is cut here, '\n' included, or at the size of a half of the buffer */
 # define LINE_MAX_SIZE      (64 * 1024)
-/* a line that fits is formatted on the stack of the thread that logs it */
-# define STACK_LINE         4096
+/* a line that fits is formatted on the stack of the thread that logs it,
+ * a longer one again on the heap: most lines are a hundred bytes or two */
+# define STACK_LINE         1024
 /* the thread of the writes wakes up this often, and at a new minute */
 # define WRITE_INTERVAL_MS  10
 /* enough for the longest suffix: .YYYYMMDDHHMM.log */
@@ -594,7 +595,8 @@ static int put(nw_log *log, const char *line, size_t size)
     return 0;
 }
 
-/* a line to stderr, in one write: for the macros, while there is no log */
+/* a line to stderr, in one write, cut at STACK_LINE: for the macros, while
+ * there is no log */
 static void to_stderr(int err, const char *fmt, va_list ap)
 {
     char line[STACK_LINE];

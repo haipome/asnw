@@ -26,9 +26,16 @@
  *   nw_log_release       write what is left, and free the log
  *
  * a buffer that is full drops the line, counted and told in the file once
- * there is room again: a thread that logs never waits. the
- * buffer is 8 MB by default, in two halves: one is filled while the other
- * is written, and a half takes the lines of 10 ms.
+ * there is room again: a thread that logs never waits. the buffer is 8 MB
+ * by default, allocated by nw_log_create for each log, in two halves: one
+ * is filled while the other is written, a half the lines of 10 ms.
+ *
+ * a line takes 1 KB of the stack of the thread that logs it, a longer one
+ * is formatted again on the heap: mind it on a small stack (a coroutine).
+ *
+ * not in a signal handler: a line is formatted with vsnprintf, and may be
+ * allocated. there, only the levels may be changed, and the functions that
+ * end in _signal are for a handler of a crash.
  *
  * create the logs after any fork: the thread does not go on in a child,
  * so a child of a process with logs is not to use them, nor to create
@@ -66,7 +73,9 @@ typedef struct nw_log_cfg {
     /* a file that reaches it in bytes goes on in a new one, 0 for no limit.
      * must with NW_LOG_ROTATE_BY_SIZE */
     size_t max_file_size;
-    /* the files of a rotation by size that are kept, 0 for all */
+    /* the files of a rotation by size that are kept, 0 for all; with a
+     * rotation by time, in each minute, hour or day: app.20261219.log is
+     * the newest, then .1, .2 ... */
     int max_file_count;
     /* the minutes, hours or days of files that are kept, by calendar, 0
      * for all of them; the file of now is never removed */
@@ -97,7 +106,9 @@ int nw_log_writev(nw_log *log, const char *fmt, va_list ap) __attribute__((forma
 void nw_log_flush(void);
 
 /* write what is left and free the log; nw_log_default becomes NULL if it
- * was this one. no thread may log to it any more */
+ * was this one. no thread may log to it any more: release nw_log_default
+ * once the threads that use the macros are done, as one of them may have
+ * read it just before */
 void nw_log_release(nw_log *log);
 
 /*
@@ -133,7 +144,7 @@ enum {
     NW_LOG_USER2  = 0x100,
 };
 
-/* the log of the macros; NULL: they write to stderr */
+/* the log of the macros; NULL: they write to stderr, a line cut at 1 KB */
 extern nw_log *nw_log_default;
 /* the levels of the macros, NW_LOG_FATAL | NW_LOG_ERROR ...; fatal,
  * error, warn and info by default. it may be changed at any time, by any

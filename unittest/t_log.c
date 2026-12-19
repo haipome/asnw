@@ -368,6 +368,21 @@ static void test_full(void)
 
 static void test_long_line(void)
 {
+    /* over the 1 KB on the stack: formatted again on the heap, whole */
+    {
+        static char mid[2000];
+        memset(mid, 'm', sizeof(mid) - 1);
+        nw_log *log = create("mid", NW_LOG_ROTATE_BY_DAY, 0);
+        CHECK_EQ(nw_log_write(log, "%s", mid), 0);
+        nw_log_flush();
+        char path[128];
+        day_file(path, sizeof(path), "mid", time(NULL));
+        char *data = read_file(path, NULL);
+        CHECK(data != NULL && strstr(data, mid) != NULL && strstr(data, "...") == NULL);
+        CHECK_EQ(count_lines(data), 1);
+        free(data);
+        nw_log_release(log);
+    }
     /* cut at 64 KB with its '\n', and at 32 KB with a buffer of 64 */
     static char big[100 * 1024];
     memset(big, 'x', sizeof(big) - 1);
