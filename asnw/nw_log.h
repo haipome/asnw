@@ -30,9 +30,10 @@
  * buffer is 8 MB by default, in two halves: one is filled while the other
  * is written, and a half takes the lines of 10 ms.
  *
- * create the logs after any fork: a thread does not go on in the child.
- * a child that forks from a process with logs writes its lines to stderr,
- * and can't create a log.
+ * create the logs after any fork: the thread does not go on in a child,
+ * so a child of a process with logs is not to use them, nor to create
+ * one. that is not checked: its lines would wait for a write that never
+ * comes. it may exit, and exec.
  *
  * the files: a line is "[2026-12-19 12:34:56.789012] [error]main.c:42(f): msg",
  * with the thread id after the time if asked for. by size: app.log,
@@ -98,8 +99,7 @@ typedef struct nw_log_stats {
 
 /* create a log, and start the thread of the writes the first time. cfg is
  * copied. the file is opened once here, to know that it can be. return
- * NULL with a bad cfg, a file that can't be opened, in a child that forked
- * from a process with logs, or if memory runs out */
+ * NULL with a bad cfg, a file that can't be opened, or if memory runs out */
 nw_log *nw_log_create(nw_log_cfg *cfg);
 
 /* a line, '\n' added; errno is left as it was, and %m is the errno of the

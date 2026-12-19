@@ -1,5 +1,5 @@
 /* asnw/nw_log: lines, levels, many threads at once, a buffer that is full,
- * long lines, rotation and expiry, release, exit, a crash, a fork */
+ * long lines, rotation and expiry, release, exit, a crash, a child's exit */
 # include <pthread.h>
 # include <sys/stat.h>
 # include <time.h>
@@ -478,37 +478,18 @@ static void test_expire(void)
     nw_log_release(log);
 }
 
-static void test_fork(void)
+static void test_fork_exit(void)
 {
-    /* a child of a process with logs: no log of its own, the lines to stderr */
+    /* a child of a process with logs may exit: its atexit handler does not
+     * wait for a thread that is not there */
     nw_log *log = create("parent", NW_LOG_SHIFT_BY_DAY, 0);
-    nw_log_default = log;
-    int fds[2];
-    CHECK_EQ(pipe(fds), 0);
     pid_t pid = fork();
     CHECK(pid >= 0);
-    if (pid == 0) {
-        dup2(fds[1], STDERR_FILENO);
-        nw_log_cfg cfg;
-        memset(&cfg, 0, sizeof(cfg));
-        cfg.path = "child";
-        cfg.shift = NW_LOG_SHIFT_BY_DAY;
-        if (nw_log_create(&cfg) != NULL)
-            _exit(2);
-        log_info("from the child");
-        _exit(0);
-    }
-    close(fds[1]);
-    char buf[512] = { 0 };
-    size_t got = 0;
-    ssize_t n;
-    while ((n = read(fds[0], buf + got, sizeof(buf) - 1 - got)) > 0)
-        got += n;
-    close(fds[0]);
+    if (pid == 0)
+        exit(0);
     int status;
     CHECK_EQ(waitpid(pid, &status, 0), pid);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    CHECK(strstr(buf, "[info]") != NULL && strstr(buf, "from the child\n") != NULL);
     nw_log_release(log);
 }
 
@@ -527,7 +508,7 @@ int main(void)
     test_long_line();
     test_size_rotation();
     test_expire();
-    test_fork();
+    test_fork_exit();
 
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

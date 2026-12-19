@@ -115,6 +115,10 @@ static struct {
      * at exit), a line is written by the thread that logs it */
     bool running;
     bool stopping;
+    /* the process that started it: a child of a fork, which has no such
+     * thread, does not join it at its exit (undefined by posix; glibc
+     * returns at once) */
+    pid_t pid;
     int efd;
     /* the passes over the logs, for nw_log_flush */
     pthread_mutex_t lock;
@@ -128,9 +132,6 @@ static struct {
     .cond = PTHREAD_COND_INITIALIZER,
 };
 
-/* atomic: this process is a child that forked from one with logs, whose
- * thread of the writes did not come along, and whose locks may be held */
-static bool forked_child;
 
 /*
  * file names, rotation and expiry
@@ -496,7 +497,7 @@ static void wake_writer(void)
  * (other atexit handlers, threads still running) are written at once */
 static void on_exit_writer(void)
 {
-    if (__atomic_load_n(&forked_child, __ATOMIC_ACQUIRE) || !__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE) || getpid() != writer.pid)
         return;
     __atomic_store_n(&writer.stopping, true, __ATOMIC_RELEASE);
     wake_writer();
@@ -505,11 +506,6 @@ static void on_exit_writer(void)
     pthread_mutex_lock(&writer.lock);
     pthread_cond_broadcast(&writer.cond);
     pthread_mutex_unlock(&writer.lock);
-}
-
-static void on_fork_child(void)
-{
-    __atomic_store_n(&forked_child, true, __ATOMIC_RELEASE);
 }
 
 /* once, at the first nw_log_create. without the thread (no eventfd, no
@@ -521,7 +517,6 @@ static void start_writer(void)
     void *stack[1];
     backtrace(stack, 1);
 
-    pthread_atfork(NULL, NULL, on_fork_child);
     atexit(on_exit_writer);
 
     writer.efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
@@ -531,6 +526,7 @@ static void start_writer(void)
      * which go to a handler of a crash on this one if it faults */
     sigset_t old;
     nw_loop_block_signals(&old);
+    writer.pid = getpid();
     int ret = pthread_create(&writer.thread, NULL, writer_main, NULL);
     pthread_sigmask(SIG_SETMASK, &old, NULL);
     if (ret == 0)
@@ -620,7 +616,7 @@ static int put(nw_log *log, const char *line, size_t len)
     return 0;
 }
 
-/* a line to stderr, in one write: no log yet, or a child after a fork */
+/* a line to stderr, in one write: for the macros, while there is no log */
 static void to_stderr(int err, const char *fmt, va_list ap)
 {
     char line[STACK_LINE];
@@ -639,11 +635,6 @@ int nw_log_writev(nw_log *log, const char *fmt, va_list ap)
     int err = errno;
     if (log == NULL || fmt == NULL)
         return -1;
-    if (__atomic_load_n(&forked_child, __ATOMIC_ACQUIRE)) {
-        to_stderr(err, fmt, ap);
-        errno = err;
-        return 0;
-    }
 
     char stack[STACK_LINE];
     char *line = stack;
@@ -689,7 +680,7 @@ int nw_log_write(nw_log *log, const char *fmt, ...)
 static void line_v(const char *fmt, va_list ap)
 {
     nw_log *log = __atomic_load_n(&nw_log_default, __ATOMIC_ACQUIRE);
-    if (log && !__atomic_load_n(&forked_child, __ATOMIC_ACQUIRE)) {
+    if (log) {
         nw_log_writev(log, fmt, ap);
     } else {
         int err = errno;
@@ -743,8 +734,6 @@ nw_log *nw_log_create(nw_log_cfg *cfg)
             cfg->shift > NW_LOG_SHIFT_BY_DAY || (cfg->shift == NW_LOG_SHIFT_BY_SIZE && cfg->max_file_size == 0) ||
             cfg->max_file_count < 0 || cfg->keep < 0)
         return NULL;
-    if (__atomic_load_n(&forked_child, __ATOMIC_ACQUIRE))
-        return NULL;
 
     nw_log *log = calloc(1, sizeof(nw_log));
     if (log == NULL)
@@ -795,8 +784,6 @@ nw_log *nw_log_create(nw_log_cfg *cfg)
 
 void nw_log_flush(nw_log *log)
 {
-    if (__atomic_load_n(&forked_child, __ATOMIC_ACQUIRE))
-        return;
     if (!__atomic_load_n(&writer.running, __ATOMIC_ACQUIRE)) {
         pass();
         return;
@@ -815,7 +802,7 @@ void nw_log_flush(nw_log *log)
 
 void nw_log_release(nw_log *log)
 {
-    if (log == NULL || __atomic_load_n(&forked_child, __ATOMIC_ACQUIRE))
+    if (log == NULL)
         return;
     nw_log *expected = log;
     __atomic_compare_exchange_n(&nw_log_default, &expected, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
