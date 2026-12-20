@@ -34,6 +34,9 @@
  * broker, and some more), whatever is done here. they never call back into
  * the application: their results wait in a queue, which wakes the loop
  * through a pipe, and are handed over on the loop thread.
+ * they block all signals, those of a fault too: a crash in one of them
+ * ends the process at once, not through nw_log_catch_crashes, and what the
+ * buffers of nw_log hold is not written.
  *
  * what a message can come to (see as_kafka_status): written, not written,
  * or not known. librdkafka retries on its own within timeout; a message
