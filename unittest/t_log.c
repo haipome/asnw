@@ -69,14 +69,6 @@ static nw_log *create(const char *name, int rotate, size_t buffer_size)
  * in children, before this process has a log of its own
  */
 
-static void crash_handler(int signo)
-{
-    nw_log_flush_all_signal();
-    nw_log_backtrace_signal(nw_log_default);
-    /* a fault would come again when the handler returns; a raise does not */
-    raise(signo);
-}
-
 static void test_exit_and_crash(void)
 {
     /* exit: what is in the buffer is written by the atexit handler */
@@ -101,11 +93,8 @@ static void test_exit_and_crash(void)
     CHECK(pid >= 0);
     if (pid == 0) {
         nw_log_default = create("crash", NW_LOG_ROTATE_BY_DAY, 0);
-        struct sigaction sa;
-        memset(&sa, 0, sizeof(sa));
-        sa.sa_handler = crash_handler;
-        sa.sa_flags = SA_RESETHAND;
-        sigaction(SIGSEGV, &sa, NULL);
+        if (nw_log_catch_crashes(nw_log_default, NULL) < 0)
+            _exit(4);
         log_info("before the crash");
         raise(SIGSEGV);
         _exit(3);

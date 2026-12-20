@@ -167,8 +167,10 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
     a signal handler, a short line neither (`vsnprintf` may allocate, and
     the time of a line takes the lock of `localtime_r`): watch the signal
     with `nw_loop_signal`, whose callback runs in the loop and may log;
-    a handler of a crash calls only `nw_log_flush_all_signal` and
-    `nw_log_backtrace_signal`. Release a log once the threads that log
+    for a crash, `nw_log_catch_crashes`, whose handler calls only
+    `nw_log_flush_all_signal` and `nw_log_backtrace_signal` (a handler of
+    one's own does the same, and not with `SA_RESETHAND`: see the header).
+    Release a log once the threads that log
     to it are done (the servers, hubs, exes and jobs released first), and
     before `nw_loop_release`.
 
@@ -423,7 +425,8 @@ Things the code depends on that are easy to break:
 - Worker threads of the library block the signals; signals are for the
   threads of the program. The signals of a fault (SIGSEGV, SIGBUS, SIGFPE,
   SIGILL, SIGABRT, SIGTRAP, SIGSYS) stay open, so that a crash handler of
-  the program runs on the worker that crashed (`nw_loop_block_signals`).
+  the program (`nw_log_catch_crashes`, which catches these seven) runs on
+  the worker that crashed (`nw_loop_block_signals`).
   `nw_loop_signal` watches one on the loop of the calling thread, the
   callback runs in the loop; one thread per signal (libev aborts on a
   second loop), and `nw_loop_release` gives the thread's signals up, as

@@ -105,25 +105,6 @@ static void on_stop(int signum, void *privdata)
     nw_loop_break();
 }
 
-/* a crash: in the handler itself, the lines in the buffers, then the stack.
- * SA_RESETHAND: the fault comes again when it returns, and ends the process */
-static void on_crash(int signum)
-{
-    nw_log_flush_all_signal();
-    nw_log_backtrace_signal(nw_log_default);
-}
-
-static void catch_crashes(void)
-{
-    struct sigaction sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = on_crash;
-    sa.sa_flags = SA_RESETHAND;
-    int signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT };
-    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
-        sigaction(signals[i], &sa, NULL);
-}
-
 /* a file of each day, kept 7 days; the id of the thread on each line, as
  * the requests are on several */
 static nw_log *open_log(const char *path)
@@ -166,7 +147,11 @@ int main(int argc, char *argv[])
             exit(1);
         }
     }
-    catch_crashes();
+    /* a crash writes out the lines in the buffers, then the stack */
+    if (nw_log_catch_crashes(nw_log_default, NULL) < 0) {
+        log_fatal("the handlers of a crash can't be set");
+        exit(1);
+    }
 
     int bind_count = argc - 1;
     nw_svr_bind *binds = calloc(bind_count, sizeof(nw_svr_bind));

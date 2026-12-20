@@ -62,8 +62,8 @@
  * rotation by size takes a flock. a line logged within a few milliseconds
  * of a new minute, hour or day may be in the file of the other.
  *
- * on a crash, catch the signal with SA_RESETHAND and call
- * nw_log_flush_all_signal, then nw_log_backtrace_signal: see them below.
+ * on a crash, what the buffers hold is written out, and the stack after
+ * it: call nw_log_catch_crashes once the logs are created, see below.
  */
 
 enum {
@@ -119,9 +119,40 @@ void nw_log_flush(void);
  * read it just before */
 void nw_log_release(nw_log *log);
 
+/* a thread that crashes while another is in the handler waits this many
+ * seconds at most for that one to end the process (nw_log_catch_crashes) */
+# define NW_LOG_CRASH_WAIT_TIMEOUT  5
+
+/*
+ * catch the signals of a crash: SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT,
+ * SIGTRAP and SIGSYS, which the threads of the library keep open so that
+ * the handler runs on the thread that crashed. call it once, after the
+ * logs are created. the handler writes what the buffers of all the logs
+ * hold (nw_log_flush_all_signal), a line "crash: SIGSEGV (11)" to stderr
+ * and the stack of the thread to log (to stderr if log is NULL), then
+ * raises the signal again with its default action: the process ends as it
+ * would have, with a core dump if the system makes one and the signal as
+ * its cause, a signal sent with kill as well as a fault.
+ *
+ * when several threads crash at once (shared data gone bad), the first
+ * writes and ends the process; the others wait for it in the handler, so
+ * as not to end it before the first has written, at most
+ * NW_LOG_CRASH_WAIT_TIMEOUT seconds in case the first is stuck. not
+ * SA_RESETHAND, which gives the default action back to the whole process
+ * at once. a fault inside the handler ends the process at once. a stack
+ * overflow is not caught: the handler would need a stack of its own
+ * (sigaltstack) on every thread.
+ *
+ * on_crash (NULL for none) is called first, by the first thread, in the
+ * handler: only what is safe there (write, not printf nor malloc).
+ * return 0, or -1 if a handler can't be set
+ */
+int nw_log_catch_crashes(nw_log *log, void (*on_crash)(int signum));
+
 /*
  * in a signal handler of a crash: write what is in the buffers of all the
- * logs, with open, write and close only, no lock. best effort: a line that
+ * logs, with open, write and close only, no lock. nw_log_catch_crashes
+ * calls it; for a handler of one's own. best effort: a line that
  * another thread is copying at that moment may be cut, and lines that the
  * thread of the writes is writing may be written twice.
  */

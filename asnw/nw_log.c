@@ -119,6 +119,25 @@ static struct {
     .cond = PTHREAD_COND_INITIALIZER,
 };
 
+/* nw_log_catch_crashes: set once, before a crash, then read in the handler */
+static nw_log *crash_log;
+static void (*crash_fn)(int signum);
+/* atomic: a thread is in the handler, the first one */
+static int crashed;
+
+static const struct {
+    int signum;
+    const char *name;
+} crash_signals[] = {
+    { SIGSEGV, "SIGSEGV" },
+    { SIGBUS,  "SIGBUS"  },
+    { SIGFPE,  "SIGFPE"  },
+    { SIGILL,  "SIGILL"  },
+    { SIGABRT, "SIGABRT" },
+    { SIGTRAP, "SIGTRAP" },
+    { SIGSYS,  "SIGSYS"  },
+};
+
 
 /*
  * file names, rotation and expiry
@@ -825,6 +844,85 @@ void nw_log_flush_all_signal(void)
             close(fd);
         }
     }
+}
+
+/* "crash: SIGSEGV (11)\n" to stderr, with write alone */
+static void say_crash(int signum)
+{
+    const char *name = "signal";
+    for (size_t i = 0; i < sizeof(crash_signals) / sizeof(crash_signals[0]); ++i) {
+        if (crash_signals[i].signum == signum)
+            name = crash_signals[i].name;
+    }
+    char line[64];
+    size_t n = 0;
+    static const char head[] = "crash: ";
+    memcpy(line, head, sizeof(head) - 1);
+    n += sizeof(head) - 1;
+    size_t len = strlen(name);
+    memcpy(line + n, name, len);
+    n += len;
+    line[n++] = ' ';
+    line[n++] = '(';
+    char digits[12];
+    int d = 0;
+    unsigned v = (unsigned)signum;
+    do {
+        digits[d++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (d)
+        line[n++] = digits[--d];
+    line[n++] = ')';
+    line[n++] = '\n';
+    write_in_full(STDERR_FILENO, line, n);
+}
+
+/* the default action back, and the signal again: it is blocked while the
+ * handler runs, so it comes as the handler returns, before a fault could
+ * come again, and ends the process as it would have without a handler */
+static void end_by(int signum)
+{
+    signal(signum, SIG_DFL);
+    raise(signum);
+}
+
+static void on_crash_signal(int signum)
+{
+    if (__atomic_exchange_n(&crashed, 1, __ATOMIC_SEQ_CST) != 0) {
+        /* another thread crashed first: it writes, then ends the process */
+        struct timespec left = { NW_LOG_CRASH_WAIT_TIMEOUT, 0 };
+        while (nanosleep(&left, &left) < 0)
+            ;
+        end_by(signum);
+        return;
+    }
+    if (crash_fn)
+        crash_fn(signum);
+    nw_log_flush_all_signal();
+    say_crash(signum);
+    nw_log_backtrace_signal(crash_log);
+    end_by(signum);
+}
+
+int nw_log_catch_crashes(nw_log *log, void (*on_crash)(int signum))
+{
+    crash_log = log;
+    crash_fn = on_crash;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_crash_signal;
+    /* not SA_RESETHAND, see nw_log.h. all of them blocked while it runs: a
+     * fault in it ends the process at once, as the kernel does for a fault
+     * that is blocked, rather than wait as for another thread */
+    sigemptyset(&sa.sa_mask);
+    for (size_t i = 0; i < sizeof(crash_signals) / sizeof(crash_signals[0]); ++i)
+        sigaddset(&sa.sa_mask, crash_signals[i].signum);
+    for (size_t i = 0; i < sizeof(crash_signals) / sizeof(crash_signals[0]); ++i) {
+        if (sigaction(crash_signals[i].signum, &sa, NULL) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 void nw_log_backtrace(nw_log *log)
