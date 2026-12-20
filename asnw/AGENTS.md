@@ -422,6 +422,10 @@ Things the code depends on that are easy to break:
   came straight could otherwise tell any address.
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
+- What the library sends goes with `MSG_NOSIGNAL`: it never raises
+  SIGPIPE, and does not ignore it for the program. hiredis (`as_redis`)
+  does not send so, and the crash handler of `nw_log` writes to stderr:
+  their headers tell the program to ignore SIGPIPE.
 - Worker threads of the library block the signals; signals are for the
   threads of the program. The signals of a fault (SIGSEGV, SIGBUS, SIGFPE,
   SIGILL, SIGABRT, SIGTRAP, SIGSYS) stay open, so that a crash handler of

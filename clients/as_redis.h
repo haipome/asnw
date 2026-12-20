@@ -50,6 +50,15 @@
  * command that waits for a connection longer than timeout, and never was
  * sent, times out too.
  *
+ * SIGPIPE: hiredis writes to its socket with send(2) and no MSG_NOSIGNAL,
+ * so a write to a connection that the server closed raises SIGPIPE, which
+ * ends the process by default. hiredis gives up a connection at its first
+ * error, so that it takes a write after another that failed, which was not
+ * seen in a test; but a program that uses as_redis ignores SIGPIPE
+ * (signal(SIGPIPE, SIG_IGN) at the start) to be sure. asnw itself and the
+ * other clients (libpq, MariaDB Connector/C, libcurl, librdkafka) send with
+ * MSG_NOSIGNAL or the like.
+ *
  * what changes the connection itself is refused, as it is shared:
  * SUBSCRIBE and the like, MONITOR, SELECT (give db), AUTH and HELLO (give
  * user and password), WATCH, QUIT, RESET, READONLY; CLIENT but for ID,

@@ -143,6 +143,12 @@ void nw_log_release(nw_log *log);
  * overflow is not caught: the handler would need a stack of its own
  * (sigaltstack) on every thread.
  *
+ * SIGPIPE is not blocked in the handler: with stderr a pipe whose reader is
+ * gone, the line to stderr raises it, and it ends the process there, before
+ * the stack is written and with SIGPIPE as its cause. a server whose stderr
+ * goes to a pipe ignores SIGPIPE (signal(SIGPIPE, SIG_IGN) at the start):
+ * the write then fails, and the handler goes on.
+ *
  * on_crash (NULL for none) is called first, by the first thread, in the
  * handler: only what is safe there (write, not printf nor malloc).
  * return 0, or -1 if a handler can't be set
