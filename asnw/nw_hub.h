@@ -228,8 +228,10 @@ int nw_hub_shutdown(nw_hub *hub, uint64_t id);
 
 /* send to every connection of the hub. the data is copied once, whatever
  * the number of threads. connections that fail are closed like after any
- * failed send. return 0, or -1 if some worker could not be reached
- * (queue_limit, out of memory); the others still get it */
+ * failed send. return 0, or -1 if some worker could not be reached:
+ * past its queue_limit, the others still get it; out of memory, it may be
+ * that no other worker gets it (the calling thread, if it is a worker,
+ * always does) */
 int nw_hub_broadcast(nw_hub *hub, const void *data, size_t size);
 /* the same, sent as it is past an on_send, see nw_hub_send_raw */
 int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size);
@@ -238,8 +240,10 @@ int nw_hub_broadcast_raw(nw_hub *hub, const void *data, size_t size);
  * on each. copied once and shared, as for nw_hub_broadcast; on the calling
  * thread, if it is a worker of this hub, on_post is called at once.
  * nothing comes back. return 0, or -1 if the hub has no on_post (nothing
- * is done then) or some worker could not be reached (queue_limit, out of
- * memory): the others still get it */
+ * is done then) or some worker could not be reached: past its
+ * queue_limit, the others still get it; out of memory, it may be that no
+ * other worker gets it (the calling thread, if it is a worker, always
+ * does) */
 int nw_hub_post(nw_hub *hub, const void *data, size_t size);
 
 /*
