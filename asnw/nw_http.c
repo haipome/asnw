@@ -919,10 +919,10 @@ static void want_continue(nw_http_svr *svr, nw_ses *ses)
         svr->continue_total = new_total;
     }
     svr->continue_ids[svr->continue_count++] = ses->id;
-    if (!nw_timer_active(&svr->continue_timer)) {
-        nw_timer_set(&svr->continue_timer, 0, false, on_continue_timer, svr);
-        nw_timer_start(&svr->continue_timer);
-    }
+    /* set once at the create, of interval 0: started again it fires at
+     * once. not set again: it may have fired in this turn of the loop and
+     * wait to be called, which a set would make libev forget */
+    nw_timer_start(&svr->continue_timer);
 }
 
 static int decode_pkg(nw_ses *ses, void *data, size_t max)

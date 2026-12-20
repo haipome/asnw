@@ -5,8 +5,8 @@
  * librdkafka kept out of sight.
  */
 
-# ifndef _UT_KAFKA_H_
-# define _UT_KAFKA_H_
+# ifndef _AS_KAFKA_H_
+# define _AS_KAFKA_H_
 
 # include <stdint.h>
 # include <stdbool.h>
@@ -22,20 +22,23 @@
  * one thread (the main thread, or a nw_exe) and hand it the messages of the
  * workers, as one handle is meant for the whole process.
  *
- *   ut_kafka_producer_create    connects, in the background: messages may
+ *   as_kafka_producer_create    connects, in the background: messages may
  *                               be given at once and wait in its queue
- *   ut_kafka_produce            a message: copied, batched with others,
+ *   as_kafka_produce            a message: copied, batched with others,
  *                               sent, and its callback called once it is
  *                               written or has failed
- *   ut_kafka_producer_release   waits up to flush_timeout for what is not
+ *   as_kafka_producer_release   waits up to flush_timeout for what is not
  *                               written yet, then gives up on the rest
  *
  * threads: librdkafka runs threads of its own, a few per handle (one per
  * broker, and some more), whatever is done here. they never call back into
  * the application: their results wait in a queue, which wakes the loop
  * through a pipe, and are handed over on the loop thread.
+ * they block all signals, those of a fault too: a crash in one of them
+ * ends the process at once, not through nw_log_catch_crashes, and what the
+ * buffers of nw_log hold is not written.
  *
- * what a message can come to (see ut_kafka_status): written, not written,
+ * what a message can come to (see as_kafka_status): written, not written,
  * or not known. librdkafka retries on its own within timeout; a message
  * that was sent and whose answer was lost may have been written. with
  * enable.idempotence (on by default here) a retry never writes it twice.
@@ -43,8 +46,8 @@
  * a fatal error makes the handle of librdkafka useless for good: with
  * enable.idempotence, when it can't keep its promise any more (the brokers
  * lost messages it wrote, say), a rare thing. on_fatal tells it; from then
- * on ut_kafka_produce returns -1, and what waits is told UT_KAFKA_ERROR
- * (never sent) or UT_KAFKA_UNKNOWN (on its way). the simplest is to end the
+ * on as_kafka_produce returns -1, and what waits is told AS_KAFKA_ERROR
+ * (never sent) or AS_KAFKA_UNKNOWN (on its way). the simplest is to end the
  * process, and start again.
  *
  * configuration: any property of librdkafka (CONFIGURATION.md of librdkafka)
@@ -55,23 +58,23 @@
  * the callbacks may produce, but not release the producer.
  */
 
-typedef struct ut_kafka_producer ut_kafka_producer;
+typedef struct as_kafka_producer as_kafka_producer;
 
-typedef enum ut_kafka_status {
+typedef enum as_kafka_status {
     /* written: partition and offset tell where */
-    UT_KAFKA_OK,
+    AS_KAFKA_OK,
     /* not written: the broker refused it (too big, no such topic ...) or it
      * never left (no broker within timeout). error and message say why */
-    UT_KAFKA_ERROR,
+    AS_KAFKA_ERROR,
     /* written or not, nobody knows: it was sent, and the answer did not come
      * (a connection lost, the timeout passed) */
-    UT_KAFKA_UNKNOWN,
+    AS_KAFKA_UNKNOWN,
     /* the producer was released while it waited to be sent: not written */
-    UT_KAFKA_SHUTDOWN,
-} ut_kafka_status;
+    AS_KAFKA_SHUTDOWN,
+} as_kafka_status;
 
 /* a message to produce. everything is copied */
-typedef struct ut_kafka_msg {
+typedef struct as_kafka_msg {
     /* must */
     const char *topic;
     /* -1: chosen by the key (the same key goes to the same partition), or
@@ -85,29 +88,29 @@ typedef struct ut_kafka_msg {
     /* optional: name, value, name, value ..., NULL at the end (the values
      * strings) */
     const char *const *headers;
-} ut_kafka_msg;
+} as_kafka_msg;
 
-typedef struct ut_kafka_reply {
-    ut_kafka_status status;
+typedef struct as_kafka_reply {
+    as_kafka_status status;
     const char *topic;
     /* where it was written; -1 when that is not known */
     int32_t partition;
     int64_t offset;
-    /* the rd_kafka_resp_err_t of librdkafka, 0 with UT_KAFKA_OK */
+    /* the rd_kafka_resp_err_t of librdkafka, 0 with AS_KAFKA_OK */
     int error;
-    /* what went wrong, "" with UT_KAFKA_OK */
+    /* what went wrong, "" with AS_KAFKA_OK */
     const char *message;
     /* the key and the value as they were given, for a log or a retry */
     const void *key;
     size_t key_size;
     const void *value;
     size_t value_size;
-} ut_kafka_reply;
+} as_kafka_reply;
 
 /* the reply and all it points to are only valid during the call */
-typedef void (*ut_kafka_callback)(ut_kafka_reply *reply, void *privdata);
+typedef void (*as_kafka_callback)(as_kafka_reply *reply, void *privdata);
 
-typedef struct ut_kafka_producer_cfg {
+typedef struct as_kafka_producer_cfg {
     /* must: the brokers to start from, "host1:9092,host2:9092" */
     const char *brokers;
     /* optional: more properties of librdkafka, name, value, name, value ...,
@@ -118,43 +121,65 @@ typedef struct ut_kafka_producer_cfg {
      * (delivery.timeout.ms). 0 for 30. librdkafka looks for the messages
      * that are over it once a second: one may be told up to a second late */
     double timeout;
-    /* seconds ut_kafka_producer_release waits for what is not written yet,
+    /* seconds as_kafka_producer_release waits for what is not written yet,
      * 0 for 5 */
     double flush_timeout;
     /* optional: what went wrong with the brokers, the warnings and errors of
      * librdkafka, for the log. nothing is printed otherwise */
     void (*on_error)(const char *message);
     /* optional: every message when it ends, with its status, the seconds it
-     * took from ut_kafka_produce on, its topic and what went wrong ("" if
+     * took from as_kafka_produce on, its topic and what went wrong ("" if
      * nothing did). called before its callback */
-    void (*on_done)(ut_kafka_status status, double seconds, const char *topic, const char *message);
+    void (*on_done)(as_kafka_status status, double seconds, const char *topic, const char *message);
     /* optional: a fatal error (see above), once, with what librdkafka says:
      * the producer is good for nothing from now on. to end the process,
      * nw_loop_break; not to release the producer from inside */
     void (*on_fatal)(const char *message);
-} ut_kafka_producer_cfg;
+} as_kafka_producer_cfg;
 
-/* how it stands now: counts over time are on_done's */
-typedef struct ut_kafka_producer_stats {
-    /* given to ut_kafka_produce, not told yet */
+/* how it stands now: counts over time are on_done's.
+ *
+ * pending and pending_bytes against their limits say how full the queue
+ * is: a program that would rather refuse a request than have its messages
+ * refused looks at them before it takes the request in, and refuses it
+ * while they are near the limits. only its own thread adds to the queue,
+ * so the room it saw is still there when it produces; leave enough for
+ * all the messages of a request:
+ *
+ *   as_kafka_producer_get_stats(p, &st);
+ *   if ((st.max_pending && st.pending > st.max_pending / 10 * 8) ||
+ *           st.pending_bytes > st.max_bytes / 10 * 8)
+ *       refuse it, busy;
+ *
+ * pending is counted from as_kafka_produce to the callback, a little longer
+ * than librdkafka counts it: the limits are reached here first */
+typedef struct as_kafka_producer_stats {
+    /* given to as_kafka_produce, not told yet */
     uint32_t pending;
     /* of those, still in the queues of librdkafka (rd_kafka_outq_len) */
     int queued;
-} ut_kafka_producer_stats;
+    /* the bytes of the key and the value of the pending ones */
+    uint64_t pending_bytes;
+    /* the limits of the queue, as librdkafka took them from config:
+     * queue.buffering.max.messages (0: none) and queue.buffering.max.kbytes,
+     * in bytes */
+    uint32_t max_pending;
+    uint64_t max_bytes;
+} as_kafka_producer_stats;
 
 /* a queue of the handle, and the pipe it writes to when it gets something
  * while empty: what wakes the loop. internal */
-struct ut_kafka_wakeup {
+struct as_kafka_wakeup {
     rd_kafka_queue_t *queue;
     int fds[2];
     ev_io io;
 };
 
 /* the fields are for reading only */
-struct ut_kafka_producer {
+struct as_kafka_producer {
     /* for the user */
 
-    ut_kafka_producer_cfg cfg;
+    as_kafka_producer_cfg cfg;
     /* the handle of librdkafka, for what is not wrapped here (metadata,
      * rd_kafka_outq_len ...): not to produce on it, or to poll it */
     rd_kafka_t *rk;
@@ -162,8 +187,11 @@ struct ut_kafka_producer {
     /* the rest is internal */
 
     struct ev_loop *loop;
-    struct ut_kafka_wakeup wakeup;
+    struct as_kafka_wakeup wakeup;
     uint32_t pending;
+    uint64_t pending_bytes;
+    uint32_t max_pending;
+    uint64_t max_bytes;
     /* the rest of the queue, next turn */
     nw_timer more;
     bool releasing;
@@ -172,22 +200,23 @@ struct ut_kafka_producer {
 /* create the producer and start connecting. cfg is copied, its strings
  * too. return NULL without brokers, with a property librdkafka does not
  * take (on_error says which), or if memory runs out */
-ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg);
+as_kafka_producer *as_kafka_producer_create(as_kafka_producer_cfg *cfg);
 
 /* produce msg: everything copied. callback (may be NULL) is called once, on
  * this thread, never inside this call. return 0, or -1 if the message
- * can't be taken: its queue is full (queue.buffering.max.messages), it is
- * too big (message.max.bytes), the partition does not exist, the producer
- * is being released. callback is then not called */
-int ut_kafka_produce(ut_kafka_producer *p, ut_kafka_msg *msg, ut_kafka_callback callback, void *privdata);
+ * can't be taken, callback then not called: errno ENOBUFS, its queue is
+ * full (queue.buffering.max.messages or .kbytes, see the stats to refuse
+ * before it is); EINVAL, it is too big (message.max.bytes), the partition
+ * does not exist, the producer is being released; ENOMEM */
+int as_kafka_produce(as_kafka_producer *p, as_kafka_msg *msg, as_kafka_callback callback, void *privdata);
 
-void ut_kafka_producer_get_stats(ut_kafka_producer *p, ut_kafka_producer_stats *stats);
+void as_kafka_producer_get_stats(as_kafka_producer *p, as_kafka_producer_stats *stats);
 
 /* wait up to flush_timeout for the messages not written yet (the loop does
  * not run meanwhile: their callbacks are called from inside), give up on
- * the rest (UT_KAFKA_SHUTDOWN, or UT_KAFKA_UNKNOWN for one on its way), and
+ * the rest (AS_KAFKA_SHUTDOWN, or AS_KAFKA_UNKNOWN for one on its way), and
  * free the producer. not from a callback of the producer */
-void ut_kafka_producer_release(ut_kafka_producer *p);
+void as_kafka_producer_release(as_kafka_producer *p);
 
 /*
  * the consumer
@@ -217,7 +246,7 @@ void ut_kafka_producer_release(ut_kafka_producer *p);
  * where a group goes on after a restart: the offsets are committed by
  * librdkafka now and then (auto.commit.interval.ms, 5 s), and at the
  * release, but only those that were acked. with auto_ack a message is
- * acked when on_message returns; without, by ut_kafka_ack, when the
+ * acked when on_message returns; without, by as_kafka_ack, when the
  * application is done with it (a write to a database that ends later,
  * say). either way a message is acked only once it was dealt with, so none
  * is lost.
@@ -237,7 +266,7 @@ void ut_kafka_producer_release(ut_kafka_producer *p);
  * group.instance.id (static membership) is not to be used: a member whose
  * id another member took gets a fatal error, reads nothing more, and with
  * librdkafka 2.3 never comes back from its destroy (seen in a test):
- * ut_kafka_consumer_release would hang.
+ * as_kafka_consumer_release would hang.
  *
  * the strategy of the assignment is librdkafka's own (range,roundrobin).
  * cooperative-sticky (partition.assignment.strategy in config) moves fewer
@@ -250,10 +279,10 @@ void ut_kafka_producer_release(ut_kafka_producer *p);
  * and once a second when none do.
  */
 
-typedef struct ut_kafka_consumer ut_kafka_consumer;
+typedef struct as_kafka_consumer as_kafka_consumer;
 
 /* a message as it was read: only valid during on_message */
-typedef struct ut_kafka_record {
+typedef struct as_kafka_record {
     const char *topic;
     int32_t partition;
     int64_t offset;
@@ -266,20 +295,20 @@ typedef struct ut_kafka_record {
     int64_t timestamp;
     /* the message of librdkafka, for what is not here */
     const rd_kafka_message_t *raw;
-} ut_kafka_record;
+} as_kafka_record;
 
 /* the headers of a record, during on_message. a value is bytes, size of
- * them, with no \0 at the end (a string given to ut_kafka_produce has none
+ * them, with no \0 at the end (a string given to as_kafka_produce has none
  * here either); NULL and 0 for a header with no value.
  *
  * header: the value of name (the last, if it is there more than once).
  * header_at: the one at index, from 0 on, with its name, to go through all.
  * return 0, or -1 when there is no such header */
-int ut_kafka_header(ut_kafka_record *record, const char *name, const void **value, size_t *size);
-int ut_kafka_header_at(ut_kafka_record *record, size_t index, const char **name, const void **value,
+int as_kafka_header(as_kafka_record *record, const char *name, const void **value, size_t *size);
+int as_kafka_header_at(as_kafka_record *record, size_t index, const char **name, const void **value,
         size_t *size);
 
-typedef struct ut_kafka_consumer_cfg {
+typedef struct as_kafka_consumer_cfg {
     /* must: the brokers to start from */
     const char *brokers;
     /* the consumer group; NULL for a broadcast consumer (see above) */
@@ -288,7 +317,7 @@ typedef struct ut_kafka_consumer_cfg {
      * auto.offset.reset (where a group with no offset yet starts: "latest"
      * by default, "earliest" for all there is), session.timeout.ms ... */
     const char *const *config;
-    /* ack each message when on_message returns. without it, ut_kafka_ack
+    /* ack each message when on_message returns. without it, as_kafka_ack
      * does, and must be called for every message, in the order of its
      * partition. nothing is acked by a broadcast consumer */
     bool auto_ack;
@@ -296,25 +325,25 @@ typedef struct ut_kafka_consumer_cfg {
      * rest in the next, so that the loop goes on with other work */
     uint32_t batch;
     /* must */
-    void (*on_message)(ut_kafka_consumer *c, ut_kafka_record *record);
+    void (*on_message)(as_kafka_consumer *c, as_kafka_record *record);
     /* optional: what went wrong (a topic that does not exist, brokers that
      * can't be reached ...), and the warnings of librdkafka, for the log */
     void (*on_error)(const char *message);
-} ut_kafka_consumer_cfg;
+} as_kafka_consumer_cfg;
 
 /* the fields are for reading only */
-struct ut_kafka_consumer {
+struct as_kafka_consumer {
     /* for the user */
 
-    ut_kafka_consumer_cfg cfg;
+    as_kafka_consumer_cfg cfg;
     /* the handle of librdkafka, for what is not wrapped here (assignment,
      * committed offsets ...): not to poll it */
     rd_kafka_t *rk;
-    /* the one given to ut_kafka_consumer_create */
+    /* the one given to as_kafka_consumer_create */
     void *privdata;
     /* made with group NULL: every message, from its start on */
     bool broadcast;
-    /* between ut_kafka_consumer_pause and ut_kafka_consumer_resume */
+    /* between as_kafka_consumer_pause and as_kafka_consumer_resume */
     bool paused;
 
     /* the rest is internal */
@@ -324,7 +353,7 @@ struct ut_kafka_consumer {
     rd_kafka_topic_partition_list_t *positions;
     struct ev_loop *loop;
     /* the consumer queue, where the main queue is forwarded to as well */
-    struct ut_kafka_wakeup wakeup;
+    struct as_kafka_wakeup wakeup;
     /* the poll of every second; and the rest of a batch, next turn */
     nw_timer tick;
     nw_timer more;
@@ -335,7 +364,7 @@ struct ut_kafka_consumer {
  * its strings too (cfg.group is the made up name of a broadcast consumer).
  * return NULL without brokers or on_message, with a property librdkafka does
  * not take (on_error says which), or if memory runs out */
-ut_kafka_consumer *ut_kafka_consumer_create(ut_kafka_consumer_cfg *cfg, void *privdata);
+as_kafka_consumer *as_kafka_consumer_create(as_kafka_consumer_cfg *cfg, void *privdata);
 
 /* the topics to read, count of them (one that starts with ^ is a regular
  * expression: every topic it matches, also those made later), in place of
@@ -344,14 +373,14 @@ ut_kafka_consumer *ut_kafka_consumer_create(ut_kafka_consumer_cfg *cfg, void *pr
  * auto.offset.reset says: "latest" by default (what comes from now on),
  * "earliest" for all there is. a broadcast consumer commits nothing: from
  * the newest, unless auto.offset.reset says otherwise. return 0 or -1 */
-int ut_kafka_subscribe(ut_kafka_consumer *c, const char *const *topics, int count);
+int as_kafka_subscribe(as_kafka_consumer *c, const char *const *topics, int count);
 
 /* without auto_ack: done with this message, of on_message, which may have
  * returned long ago. the offset after it is committed with the next commit.
  * return 0, or -1 if the partition is not this member's any more (a
  * rebalance gave it to another, which reads it again from the last commit).
  * a broadcast consumer remembers nothing: 0, and nothing done */
-int ut_kafka_ack(ut_kafka_consumer *c, const char *topic, int32_t partition, int64_t offset);
+int as_kafka_ack(as_kafka_consumer *c, const char *topic, int32_t partition, int64_t offset);
 
 /* stop handing over messages, for an application that can't take more now
  * (as many as it can deal with at a time are not done yet, say), and go on.
@@ -361,8 +390,8 @@ int ut_kafka_ack(ut_kafka_consumer *c, const char *topic, int32_t partition, int
  * called from inside one. the consumer stays in the group meanwhile (it
  * still polls every second), and partitions that come to it in a rebalance
  * are paused too. acks go on as before. calling either again does nothing */
-void ut_kafka_consumer_pause(ut_kafka_consumer *c);
-void ut_kafka_consumer_resume(ut_kafka_consumer *c);
+void as_kafka_consumer_pause(as_kafka_consumer *c);
+void as_kafka_consumer_resume(as_kafka_consumer *c);
 
 /* leave the group, after a last commit of what was acked, and free the
  * consumer. it blocks for that (the loop does not run meanwhile): a moment,
@@ -371,6 +400,6 @@ void ut_kafka_consumer_resume(ut_kafka_consumer *c);
  * (session.timeout.ms in config, 6 s at least on a broker) shortens it,
  * and finds a member that is gone sooner too. no on_message comes from
  * inside. not from a callback of the consumer */
-void ut_kafka_consumer_release(ut_kafka_consumer *c);
+void as_kafka_consumer_release(as_kafka_consumer *c);
 
 # endif

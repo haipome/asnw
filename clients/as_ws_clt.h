@@ -3,8 +3,8 @@
  * new handshake each time.
  */
 
-# ifndef _UT_WS_CLT_H_
-# define _UT_WS_CLT_H_
+# ifndef _AS_WS_CLT_H_
+# define _AS_WS_CLT_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -26,7 +26,7 @@
  *                 put together
  *   on_close      the connection is over, with the code and reason of the
  *                 server's close frame, or 1006 when none came. the client
- *                 connects again later, unless ut_ws_clt_stop was called
+ *                 connects again later, unless as_ws_clt_stop was called
  *
  * on_open and on_close come in pairs: a connection whose handshake failed
  * has neither, only on_error.
@@ -48,16 +48,16 @@
  *     or socat in client mode, listening for plain tcp and connecting to
  *     the server with TLS), given as proxy: the connection goes to the
  *     proxy, the handshake still names the host of the url, as the server
- *     wants. a wss:// url without a proxy is refused by ut_ws_clt_create,
+ *     wants. a wss:// url without a proxy is refused by as_ws_clt_create,
  *     rather than sent in the clear
  *   - the checking of the UTF-8 of text messages, as with nw_ws: the
  *     application does it as it reads them
  *   - an IPv6 address in the url: give a name
  */
 
-typedef struct ut_ws_clt ut_ws_clt;
+typedef struct as_ws_clt as_ws_clt;
 
-typedef struct ut_ws_clt_cfg {
+typedef struct as_ws_clt_cfg {
     /* must: ws://host[:port][/path][?query], or wss:// with proxy */
     const char *url;
     /* optional: where to connect in place of the host of the url, as
@@ -86,32 +86,32 @@ typedef struct ut_ws_clt_cfg {
     /* seconds before connecting again, however the connection ended or the
      * attempt failed, 0 for 1 */
     double reconnect;
-} ut_ws_clt_cfg;
+} as_ws_clt_cfg;
 
-/* the privdata given to ut_ws_clt_create is ws->privdata in the callbacks */
-typedef struct ut_ws_clt_type {
+/* the privdata given to as_ws_clt_create is ws->privdata in the callbacks */
+typedef struct as_ws_clt_type {
     /* optional: the handshake is done, messages may be sent. protocol is the
      * subprotocol the server chose, or NULL */
-    void (*on_open)(ut_ws_clt *ws, const char *protocol);
+    void (*on_open)(as_ws_clt *ws, const char *protocol);
     /* must: data is only valid during the call; a text message is '\0'
      * terminated too */
-    void (*on_message)(ut_ws_clt *ws, bool binary, const void *data, size_t size);
+    void (*on_message)(as_ws_clt *ws, bool binary, const void *data, size_t size);
     /* optional: the connection that on_open told of is over: messages can't
      * be sent until the next on_open */
-    void (*on_close)(ut_ws_clt *ws, int code, const char *reason);
+    void (*on_close)(as_ws_clt *ws, int code, const char *reason);
     /* optional: what went wrong, for the log: a server that can't be reached,
      * a handshake refused, the protocol broken, no answer in time */
-    void (*on_error)(ut_ws_clt *ws, const char *message);
-} ut_ws_clt_type;
+    void (*on_error)(as_ws_clt *ws, const char *message);
+} as_ws_clt_type;
 
 /* the fields are for reading only */
-struct ut_ws_clt {
+struct as_ws_clt {
     /* for the user */
 
-    /* the one given to ut_ws_clt_create */
+    /* the one given to as_ws_clt_create */
     void *privdata;
-    ut_ws_clt_cfg cfg;
-    ut_ws_clt_type type;
+    as_ws_clt_cfg cfg;
+    as_ws_clt_type type;
     /* what the url gave */
     struct {
         char *host;
@@ -135,9 +135,9 @@ struct ut_ws_clt {
     } handshake;
     /* starting, stopping, and how each connection is going */
     struct {
-        /* ut_ws_clt_stop: stay closed */
+        /* as_ws_clt_stop: stay closed */
         bool stopped;
-        /* on_close is running; and ut_ws_clt_start was called from it */
+        /* on_close is running; and as_ws_clt_start was called from it */
         bool in_close;
         bool started_in_close;
         /* on_open was called for this connection */
@@ -194,26 +194,26 @@ struct ut_ws_clt {
 
 /* return NULL if the url is not ws://, a must callback is missing, or memory
  * runs out. cfg, its strings and type are copied. nothing is connected yet */
-ut_ws_clt *ut_ws_clt_create(ut_ws_clt_cfg *cfg, ut_ws_clt_type *type, void *privdata);
+as_ws_clt *as_ws_clt_create(as_ws_clt_cfg *cfg, as_ws_clt_type *type, void *privdata);
 
-/* start connecting, or start again after ut_ws_clt_stop. no callback is called
+/* start connecting, or start again after as_ws_clt_stop. no callback is called
  * from inside it. return 0, or -1 */
-int ut_ws_clt_start(ut_ws_clt *ws);
+int as_ws_clt_start(as_ws_clt *ws);
 
 /* close and stay closed: a close frame (1000) to an open connection, which is
  * then closed when the server answers, or after timeout; on_close comes
  * then. may be called from a callback */
-void ut_ws_clt_stop(ut_ws_clt *ws);
+void as_ws_clt_stop(as_ws_clt *ws);
 
 /* send a message, compressed if deflate was agreed on and it is worth it.
  * return 0, or -1 if the connection is not open (between on_open and
  * on_close), the message is bigger than max_message_size, or it can't be
  * queued */
-int ut_ws_clt_send_text(ut_ws_clt *ws, const char *text);
-int ut_ws_clt_send_binary(ut_ws_clt *ws, const void *data, size_t size);
+int as_ws_clt_send_text(as_ws_clt *ws, const char *text);
+int as_ws_clt_send_binary(as_ws_clt *ws, const void *data, size_t size);
 
 /* close at once, without on_close, and free the client. not from a callback
  * of it */
-void ut_ws_clt_release(ut_ws_clt *ws);
+void as_ws_clt_release(as_ws_clt *ws);
 
 # endif

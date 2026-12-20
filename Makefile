@@ -2,6 +2,10 @@
 # their own; this one adds out-of-tree builds, sanitizer variants and tests.
 #
 #   make                  library + rpc + examples + unit tests (debug)
+#   make clients          the library and every client (libas_*.a), whose
+#                         client libraries must all be installed
+#   make as_redis         the library and one client: as_pgsql, as_mysql,
+#                         as_http_clt, as_ws_clt, as_redis or as_kafka
 #   make check            run unit tests (debug build)
 #   make check-asan       same under AddressSanitizer + UBSan, plus the
 #                         reproducers for open bugs (unittest/kb_*.c), if any
@@ -49,17 +53,18 @@ RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/librpc.a
 
 # the clients of other services, a library each, as each needs a client
-# library of its own: libut_pgsql.a needs libpq
+# library of its own: libas_pgsql.a needs libpq
 PGSQL_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/include/postgresql)
-PGSQL_LIB  := $(B)/libut_pgsql.a
+PGSQL_LIB  := $(B)/libas_pgsql.a
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
-MYSQL_LIB  := $(B)/libut_mysql.a
+MYSQL_LIB  := $(B)/libas_mysql.a
 HTTP_CLT_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
-HTTP_CLT_LIB := $(B)/libut_http_clt.a
-# ut_ws_clt needs nothing more than asnw and zlib
-WS_CLT_LIB := $(B)/libut_ws_clt.a
-REDIS_LIB := $(B)/libut_redis.a
-KAFKA_LIB := $(B)/libut_kafka.a
+HTTP_CLT_LIB := $(B)/libas_http_clt.a
+# as_ws_clt needs nothing more than asnw and zlib
+WS_CLT_LIB := $(B)/libas_ws_clt.a
+REDIS_LIB := $(B)/libas_redis.a
+KAFKA_LIB := $(B)/libas_kafka.a
+CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(HTTP_CLT_LIB) $(WS_CLT_LIB) $(REDIS_LIB) $(KAFKA_LIB)
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -68,12 +73,22 @@ UT_SRC := $(wildcard unittest/*.c)
 UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 
 .PHONY: all lib examples tests check check-asan check-tsan check-valgrind coverage lint clean check-shrink
+.PHONY: clients as_pgsql as_mysql as_http_clt as_ws_clt as_redis as_kafka
 .SECONDARY:
 
 all: lib examples tests
 lib: $(LIB) $(RPC_LIB)
+# a client, with the library it is used with: what a program that links it
+# needs, and no client library it does not use
+clients: $(LIB) $(CLIENT_LIBS)
+as_pgsql: $(LIB) $(PGSQL_LIB)
+as_mysql: $(LIB) $(MYSQL_LIB)
+as_http_clt: $(LIB) $(HTTP_CLT_LIB)
+as_ws_clt: $(LIB) $(WS_CLT_LIB)
+as_redis: $(LIB) $(REDIS_LIB)
+as_kafka: $(LIB) $(KAFKA_LIB)
 examples: $(EXAMPLES)
-tests: $(UT_BIN) $(B)/unittest/clock_jump.so
+tests: $(UT_BIN) $(B)/unittest/clock_jump.so $(B)/unittest/clock_boundary.so
 
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
@@ -87,27 +102,27 @@ $(RPC_LIB): $(RPC_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
-$(PGSQL_LIB): $(B)/clients/ut_pgsql.o
+$(PGSQL_LIB): $(B)/clients/as_pgsql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(MYSQL_LIB): $(B)/clients/ut_mysql.o
+$(MYSQL_LIB): $(B)/clients/as_mysql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(HTTP_CLT_LIB): $(B)/clients/ut_http_clt.o
+$(HTTP_CLT_LIB): $(B)/clients/as_http_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(WS_CLT_LIB): $(B)/clients/ut_ws_clt.o
+$(WS_CLT_LIB): $(B)/clients/as_ws_clt.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(REDIS_LIB): $(B)/clients/ut_redis.o
+$(REDIS_LIB): $(B)/clients/as_redis.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(KAFKA_LIB): $(B)/clients/ut_kafka.o
+$(KAFKA_LIB): $(B)/clients/as_kafka.o
 	rm -f $@
 	ar rcs $@ $^
 
@@ -115,17 +130,17 @@ $(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/example/shortlink: LDLIBS += -lsqlite3
-# what uses ut_pgsql: libasnw.a again after it, which it needs
+# what uses as_pgsql: libasnw.a again after it, which it needs
 PGSQL_USERS := $(B)/example/pgsql_async $(B)/unittest/t_pgsql
-$(B)/clients/ut_pgsql.o $(patsubst %,%.o,$(PGSQL_USERS)): CFLAGS += $(PGSQL_CFLAGS)
+$(B)/clients/as_pgsql.o $(patsubst %,%.o,$(PGSQL_USERS)): CFLAGS += $(PGSQL_CFLAGS)
 $(PGSQL_USERS): $(PGSQL_LIB)
 $(PGSQL_USERS): LDLIBS := $(PGSQL_LIB) $(LIB) -lpq $(LDLIBS)
 MYSQL_USERS := $(B)/unittest/t_mysql
-$(B)/clients/ut_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
+$(B)/clients/as_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
 $(MYSQL_USERS): $(MYSQL_LIB)
 $(MYSQL_USERS): LDLIBS := $(MYSQL_LIB) $(LIB) -lmariadb $(LDLIBS)
 HTTP_CLT_USERS := $(B)/unittest/t_http_clt
-$(B)/clients/ut_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
+$(B)/clients/as_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
 $(HTTP_CLT_USERS): $(HTTP_CLT_LIB)
 $(HTTP_CLT_USERS): LDLIBS := $(HTTP_CLT_LIB) $(LIB) -lcurl $(LDLIBS)
 WS_CLT_USERS := $(B)/unittest/t_ws_clt
@@ -152,6 +167,10 @@ endif
 # a preload library for t_clock_jump, built without the flags of the
 # variant: it is loaded into the test, not linked with it
 $(B)/unittest/clock_jump.so: unittest/preload/clock_jump.c
+	@mkdir -p $(dir $@)
+	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
+# and for t_log_rotate
+$(B)/unittest/clock_boundary.so: unittest/preload/clock_boundary.c
 	@mkdir -p $(dir $@)
 	$(CC) -shared -fPIC -O1 -o $@ $< -ldl
 

@@ -34,7 +34,9 @@ typedef struct nw_timer {
  * called once, as libev has nothing to repeat it by.
  *
  * this only fills in the timer, nw_timer_start arms it. the timer must not
- * be started at this point: stop it before setting it again.
+ * be started at this point, nor have fired and wait in this turn of the loop
+ * to be called (libev forgets it is waiting, and calls it even once it is
+ * freed): nw_timer_stop it before setting it again.
  */
 void nw_timer_set(nw_timer *timer, double interval, bool repeated, nw_timer_callback callback, void *privdata);
 /* arm the timer. no-op if it is already started.
@@ -44,8 +46,9 @@ void nw_timer_set(nw_timer *timer, double interval, bool repeated, nw_timer_call
  * again at once. to count a whole interval again (a retry, from the callback
  * of the timer too), call nw_timer_set before it every time */
 void nw_timer_start(nw_timer *timer);
-/* disarm the timer. no-op if it is not started. a one shot timer stops by
- * itself after it fired */
+/* disarm the timer, and if it fired in this turn of the loop and waits to be
+ * called, it is not called. no-op if it is neither. a one shot timer stops
+ * by itself after it fired. before the memory of a timer is freed, stop it */
 void nw_timer_stop(nw_timer *timer);
 /* is the timer started and still going to fire? */
 bool nw_timer_active(nw_timer *timer);

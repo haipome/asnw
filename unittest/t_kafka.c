@@ -1,4 +1,4 @@
-/* clients/ut_kafka, the producer, against the mock cluster of librdkafka, a
+/* clients/as_kafka, the producer, against the mock cluster of librdkafka, a
  * broker inside the process (test.mock.num.brokers): nothing outside is
  * needed */
 # include "kafka_test.h"
@@ -6,7 +6,7 @@
 static void test_produce(void)
 {
     done_count = errors = 0;
-    ut_kafka_producer *p = producer(5, 1, NULL);
+    as_kafka_producer *p = producer(5, 1, NULL);
     fprintf(stderr, "threads with one producer: %d\n", ut_thread_count());
 
     /* many, with and without a key, with headers: all written, each at a
@@ -21,8 +21,8 @@ static void test_produce(void)
         snprintf(value, sizeof(value), "v%d", i);
         CHECK_EQ(produce(p, "t_kafka", i % 2 ? key : NULL, value, i % 3 ? NULL : headers, &s[i]), 0);
     }
-    ut_kafka_producer_stats st;
-    ut_kafka_producer_get_stats(p, &st);
+    as_kafka_producer_stats st;
+    as_kafka_producer_get_stats(p, &st);
     CHECK_EQ(st.pending, N);
     wait_for(&done_count, N, 10);
     CHECK_EQ(done_count, N);
@@ -42,7 +42,7 @@ static void test_produce(void)
         for (int j = i + 14; j < N; j += 14)
             CHECK_EQ(s[j].partition, s[i].partition);
     }
-    ut_kafka_producer_get_stats(p, &st);
+    as_kafka_producer_get_stats(p, &st);
     CHECK_EQ(st.pending, 0);
     CHECK_EQ(st.queued, 0);
     CHECK_EQ(errors, 0);
@@ -57,12 +57,12 @@ static void test_produce(void)
     CHECK_EQ(produce(p, "", NULL, "v", NULL, &r), -1);
     const char *odd[] = { "name", NULL };
     CHECK_EQ(produce(p, "t_kafka", NULL, "v", odd, &r), -1);
-    ut_kafka_msg msg;
+    as_kafka_msg msg;
     memset(&msg, 0, sizeof(msg));
     msg.topic = "t_kafka";
     /* a partition the topic does not have: known from its metadata */
     msg.partition = 1000;
-    CHECK_EQ(ut_kafka_produce(p, &msg, on_reply, &r), -1);
+    CHECK_EQ(as_kafka_produce(p, &msg, on_reply, &r), -1);
     run_for(0.1);
     CHECK_EQ(r.count, 0);
     /* without a callback: fine, on_done tells it */
@@ -70,10 +70,10 @@ static void test_produce(void)
     msg.partition = -1;
     msg.value = "no callback";
     msg.value_size = 11;
-    CHECK_EQ(ut_kafka_produce(p, &msg, NULL, NULL), 0);
+    CHECK_EQ(as_kafka_produce(p, &msg, NULL, NULL), 0);
     wait_for(&done_count, before + 1, 5);
     CHECK_EQ(done_count, before + 1);
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
 }
 
 static void test_broker_down(void)
@@ -84,7 +84,7 @@ static void test_broker_down(void)
     /* reconnect soon once the broker is back: the default backoff of
      * librdkafka grows up to 10 seconds */
     const char *backoff[] = { "reconnect.backoff.ms", "50", "reconnect.backoff.max.ms", "200", NULL };
-    ut_kafka_producer *p = producer(1, 1, backoff);
+    as_kafka_producer *p = producer(1, 1, backoff);
     seen first;
     memset(&first, 0, sizeof(first));
     CHECK_EQ(produce(p, "t_kafka", NULL, "first", NULL, &first), 0);
@@ -100,7 +100,7 @@ static void test_broker_down(void)
     CHECK_EQ(produce(p, "t_kafka", NULL, "lost", NULL, &lost), 0);
     wait_for(&lost.count, 1, 5);
     CHECK_EQ(lost.count, 1);
-    CHECK(lost.status == UT_KAFKA_ERROR || lost.status == UT_KAFKA_UNKNOWN);
+    CHECK(lost.status == AS_KAFKA_ERROR || lost.status == AS_KAFKA_UNKNOWN);
     fprintf(stderr, "broker down: status %d after %.2fs, %d errors told: %s\n",
             lost.status, now() - start, errors, last_error);
     CHECK_EQ(lost.error, RD_KAFKA_RESP_ERR__MSG_TIMED_OUT);
@@ -116,7 +116,7 @@ static void test_broker_down(void)
         fprintf(stderr, "back: count %d status %d error %d (%s): %s\n", back.count, back.status, back.error,
                 rd_kafka_err2name(back.error), last_error);
     CHECK_EQ(back.ok, 1);
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
 }
 
 static void test_release(void)
@@ -124,7 +124,7 @@ static void test_release(void)
     /* what is not written when it is released is waited for up to
      * flush_timeout, then given up on: each told, from inside the release */
     done_count = errors = 0;
-    ut_kafka_producer *p = producer(30, 0.3, NULL);
+    as_kafka_producer *p = producer(30, 0.3, NULL);
     seen first;
     memset(&first, 0, sizeof(first));
     CHECK_EQ(produce(p, "t_kafka", NULL, "first", NULL, &first), 0);
@@ -137,33 +137,33 @@ static void test_release(void)
     for (int i = 0; i < N; ++i)
         CHECK_EQ(produce(p, "t_kafka", NULL, "pending", NULL, &s[i]), 0);
     double start = now();
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
     fprintf(stderr, "release with %d pending: %.2fs\n", N, now() - start);
     CHECK(now() - start < 3);
     for (int i = 0; i < N; ++i) {
         CHECK_EQ(s[i].count, 1);
-        CHECK(s[i].status == UT_KAFKA_SHUTDOWN || s[i].status == UT_KAFKA_UNKNOWN);
+        CHECK(s[i].status == AS_KAFKA_SHUTDOWN || s[i].status == AS_KAFKA_UNKNOWN);
     }
 }
 
 static void test_bad_config(void)
 {
-    ut_kafka_producer_cfg cfg;
+    as_kafka_producer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.on_error = on_error;
-    CHECK(ut_kafka_producer_create(&cfg) == NULL);
+    CHECK(as_kafka_producer_create(&cfg) == NULL);
     cfg.brokers = "";
-    CHECK(ut_kafka_producer_create(&cfg) == NULL);
+    CHECK(as_kafka_producer_create(&cfg) == NULL);
     errors = 0;
     cfg.brokers = "localhost:9092";
     const char *bad[] = { "no.such.property", "1", NULL };
     cfg.config = bad;
-    CHECK(ut_kafka_producer_create(&cfg) == NULL);
+    CHECK(as_kafka_producer_create(&cfg) == NULL);
     CHECK_EQ(errors, 1);
     CHECK(strstr(last_error, "no.such.property") != NULL);
     const char *odd[] = { "linger.ms", NULL };
     cfg.config = odd;
-    CHECK(ut_kafka_producer_create(&cfg) == NULL);
+    CHECK(as_kafka_producer_create(&cfg) == NULL);
 }
 
 static int fatal_count;
@@ -178,12 +178,12 @@ static void on_fatal(const char *message)
 static void test_fatal(void)
 {
     /* a fatal error: told to on_fatal once; what waited (the broker down)
-     * is told not written; ut_kafka_produce refuses from then on; and the
+     * is told not written; as_kafka_produce refuses from then on; and the
      * release goes as ever */
     done_count = errors = 0;
     fatal_count = 0;
     const char *config[] = { "test.mock.num.brokers", "1", NULL };
-    ut_kafka_producer_cfg cfg;
+    as_kafka_producer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.brokers = "localhost:9092";      /* replaced by the mock's */
     cfg.config = config;
@@ -192,7 +192,7 @@ static void test_fatal(void)
     cfg.on_error = on_error;
     cfg.on_done = on_done;
     cfg.on_fatal = on_fatal;
-    ut_kafka_producer *p = ut_kafka_producer_create(&cfg);
+    as_kafka_producer *p = as_kafka_producer_create(&cfg);
     CHECK(p != NULL);
     seen first;
     memset(&first, 0, sizeof(first));
@@ -215,7 +215,7 @@ static void test_fatal(void)
     wait_for(&done_count, 1 + N, 5);
     for (int i = 0; i < N; ++i) {
         CHECK_EQ(s[i].count, 1);
-        CHECK_EQ(s[i].status, UT_KAFKA_ERROR);
+        CHECK_EQ(s[i].status, AS_KAFKA_ERROR);
     }
     fprintf(stderr, "fatal: on_fatal \"%s\", %d waiting told %s\n", fatal_message, N,
             rd_kafka_err2name(s[0].error));
@@ -225,7 +225,81 @@ static void test_fatal(void)
     run_for(0.5);
     CHECK_EQ(fatal_count, 1);
     CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
-    ut_kafka_producer_release(p);
+    as_kafka_producer_release(p);
+}
+
+static void test_backpressure(void)
+{
+    /* the broker down, so that what is produced stays in the queue: its
+     * fill and its limits in the stats, ENOBUFS once it is full, all of it
+     * told once the broker is back */
+    done_count = errors = 0;
+    const char *by_count[] = { "queue.buffering.max.messages", "10", "reconnect.backoff.ms", "50",
+        "reconnect.backoff.max.ms", "200", NULL };
+    as_kafka_producer *p = producer(10, 1, by_count);
+    as_kafka_producer_stats st;
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.max_pending, 10);
+    CHECK_EQ(st.max_bytes, 1048576ULL * 1024);
+    CHECK_EQ(st.pending, 0);
+    CHECK_EQ(st.pending_bytes, 0);
+    /* first produce makes the topic: written, before the broker goes */
+    seen first;
+    memset(&first, 0, sizeof(first));
+    CHECK_EQ(produce(p, "t_back", "k", "first", NULL, &first), 0);
+    wait_for(&first.count, 1, 10);
+    CHECK_EQ(first.ok, 1);
+
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    static seen s[10];
+    memset(s, 0, sizeof(s));
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(produce(p, "t_back", "key", "a value", NULL, &s[i]), 0);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.pending, 10);
+    CHECK_EQ(st.pending_bytes, 10 * (3 + 7));
+    seen over;
+    memset(&over, 0, sizeof(over));
+    errno = 0;
+    CHECK_EQ(produce(p, "t_back", "key", "a value", NULL, &over), -1);
+    CHECK_EQ(errno, ENOBUFS);
+    /* the other refusals are not ENOBUFS */
+    errno = 0;
+    CHECK_EQ(produce(p, "", NULL, "v", NULL, &over), -1);
+    CHECK_EQ(errno, EINVAL);
+
+    CHECK_EQ(rd_kafka_mock_broker_set_up(mock, -1), 0);
+    wait_for(&done_count, 1 + 10, 10);
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(s[i].ok, 1);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.pending, 0);
+    CHECK_EQ(st.pending_bytes, 0);
+    as_kafka_producer_release(p);
+
+    /* by bytes: 1 KB, values of 300 */
+    const char *by_bytes[] = { "queue.buffering.max.kbytes", "1", NULL };
+    p = producer(10, 1, by_bytes);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK_EQ(st.max_bytes, 1024);
+    mock = rd_kafka_handle_mock_cluster(p->rk);
+    CHECK_EQ(rd_kafka_mock_broker_set_down(mock, -1), 0);
+    static char value[301];
+    memset(value, 'v', 300);
+    static seen b[10];
+    memset(b, 0, sizeof(b));
+    int taken = 0;
+    while (taken < 10 && produce(p, "t_back_bytes", NULL, value, NULL, &b[taken]) == 0)
+        taken++;
+    CHECK_EQ(errno, ENOBUFS);
+    as_kafka_producer_get_stats(p, &st);
+    CHECK(taken >= 1 && taken < 10);
+    CHECK_EQ(st.pending, taken);
+    CHECK_EQ(st.pending_bytes, taken * 300);
+    CHECK(st.pending_bytes + 300 > st.max_bytes);
+    fprintf(stderr, "backpressure: 10 by count, then ENOBUFS; %d of 300 bytes in 1 KB, then ENOBUFS\n", taken);
+    as_kafka_producer_release(p);
 }
 
 int main(void)
@@ -233,7 +307,7 @@ int main(void)
 # ifdef __SANITIZE_THREAD__
     /* librdkafka starts its threads with thrd_create (C11), which the
      * ThreadSanitizer of gcc 13 does not intercept: they are unknown to it,
-     * and it crashes in the first malloc of one. the callbacks of ut_kafka
+     * and it crashes in the first malloc of one. the callbacks of as_kafka
      * are checked to be on the loop thread in the other builds */
     printf("skipped: librdkafka's threads (thrd_create) are unknown to tsan\n");
     return 0;
@@ -243,6 +317,7 @@ int main(void)
     test_broker_down();
     test_release();
     test_fatal();
+    test_backpressure();
     test_bad_config();
     kafka_test_end();
     return 0;

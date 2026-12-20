@@ -1,5 +1,5 @@
 /*
- * Kafka on the loop, see ut_kafka.h.
+ * Kafka on the loop, see as_kafka.h.
  */
 
 # define _GNU_SOURCE     /* pipe2 */
@@ -15,7 +15,7 @@
 
 # include "nw_loop.h"
 # include "nw_timer.h"
-# include "ut_kafka.h"
+# include "as_kafka.h"
 
 # define DEFAULT_TIMEOUT        30.0
 # define DEFAULT_FLUSH_TIMEOUT  5.0
@@ -85,7 +85,7 @@ static rd_kafka_conf_t *make_conf(on_error_fn on_error, const char *const *ours,
     return conf;
 }
 
-static void wakeup_init(struct ut_kafka_wakeup *w)
+static void wakeup_init(struct as_kafka_wakeup *w)
 {
     memset(w, 0, sizeof(*w));
     w->fds[0] = w->fds[1] = -1;
@@ -93,7 +93,7 @@ static void wakeup_init(struct ut_kafka_wakeup *w)
 
 /* the pipe is written to when the queue gets something while empty: the
  * callback has to serve it until it is empty again */
-static int wakeup_start(struct ut_kafka_wakeup *w, struct ev_loop *loop, rd_kafka_queue_t *queue,
+static int wakeup_start(struct as_kafka_wakeup *w, struct ev_loop *loop, rd_kafka_queue_t *queue,
         void (*cb)(struct ev_loop *, ev_io *, int), void *data)
 {
     w->queue = queue;
@@ -112,14 +112,14 @@ static int wakeup_start(struct ut_kafka_wakeup *w, struct ev_loop *loop, rd_kafk
     return 0;
 }
 
-static void wakeup_drain(struct ut_kafka_wakeup *w)
+static void wakeup_drain(struct as_kafka_wakeup *w)
 {
     char buf[64];
     while (read(w->fds[0], buf, sizeof(buf)) > 0)
         ;
 }
 
-static void wakeup_stop(struct ut_kafka_wakeup *w, struct ev_loop *loop)
+static void wakeup_stop(struct as_kafka_wakeup *w, struct ev_loop *loop)
 {
     if (w->queue) {
         rd_kafka_queue_io_event_enable(w->queue, -1, NULL, 0);
@@ -141,10 +141,12 @@ static void wakeup_stop(struct ut_kafka_wakeup *w, struct ev_loop *loop)
 /* what librdkafka carries with each message, and hands back with its
  * delivery report */
 typedef struct request {
-    ut_kafka_callback callback;
+    as_kafka_callback callback;
     void *privdata;
     /* nw_loop_monotonic() when it was produced */
     double start;
+    /* key and value, in pending_bytes till it is told */
+    size_t size;
 } request;
 
 /* the callbacks of librdkafka for a producer: all of them are served by
@@ -153,27 +155,28 @@ typedef struct request {
 /* a message is written, or failed for good */
 static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaque)
 {
-    ut_kafka_producer *p = opaque;
+    as_kafka_producer *p = opaque;
     request *q = m->_private;
     p->pending--;
+    p->pending_bytes -= q->size;
 
-    ut_kafka_status status = UT_KAFKA_OK;
+    as_kafka_status status = AS_KAFKA_OK;
     const char *message = "";
     if (m->err) {
         message = rd_kafka_err2str(m->err);
         /* purged by the release, or by librdkafka after a fatal error */
         if (m->err == RD_KAFKA_RESP_ERR__PURGE_QUEUE)
-            status = p->releasing ? UT_KAFKA_SHUTDOWN : UT_KAFKA_ERROR;
+            status = p->releasing ? AS_KAFKA_SHUTDOWN : AS_KAFKA_ERROR;
         else if (rd_kafka_message_status(m) == RD_KAFKA_MSG_STATUS_NOT_PERSISTED)
-            status = UT_KAFKA_ERROR;
+            status = AS_KAFKA_ERROR;
         else
-            status = UT_KAFKA_UNKNOWN;
+            status = AS_KAFKA_UNKNOWN;
     }
     const char *topic = m->rkt ? rd_kafka_topic_name(m->rkt) : "";
     if (p->cfg.on_done)
         p->cfg.on_done(status, nw_loop_monotonic() - q->start, topic, message);
     if (q->callback) {
-        ut_kafka_reply reply = {
+        as_kafka_reply reply = {
             .status = status,
             .topic = topic,
             /* librdkafka knows the partition only once it chose one */
@@ -195,7 +198,7 @@ static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaqu
  * fatal error, after which the handle is good for nothing */
 static void on_producer_error(rd_kafka_t *rk, int err, const char *reason, void *opaque)
 {
-    ut_kafka_producer *p = opaque;
+    as_kafka_producer *p = opaque;
     if (err != RD_KAFKA_RESP_ERR__FATAL) {
         tell(p->cfg.on_error, "kafka: %s: %s", rd_kafka_err2name(err), reason);
         return;
@@ -213,7 +216,7 @@ static void on_producer_error(rd_kafka_t *rk, int err, const char *reason, void 
  * errors are told, the rest is left out */
 static void on_producer_log(const rd_kafka_t *rk, int level, const char *fac, const char *buf)
 {
-    ut_kafka_producer *p = rd_kafka_opaque(rk);
+    as_kafka_producer *p = rd_kafka_opaque(rk);
     if (level <= LOG_WARNING)
         tell(p->cfg.on_error, "kafka %s: %s", fac, buf);
 }
@@ -223,18 +226,19 @@ static void on_producer_log(const rd_kafka_t *rk, int level, const char *fac, co
  * the next turn, so that a steady flow of reports leaves the loop time for
  * the rest. the pipe is written to again only once the queue was empty:
  * till then a timer comes back for it */
-static void serve_producer(ut_kafka_producer *p)
+static void serve_producer(as_kafka_producer *p)
 {
     rd_kafka_poll(p->rk, 0);
-    if (!p->releasing && rd_kafka_queue_length(p->wakeup.queue) > 0 && !nw_timer_active(&p->more)) {
-        nw_timer_set(&p->more, 0, false, p->more.callback, p);
+    /* the timer is of interval 0, set once at the create: started again it
+     * fires at once. not set again here: it may have fired in this turn and
+     * wait to be called, which a set would make libev forget */
+    if (!p->releasing && rd_kafka_queue_length(p->wakeup.queue) > 0)
         nw_timer_start(&p->more);
-    }
 }
 
 static void on_producer_wakeup(struct ev_loop *loop, ev_io *io, int events)
 {
-    ut_kafka_producer *p = io->data;
+    as_kafka_producer *p = io->data;
     wakeup_drain(&p->wakeup);
     serve_producer(p);
 }
@@ -264,23 +268,29 @@ static rd_kafka_headers_t *make_headers(const char *const *headers, bool *ok)
     return hdrs;
 }
 
-int ut_kafka_produce(ut_kafka_producer *p, ut_kafka_msg *msg, ut_kafka_callback callback, void *privdata)
+int as_kafka_produce(as_kafka_producer *p, as_kafka_msg *msg, as_kafka_callback callback, void *privdata)
 {
-    if (p->releasing || msg->topic == NULL || msg->topic[0] == 0)
+    if (p->releasing || msg->topic == NULL || msg->topic[0] == 0) {
+        errno = EINVAL;
         return -1;
+    }
     bool ok;
     rd_kafka_headers_t *hdrs = make_headers(msg->headers, &ok);
-    if (!ok)
+    if (!ok) {
+        errno = EINVAL;
         return -1;
+    }
     request *q = malloc(sizeof(request));
     if (q == NULL) {
         if (hdrs)
             rd_kafka_headers_destroy(hdrs);
+        errno = ENOMEM;
         return -1;
     }
     q->callback = callback;
     q->privdata = privdata;
     q->start = nw_loop_monotonic();
+    q->size = (msg->key ? msg->key_size : 0) + (msg->value ? msg->value_size : 0);
 
     /* copied (F_COPY), and never told from inside this call: librdkafka
      * reports delivery only through the queue */
@@ -298,18 +308,32 @@ int ut_kafka_produce(ut_kafka_producer *p, ut_kafka_msg *msg, ut_kafka_callback 
         if (hdrs)
             rd_kafka_headers_destroy(hdrs);
         free(q);
+        /* the one a program may wait out: told apart from the others */
+        errno = err == RD_KAFKA_RESP_ERR__QUEUE_FULL ? ENOBUFS : EINVAL;
         return -1;
     }
     p->pending++;
+    p->pending_bytes += q->size;
     return 0;
 }
 
-ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg)
+/* a number of the configuration librdkafka uses, defaults and all; 0 if
+ * it can't be read */
+static uint64_t conf_number(rd_kafka_t *rk, const char *name)
+{
+    char value[32];
+    size_t size = sizeof(value);
+    if (rd_kafka_conf_get(rd_kafka_conf(rk), name, value, &size) != RD_KAFKA_CONF_OK)
+        return 0;
+    return strtoull(value, NULL, 10);
+}
+
+as_kafka_producer *as_kafka_producer_create(as_kafka_producer_cfg *cfg)
 {
     if (cfg->brokers == NULL || cfg->brokers[0] == 0)
         return NULL;
     nw_loop_init();
-    ut_kafka_producer *p = calloc(1, sizeof(ut_kafka_producer));
+    as_kafka_producer *p = calloc(1, sizeof(as_kafka_producer));
     if (p == NULL)
         return NULL;
     p->loop = nw_default_loop;
@@ -363,16 +387,22 @@ ut_kafka_producer *ut_kafka_producer_create(ut_kafka_producer_cfg *cfg)
         free(p);
         return NULL;
     }
+    /* the limits of its queue, as librdkafka took them */
+    p->max_pending = (uint32_t)conf_number(p->rk, "queue.buffering.max.messages");
+    p->max_bytes = conf_number(p->rk, "queue.buffering.max.kbytes") * 1024;
     return p;
 }
 
-void ut_kafka_producer_get_stats(ut_kafka_producer *p, ut_kafka_producer_stats *stats)
+void as_kafka_producer_get_stats(as_kafka_producer *p, as_kafka_producer_stats *stats)
 {
     stats->pending = p->pending;
     stats->queued = rd_kafka_outq_len(p->rk);
+    stats->pending_bytes = p->pending_bytes;
+    stats->max_pending = p->max_pending;
+    stats->max_bytes = p->max_bytes;
 }
 
-void ut_kafka_producer_release(ut_kafka_producer *p)
+void as_kafka_producer_release(as_kafka_producer *p)
 {
     p->releasing = true;
     nw_timer_stop(&p->more);
@@ -399,19 +429,19 @@ void ut_kafka_producer_release(ut_kafka_producer *p)
 
 static void on_consumer_error(rd_kafka_t *rk, int err, const char *reason, void *opaque)
 {
-    ut_kafka_consumer *c = opaque;
+    as_kafka_consumer *c = opaque;
     tell(c->cfg.on_error, "kafka: %s: %s", rd_kafka_err2name(err), reason);
 }
 
 static void on_consumer_log(const rd_kafka_t *rk, int level, const char *fac, const char *buf)
 {
-    ut_kafka_consumer *c = rd_kafka_opaque(rk);
+    as_kafka_consumer *c = rd_kafka_opaque(rk);
     if (level <= LOG_WARNING)
         tell(c->cfg.on_error, "kafka %s: %s", fac, buf);
 }
 
 /* one message, or an event of the consumer in its place */
-static void deliver(ut_kafka_consumer *c, rd_kafka_message_t *m)
+static void deliver(as_kafka_consumer *c, rd_kafka_message_t *m)
 {
     if (m->err) {
         /* the end of a partition (enable.partition.eof) is no error */
@@ -422,7 +452,7 @@ static void deliver(ut_kafka_consumer *c, rd_kafka_message_t *m)
     }
     rd_kafka_timestamp_type_t type;
     int64_t timestamp = rd_kafka_message_timestamp(m, &type);
-    ut_kafka_record record = {
+    as_kafka_record record = {
         .topic = rd_kafka_topic_name(m->rkt),
         .partition = m->partition,
         .offset = m->offset,
@@ -445,7 +475,7 @@ static void deliver(ut_kafka_consumer *c, rd_kafka_message_t *m)
 
 /* the messages there are, a batch at most: the rest in the next turn of the
  * loop, as the pipe is written to again only once the queue was empty */
-static void consume(ut_kafka_consumer *c)
+static void consume(as_kafka_consumer *c)
 {
     for (uint32_t n = 0; n < c->cfg.batch && !c->releasing; ++n) {
         rd_kafka_message_t *m = rd_kafka_consumer_poll(c->rk, 0);
@@ -454,15 +484,14 @@ static void consume(ut_kafka_consumer *c)
         deliver(c, m);
         rd_kafka_message_destroy(m);
     }
-    if (!c->releasing && !nw_timer_active(&c->more)) {
-        nw_timer_set(&c->more, 0, false, c->more.callback, c);
+    /* as in serve_producer: started again, not set again */
+    if (!c->releasing)
         nw_timer_start(&c->more);
-    }
 }
 
 static void on_consumer_wakeup(struct ev_loop *loop, ev_io *io, int events)
 {
-    ut_kafka_consumer *c = io->data;
+    as_kafka_consumer *c = io->data;
     wakeup_drain(&c->wakeup);
     consume(c);
 }
@@ -479,7 +508,7 @@ static void on_tick(nw_timer *timer, void *privdata)
 }
 
 /* pause or resume these partitions, or all this member has (NULL) */
-static void pause_resume(ut_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions, bool pause)
+static void pause_resume(as_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions, bool pause)
 {
     rd_kafka_topic_partition_list_t *all = NULL;
     if (partitions == NULL) {
@@ -502,7 +531,7 @@ static void pause_resume(ut_kafka_consumer *c, rd_kafka_topic_partition_list_t *
  * got partitions), for when they come back. the last handed over and the
  * one after it; or, with none yet, the end of the partition as the last
  * fetch saw it, cached, no request to the brokers */
-static void save_positions(ut_kafka_consumer *c, const rd_kafka_topic_partition_list_t *partitions)
+static void save_positions(as_kafka_consumer *c, const rd_kafka_topic_partition_list_t *partitions)
 {
     rd_kafka_topic_partition_list_t *at = rd_kafka_topic_partition_list_copy(partitions);
     if (rd_kafka_position(c->rk, at) == RD_KAFKA_RESP_ERR_NO_ERROR) {
@@ -527,7 +556,7 @@ static void save_positions(ut_kafka_consumer *c, const rd_kafka_topic_partition_
 
 /* and where they come back: there; the others as auto.offset.reset says,
  * the newest by default */
-static void restore_positions(ut_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions)
+static void restore_positions(as_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions)
 {
     if (c->positions == NULL)
         return;
@@ -546,7 +575,7 @@ static void restore_positions(ut_kafka_consumer *c, rd_kafka_topic_partition_lis
 static void on_rebalance(rd_kafka_t *rk, rd_kafka_resp_err_t err, rd_kafka_topic_partition_list_t *partitions,
         void *opaque)
 {
-    ut_kafka_consumer *c = opaque;
+    as_kafka_consumer *c = opaque;
     /* cooperative-sticky moves partitions one by one, the others all at once */
     bool cooperative = strcmp(rd_kafka_rebalance_protocol(rk), "COOPERATIVE") == 0;
     rd_kafka_error_t *error = NULL;
@@ -569,7 +598,7 @@ static void on_rebalance(rd_kafka_t *rk, rd_kafka_resp_err_t err, rd_kafka_topic
         else
             assign_err = rd_kafka_assign(rk, NULL);
         /* librdkafka keeps a partition paused once it is gone: it would
-         * still be when it comes back, after ut_kafka_consumer_resume */
+         * still be when it comes back, after as_kafka_consumer_resume */
         if (c->paused)
             pause_resume(c, partitions, false);
     } else {
@@ -607,16 +636,16 @@ static char *broadcast_group(void)
         close(fd);
     }
     char group[160];
-    snprintf(group, sizeof(group), "ut_kafka-broadcast-%s-%d-%08x", host, (int)getpid(), random);
+    snprintf(group, sizeof(group), "as_kafka-broadcast-%s-%d-%08x", host, (int)getpid(), random);
     return strdup(group);
 }
 
-ut_kafka_consumer *ut_kafka_consumer_create(ut_kafka_consumer_cfg *cfg, void *privdata)
+as_kafka_consumer *as_kafka_consumer_create(as_kafka_consumer_cfg *cfg, void *privdata)
 {
     if (cfg->brokers == NULL || cfg->brokers[0] == 0 || cfg->on_message == NULL)
         return NULL;
     nw_loop_init();
-    ut_kafka_consumer *c = calloc(1, sizeof(ut_kafka_consumer));
+    as_kafka_consumer *c = calloc(1, sizeof(as_kafka_consumer));
     if (c == NULL)
         return NULL;
     c->loop = nw_default_loop;
@@ -687,7 +716,7 @@ ut_kafka_consumer *ut_kafka_consumer_create(ut_kafka_consumer_cfg *cfg, void *pr
     return c;
 }
 
-int ut_kafka_subscribe(ut_kafka_consumer *c, const char *const *topics, int count)
+int as_kafka_subscribe(as_kafka_consumer *c, const char *const *topics, int count)
 {
     if (c->releasing || topics == NULL || count <= 0)
         return -1;
@@ -708,7 +737,7 @@ int ut_kafka_subscribe(ut_kafka_consumer *c, const char *const *topics, int coun
     return 0;
 }
 
-int ut_kafka_ack(ut_kafka_consumer *c, const char *topic, int32_t partition, int64_t offset)
+int as_kafka_ack(as_kafka_consumer *c, const char *topic, int32_t partition, int64_t offset)
 {
     if (c->broadcast)
         return 0;
@@ -724,7 +753,7 @@ int ut_kafka_ack(ut_kafka_consumer *c, const char *topic, int32_t partition, int
     return err ? -1 : 0;
 }
 
-int ut_kafka_header(ut_kafka_record *record, const char *name, const void **value, size_t *size)
+int as_kafka_header(as_kafka_record *record, const char *name, const void **value, size_t *size)
 {
     *value = NULL;
     *size = 0;
@@ -736,7 +765,7 @@ int ut_kafka_header(ut_kafka_record *record, const char *name, const void **valu
     return 0;
 }
 
-int ut_kafka_header_at(ut_kafka_record *record, size_t index, const char **name, const void **value,
+int as_kafka_header_at(as_kafka_record *record, size_t index, const char **name, const void **value,
         size_t *size)
 {
     *name = NULL;
@@ -750,7 +779,7 @@ int ut_kafka_header_at(ut_kafka_record *record, size_t index, const char **name,
     return 0;
 }
 
-void ut_kafka_consumer_pause(ut_kafka_consumer *c)
+void as_kafka_consumer_pause(as_kafka_consumer *c)
 {
     if (c->releasing || c->paused)
         return;
@@ -758,7 +787,7 @@ void ut_kafka_consumer_pause(ut_kafka_consumer *c)
     pause_resume(c, NULL, true);
 }
 
-void ut_kafka_consumer_resume(ut_kafka_consumer *c)
+void as_kafka_consumer_resume(as_kafka_consumer *c)
 {
     if (c->releasing || !c->paused)
         return;
@@ -766,7 +795,7 @@ void ut_kafka_consumer_resume(ut_kafka_consumer *c)
     pause_resume(c, NULL, false);
 }
 
-void ut_kafka_consumer_release(ut_kafka_consumer *c)
+void as_kafka_consumer_release(as_kafka_consumer *c)
 {
     c->releasing = true;
     nw_timer_stop(&c->tick);

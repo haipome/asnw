@@ -32,6 +32,16 @@ static void watch_stop(nw_ses *ses)
         ev_io_stop(ses->loop, &ses->ev);
 }
 
+/* messages held back while reading was paused are not in the socket, so
+ * no event comes for them: nw_ses_resume_read feeds one. stopping the
+ * watcher drops an event fed and not yet handled, so each restart feeds
+ * it again while they are still waiting */
+static void feed_held(nw_ses *ses)
+{
+    if (ses->resume_decode && !ses->read_paused && ev_is_active(&ses->ev))
+        ev_feed_event(ses->loop, &ses->ev, EV_READ);
+}
+
 /* a session whose reading is paused (nw_ses_pause_read), or whose peer
  * has nothing more to say, watches for nothing, or for writable only */
 static void watch_read(nw_ses *ses)
@@ -41,6 +51,7 @@ static void watch_read(nw_ses *ses)
     ev_io_init(&ses->ev, libev_on_read_write_evt, ses->sockfd, EV_READ);
     if (!ses->read_paused && !ses->peer_done)
         ev_io_start(ses->loop, &ses->ev);
+    feed_held(ses);
 }
 
 static void watch_read_write(nw_ses *ses)
@@ -50,6 +61,7 @@ static void watch_read_write(nw_ses *ses)
     ev_io_init(&ses->ev, libev_on_read_write_evt, ses->sockfd,
             ses->read_paused || ses->peer_done ? EV_WRITE : EV_READ | EV_WRITE);
     ev_io_start(ses->loop, &ses->ev);
+    feed_held(ses);
 }
 
 static void watch_update(nw_ses *ses)
@@ -731,7 +743,13 @@ int nw_ses_connect(nw_ses *ses, nw_addr *addr)
         return 0;
     }
     /* immediate failure: errno is set, the caller handles it (on_connect is
-     * NOT called here, so the failure is processed exactly once) */
+     * NOT called here, so the failure is processed exactly once). until it
+     * does, the session counts as connecting, so that nw_ses_send refuses:
+     * the watcher is set up for it, and not started */
+    int connect_errno = errno;
+    watch_stop(ses);
+    ev_io_init(&ses->ev, libev_on_connect_evt, ses->sockfd, EV_WRITE);
+    errno = connect_errno;
     return -1;
 }
 

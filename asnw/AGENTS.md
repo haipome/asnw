@@ -32,6 +32,7 @@ it; do not guess a signature.
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
+| `nw_log` | A log: a line costs the thread that logs it no lock and no system call; a thread of the library writes, rotates and expires the files. Macros for each level (`log_error` ...) | Any thread logs, without waiting for the disk. Created after any fork |
 | `nw_ses` | A session: one socket and its buffers | You receive it in callbacks; `nw_ses_send` and flow control live here |
 | `nw_loop` | The event loop of the thread: `nw_loop_run`, `nw_loop_break`, `nw_loop_release`, `nw_loop_signal` | |
 | `nw_sock` | Addresses: `nw_sock_addr_parse("tcp@127.0.0.1:80")`, socket options | |
@@ -160,6 +161,19 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
     `nw_svr_create`. For a client `ses->privdata` is what was given to
     `nw_clt_create`.
 
+12. **`nw_log`: after any fork, never in a signal handler, released
+    last.** Create the logs after any fork: their thread does not go on
+    in a child, which is not to use the logs of its parent. Do not log in
+    a signal handler, a short line neither (`vsnprintf` may allocate, and
+    the time of a line takes the lock of `localtime_r`): watch the signal
+    with `nw_loop_signal`, whose callback runs in the loop and may log;
+    for a crash, `nw_log_catch_crashes`, whose handler calls only
+    `nw_log_flush_all_signal` and `nw_log_backtrace_signal` (a handler of
+    one's own does the same, and not with `SA_RESETHAND`: see the header).
+    Release a log once the threads that log
+    to it are done (the servers, hubs, exes and jobs released first), and
+    before `nw_loop_release`.
+
 ## Several workers
 
 `nw_hub` (or `thread_count` in the cfg of `nw_http`, `nw_ws`, `rpc_svr`)
@@ -274,7 +288,7 @@ them again without a new reason:
   messages at once puts them into one buffer and sends that
   (`rpc_svr_send_raw` takes several packets).
 - **The library names only the threads it keeps for itself** (`nw_dns`,
-  `nw_req`). The workers of a hub, a job pool or an exe are the program's
+  `nw_req`, `nw_log`). The workers of a hub, a job pool or an exe are the program's
   to name, in their `on_thread_start`.
 - **`nw_ws` does not check that a text message is valid UTF-8.** A program
   that passes the text of one client on to browsers checks it first.
@@ -294,6 +308,9 @@ them again without a new reason:
   thread. The queue takes no lock, but what makes it fast is that the
   thread does not sleep between tasks (`spin_timeout`), not the missing
   lock.
+- **`nw_log` drops a line when its buffer is full**, counted and told in
+  the file: a thread that logs never waits for the disk. One thread writes
+  the files of all the logs of the process, every 10 ms.
 - **`nw_dns` and `nw_req` start threads of their own for each loop thread
   that uses them**, not one pool for all: loop threads share nothing. Two
   by default; `nw_dns_set_threads` / `nw_req_set_threads` set another
@@ -405,10 +422,15 @@ Things the code depends on that are easy to break:
   came straight could otherwise tell any address.
 - Every socket is created non-blocking and close-on-exec, at creation
   (`SOCK_NONBLOCK | SOCK_CLOEXEC`, `accept4`), not with a later `fcntl`.
+- What the library sends goes with `MSG_NOSIGNAL`: it never raises
+  SIGPIPE, and does not ignore it for the program. hiredis (`as_redis`)
+  does not send so, and the crash handler of `nw_log` writes to stderr:
+  their headers tell the program to ignore SIGPIPE.
 - Worker threads of the library block the signals; signals are for the
   threads of the program. The signals of a fault (SIGSEGV, SIGBUS, SIGFPE,
   SIGILL, SIGABRT, SIGTRAP, SIGSYS) stay open, so that a crash handler of
-  the program runs on the worker that crashed (`nw_loop_block_signals`).
+  the program (`nw_log_catch_crashes`, which catches these seven) runs on
+  the worker that crashed (`nw_loop_block_signals`).
   `nw_loop_signal` watches one on the loop of the calling thread, the
   callback runs in the loop; one thread per signal (libev aborts on a
   second loop), and `nw_loop_release` gives the thread's signals up, as
