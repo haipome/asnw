@@ -2,6 +2,7 @@
  * WebSocket client on the loop, see as_ws_clt.h.
  */
 
+# include <errno.h>
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
@@ -359,7 +360,7 @@ static void on_connect(nw_ses *ses, bool result)
     ws->state = HANDSHAKE;
     timer_start(ws, ws->cfg.timeout, on_timeout);
     if (nw_ses_send(ses, head, n) < 0)
-        fail(ws, "handshake: %s", "can't send");
+        fail(ws, "handshake: can't send: %s", strerror(errno));
 }
 
 /* the end of a connection, from nw_clt: lost, failed, or stopped */

@@ -2,9 +2,9 @@
  * rpc_svr_broadcast, without threads and with them: every client gets
  * every packet, whole and in order. a client that does not read is
  * closed when its queue is full, and the on_close of the server tells
- * the others with a broadcast of its own, made while the first is still
- * going round: the packet the first one sends must not be the one the
- * second puts together (it was, with the buffer of rpc_pack).
+ * the others with a broadcast of its own. on_close used to be called
+ * while the first broadcast was still going round, and the second packet
+ * was put together over the one being sent.
  */
 # include <sys/socket.h>
 # include <netinet/in.h>

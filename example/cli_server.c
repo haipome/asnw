@@ -53,8 +53,7 @@ static void on_stat(nw_ses *ses, int argc, char *argv[])
 
 static void on_list(nw_ses *ses, int argc, char *argv[])
 {
-    /* put together first and sent once: after a send that fails the
-     * session of the command line must not be used again */
+    /* put together first and sent once, not a send for every line */
     char *text = NULL;
     size_t size = 0;
     FILE *out = open_memstream(&text, &size);

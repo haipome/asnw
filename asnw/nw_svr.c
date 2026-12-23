@@ -770,8 +770,6 @@ int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size)
     nw_svr_iterator iter;
     nw_ses *ses;
     nw_svr_iter_init(&iter, svr);
-    /* a send that fails closes that connection, and its on_close may close
-     * others: the iterator skips what is gone */
     while ((ses = nw_svr_next(&iter)) != NULL) {
         if (nw_ses_send(ses, data, size) == 0)
             count++;

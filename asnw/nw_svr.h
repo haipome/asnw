@@ -416,11 +416,10 @@ int nw_svr_close_id(nw_svr *svr, uint64_t id);
 int nw_svr_shutdown_id(nw_svr *svr, uint64_t id);
 
 /* send to every connection of the server, on its thread. a connection
- * that can't take it is closed on the spot, on_error_msg and on_close
- * being called before this returns, and the others still get it. so data
- * must not be memory that those callbacks may change or free: a buffer
- * that a send of theirs reuses, say. dgram binds have no connections and
- * get nothing. return the number of connections it was sent to */
+ * that can't take it is closed, as after any failed send (see
+ * nw_ses_send), and the others still get it. dgram binds have no
+ * connections and get nothing. return the number of connections it was
+ * sent to */
 int nw_svr_broadcast(nw_svr *svr, const void *data, size_t size);
 
 /*

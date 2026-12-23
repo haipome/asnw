@@ -244,8 +244,9 @@ int nw_clt_stop(nw_clt *clt);
 void nw_clt_release(nw_clt *clt);
 
 /* can the client send right now? stream, seqpacket: the connection is
- * established. dgram: the client is started and, if its server was given
- * by name, the lookup is done */
+ * established (and stays so for this until on_close has been called, also
+ * when a send has failed, see nw_ses_send). dgram: the client is started
+ * and, if its server was given by name, the lookup is done */
 bool nw_clt_connected(nw_clt *clt);
 
 # endif

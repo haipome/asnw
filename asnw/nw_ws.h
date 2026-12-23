@@ -80,6 +80,14 @@
  * connections of its own thread that want it. see nw_hub_post in
  * nw_hub.h.
  *
+ * these two are all the hub field is for. never call nw_hub_send or
+ * nw_hub_broadcast on it: they carry the frames of this module between the
+ * threads, and what they bring is taken for one without a check. bytes of
+ * your own would be read as a frame, past their end too, and can overwrite
+ * the stack. the _raw forms send them without a frame around, which no
+ * client understands. to send there are the _id functions and the
+ * broadcasts below.
+ *
  * compression
  *
  * with deflate set in the cfg, a client that offers permessage-deflate
@@ -301,7 +309,8 @@ struct nw_ws_svr {
     char *protocol;
     char *origin;
     nw_cache *conn_cache;
-    /* with threads: the hub, NULL otherwise */
+    /* with threads: the hub, NULL otherwise. for nw_hub_run and
+     * nw_hub_post only, never to send with: see "several threads" */
     nw_hub *hub;
     /* in the server of a worker thread: the one nw_ws_svr_create returned */
     struct nw_ws_svr *front;
@@ -345,7 +354,7 @@ void *nw_ws_privdata(nw_ses *ses);
  * return 0 if it was sent or queued. return -1 if the connection has not
  * finished the handshake, is being closed, or sending failed (the send
  * buffer limit was reached, the socket broke): the connection is closed
- * then, don't use ses afterwards.
+ * then, once the running callback has returned, see nw_ses_send.
  */
 int nw_ws_send_text(nw_ses *ses, const char *message);
 int nw_ws_send_binary(nw_ses *ses, const void *data, size_t size);

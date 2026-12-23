@@ -204,7 +204,8 @@ void nw_hub_release(nw_hub *hub);
 
 /* send to a connection by id. (in a hub with an on_send, that is called
  * with the data on the worker of the connection, here and for
- * nw_hub_broadcast, and "sent" means handed to it.)
+ * nw_hub_broadcast, and "sent" means handed to it. the hub of a nw_ws or
+ * nw_http server is one: not for you to send on, see there.)
  * on the worker of that connection: sent at once. return 0, or -1 if the
  * connection is gone or nw_ses_send failed.
  * from any other thread: data is copied and queued for that worker. return

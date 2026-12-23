@@ -130,8 +130,8 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
     struct link *link = ses->privdata;
     nw_ses *up = &link->up->ses;
-    /* a send that fails has closed the upstream connection: up_on_close
-     * was called and has seen to this one */
+    /* a send that fails closes the upstream connection: up_on_close is
+     * called next and sees to this one */
     if (nw_ses_send(up, data, size) < 0)
         return;
     if (nw_ses_pending(up) > HIGH_WATER)

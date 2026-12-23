@@ -125,8 +125,14 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    `on_recv_pkg` at once and exactly once, so it may rewrite that message in
    place; data it returns 0 for is decoded again and must be left as it is.
 
-6. **After `nw_ses_send` returns -1, do not use the session**: for a
-   connection it is closed already. 0 means sent or queued, not delivered.
+6. **`nw_ses_send` returning -1 means that the connection is over** (or,
+   for a client, that it is not there yet).
+   `on_error_msg` and `on_close` are called from the loop, as soon as the
+   running callback has returned, never from inside the send: `ses` and its
+   `privdata` are good until then, and a walk through a list that
+   `on_close` changes is safe. Nothing more is sent or received on it. Do
+   not free in the -1 branch what `on_close` frees too. 0 means sent or
+   queued, not delivered. A datagram that fails closes nothing.
 
 7. **`nw_svr_close` drops what was not sent yet.** To say something
    last, send it and call `nw_svr_shutdown`. It waits 2 seconds at most:
@@ -209,6 +215,14 @@ being sent as it is. `ut_rpc` hands it on as `on_hub_send`, for what
 `rpc_hub_send` brings: a thread behind the hub (an exe) sends its plain
 results, and the worker puts the reply together. `nw_hub_send_raw` and
 `nw_hub_broadcast_raw` go past `on_send`, for bytes ready to go out.
+
+On the `hub` of a `nw_ws_svr` or `nw_http_svr` call only `nw_hub_run` and
+`nw_hub_post`. Their `on_send` takes what comes for a message of the
+module's own, without a check: `nw_hub_send` and `nw_hub_broadcast` with
+bytes of the program read and write out of bounds, and the `_raw` forms
+send bytes that are no frame and no response. To send there are
+`nw_ws_send_text_id`, `nw_ws_broadcast_text`, `nw_http_reply_id` and the
+like.
 
 `nw_exe` is for work that needs several cpus but where requests for the
 same thing have to be done in order (the orders of one user in a matching
@@ -409,6 +423,11 @@ Things the code depends on that are easy to break:
   the test for it: what a server gives back once a minute is given back
   at once there, so a read of freed memory cannot stay hidden.
 - A session is closed before its close callback runs, never after.
+- A send that fails closes nothing itself: `send_failed` in `nw_ses.c`
+  feeds an event to the watcher of the session, which closes it. That
+  event must not outlive the session: `watch_stop` takes it out, active
+  watcher or not. After every callback that may have sent, the read loops
+  ask `has_failed`.
 - One read per readable event for streams: the loop stops after a short
   read. Do not turn it back into "read until EAGAIN".
 - With `proxy_protocol` a connection waits for its PROXY protocol header

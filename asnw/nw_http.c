@@ -670,7 +670,6 @@ static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_
     if (conn->head_request)
         body_size = 0;
 
-    uint64_t id = ses->id;
     conn->pending = false;
 
     int ret;
@@ -682,9 +681,7 @@ static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_
         if (ret == 0 && body_size > 0)
             ret = nw_ses_send(ses, rsp->body, body_size);
     }
-    /* a failed send closed the session and its memory may be reused: go by
-     * the id to find out, not by the pointer */
-    if (ret < 0 || nw_svr_get(svr->raw_svr, id) != ses)
+    if (ret < 0)
         return -1;
 
     if (keep_alive) {

@@ -420,7 +420,7 @@ static size_t frame_header(uint8_t *header, uint8_t opcode, size_t size)
 }
 
 /* send one frame. return 0, or -1 if sending failed, in which case the
- * session is closed and must not be touched */
+ * session is closed once the running callback has returned */
 static int send_frame(nw_ses *ses, uint8_t opcode, const void *data, size_t size)
 {
     uint8_t buf[NW_WS_MAX_HEADER_SIZE + NW_WS_SMALL_FRAME_SIZE];
@@ -431,12 +431,7 @@ static int send_frame(nw_ses *ses, uint8_t opcode, const void *data, size_t size
         return nw_ses_send(ses, buf, header_size + size);
     }
 
-    nw_svr *raw_svr = ses->svr;
-    uint64_t id = ses->id;
     if (nw_ses_send(ses, buf, header_size) < 0)
-        return -1;
-    /* go by the id: after a failed send the memory of ses may be reused */
-    if (nw_svr_get(raw_svr, id) != ses)
         return -1;
     return nw_ses_send(ses, data, size);
 }
@@ -743,8 +738,6 @@ static void broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_siz
     nw_svr_iterator iter;
     nw_ses *ses;
     nw_svr_iter_init(&iter, raw_svr);
-    /* a send that fails closes that connection, which the iterator allows,
-     * and the others still get their copy */
     while ((ses = nw_svr_next(&iter)) != NULL) {
         if (can_send(ses))
             nw_ses_send(ses, frame, frame_size);
@@ -752,9 +745,7 @@ static void broadcast_frame(nw_svr *raw_svr, const void *frame, size_t frame_siz
 }
 
 /* a message in two forms to every connection, each getting the one it
- * takes. the forms are put together once, in memory of their own: a send
- * that fails closes its connection, and what on_close does may compress
- * other messages into the buffer of the thread */
+ * takes. the forms are put together once */
 static int broadcast_forms(nw_ws_svr *svr, uint8_t opcode, const void *plain, size_t plain_size,
         const void *deflated, size_t deflated_size)
 {
@@ -831,15 +822,11 @@ static void ws_close(nw_ses *ses, nw_ws_conn *conn, uint16_t code, const char *r
     uint8_t payload[NW_WS_MAX_CONTROL_SIZE];
     size_t payload_size = close_payload(payload, code, reason);
 
-    nw_svr *raw_svr = ses->svr;
-    uint64_t id = ses->id;
     if (send_frame(ses, NW_WS_OP_CLOSE, payload, payload_size) < 0)
-        return;
-    if (nw_svr_get(raw_svr, id) != ses)
         return;
     /* nothing is sent after the close frame, what the client still sends
      * is ignored, and the connection ends when it hangs up */
-    nw_svr_shutdown(raw_svr, ses);
+    nw_svr_shutdown(ses->svr, ses);
 }
 
 void nw_ws_close(nw_ses *ses, uint16_t code, const char *reason)
@@ -891,11 +878,9 @@ static void refuse_upgrade(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, int st
     snprintf(msg, sizeof(msg), "upgrade refused: %d %s", status, nw_http_status_text(status));
     report(svr, ses, msg);
 
-    nw_svr *raw_svr = ses->svr;
-    uint64_t id = ses->id;
-    if (nw_ses_send(ses, response, size) < 0 || nw_svr_get(raw_svr, id) != ses)
+    if (nw_ses_send(ses, response, size) < 0)
         return;
-    nw_svr_shutdown(raw_svr, ses);
+    nw_svr_shutdown(ses->svr, ses);
 }
 
 /* does a comma separated header value hold this token, case insensitive */
@@ -1155,16 +1140,14 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
     }
     len += snprintf(response + len, sizeof(response) - len, "\r\n");
 
-    /* upgraded before sending: if the send fails the connection is closed
-     * right there, as one that has privdata to free but was never opened */
-    nw_svr *raw_svr = ses->svr;
-    uint64_t id = ses->id;
+    /* if the send below fails the connection is closed as one that has
+     * privdata to free but was never opened */
     conn->upgraded = true;
     /* the handshake made its deadline. from here on the idle timeout paces
      * the pings, or is the keep-alive timeout itself */
-    nw_svr_set_deadline(raw_svr, ses, 0);
-    nw_svr_set_idle_timeout(raw_svr, ses, svr->ping_interval > 0 ? svr->ping_interval : svr->idle_timeout);
-    if (nw_ses_send(ses, response, len) < 0 || nw_svr_get(raw_svr, id) != ses)
+    nw_svr_set_deadline(ses->svr, ses, 0);
+    nw_svr_set_idle_timeout(ses->svr, ses, svr->ping_interval > 0 ? svr->ping_interval : svr->idle_timeout);
+    if (nw_ses_send(ses, response, len) < 0)
         return;
     conn->opened = true;
     if (svr->type.on_open)

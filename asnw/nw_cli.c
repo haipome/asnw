@@ -220,8 +220,7 @@ static void on_help(nw_ses *ses, int argc, char *argv[])
     size_t size = 1;
     for (uint32_t i = 0; i < cli->cmd_count; ++i)
         size += width + 2 + (cli->cmds[i].help ? strlen(cli->cmds[i].help) : 0) + 1;
-    /* as one piece: a failed send closes the connection, and the next
-     * line would be sent to a session that is gone */
+    /* as one piece, not a send for every line */
     char *text = malloc(size);
     if (text == NULL)
         return;

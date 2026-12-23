@@ -99,6 +99,8 @@ typedef struct nw_ses {
      * peer_addr is the client its header told, or, after LOCAL and UNKNOWN
      * (the health checks of a load balancer), still the proxy itself */
     bool proxied;
+    /* why a send failed, until the session is closed for it */
+    int send_errno;
 
     /* event handlers, installed by nw_svr / nw_clt */
     int  (*on_accept)(struct nw_ses *ses, int sockfd, nw_addr *peer_addr);
@@ -126,12 +128,21 @@ typedef struct nw_ses {
  * dgram: sent to ses->peer_addr at once, never queued.
  *
  * return 0 if the data was sent or queued (it does not tell which).
- * return -1 on failure: the session is closed or shutting down
- * (nw_svr_shutdown), it is a client that is not connected yet (nothing
- * else happens then), the pending send list is full (buf_limit), or the
- * socket reported an error. in the last two cases the error handler has
- * run by then (on_error_msg), and for a connection that means it is closed
- * already: don't use ses after a -1.
+ * return -1 on failure:
+ *   - the session is closed or shutting down (nw_svr_shutdown), it is a
+ *     client that is not connected yet, or a send on it has failed before:
+ *     nothing else happens
+ *   - the pending send list is full (buf_limit), memory ran out, or the
+ *     socket reported an error: the connection is over. errno says why,
+ *     ENOBUFS in the first two cases. on_error_msg and on_close are called
+ *     from the loop, as soon as the callback this was called from has
+ *     returned, never from inside this call. so ses and its privdata are
+ *     good until then, and a walk through a list of your own that on_close
+ *     takes sessions out of is not disturbed. nothing more is received on
+ *     it. it may be closed at once instead (nw_svr_close, nw_clt_stop):
+ *     then on_error_msg is not called
+ *   - dgram: the datagram was not sent. on_error_msg is called, from inside
+ *     this call, and the session goes on
  */
 int nw_ses_send(nw_ses *ses, const void *data, size_t size);
 

@@ -118,8 +118,7 @@ nw_cli *nw_cli_of(nw_ses *ses);
 
 /* send formatted text to the one who typed the command. nothing is added:
  * end a line with \n yourself. nw_ses_send does the same for bytes that
- * are ready. return as nw_ses_send: 0, or -1 if it could not be sent, and
- * then don't use ses any more */
+ * are ready. return as nw_ses_send: 0, or -1 if it could not be sent */
 int nw_cli_printf(nw_ses *ses, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 # endif

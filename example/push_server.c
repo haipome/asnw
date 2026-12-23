@@ -134,10 +134,9 @@ static void on_hub_post(nw_ws_svr *worker, uint32_t index, const void *data, siz
     const char *plain = (const char *)(head + 1);
     const char *deflated = head->deflated_size ? plain + head->plain_size : NULL;
     struct topic *t = &topics[head->topic];
-    /* backwards: a send that fails closes that connection, and its
-     * on_close moves the last subscriber into its place, which has been
-     * sent to already */
-    for (uint32_t i = t->count; i-- > 0;)
+    /* a send that fails closes that connection, but not before this has
+     * returned: no on_close changes the list during the walk */
+    for (uint32_t i = 0; i < t->count; ++i)
         nw_ws_send_deflated(t->ses[i], false, plain, head->plain_size, deflated, head->deflated_size);
 }
 

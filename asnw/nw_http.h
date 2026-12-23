@@ -200,6 +200,14 @@ typedef struct nw_http_svr nw_http_svr;
  * held open wait for), call nw_hub_post on the hub field from any thread:
  * on_hub_post is then called once on every worker. see nw_hub_post in
  * nw_hub.h.
+ *
+ * these two are all the hub field is for. never call nw_hub_send or
+ * nw_hub_broadcast on it: they carry the responses of this module between
+ * the threads, and what they bring is taken for one without a check: bytes
+ * of your own would be read past their end and can overwrite the stack.
+ * the _raw forms send bytes this module knows nothing of, and the request
+ * stays unanswered for it. to answer from another thread there is
+ * nw_http_reply_id.
  */
 
 typedef struct nw_http_svr_cfg {
@@ -309,7 +317,8 @@ struct nw_http_svr {
     /* the Date header, rebuilt once a second */
     time_t date_time;
     char date[40];
-    /* with threads: the hub, NULL otherwise */
+    /* with threads: the hub, NULL otherwise. for nw_hub_run and
+     * nw_hub_post only, never to send with: see "several threads" */
     nw_hub *hub;
     /* in the server of a worker thread: the one nw_http_svr_create returned */
     struct nw_http_svr *front;

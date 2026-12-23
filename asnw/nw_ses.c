@@ -20,16 +20,18 @@
 static void libev_on_read_write_evt(struct ev_loop *loop, ev_io *watcher, int events);
 static void libev_on_accept_evt(struct ev_loop *loop, ev_io *watcher, int events);
 static void libev_on_connect_evt(struct ev_loop *loop, ev_io *watcher, int events);
+static void libev_on_send_failed_evt(struct ev_loop *loop, ev_io *watcher, int events);
 
 /* spare fd, see shed_connection(). one for the process, shared by the
  * threads */
 static int idle_fd = -1;
 static pthread_mutex_t idle_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* also when the watcher is not active: an event may have been fed to it
+ * (send_failed), and would come to whoever has the memory by then */
 static void watch_stop(nw_ses *ses)
 {
-    if (ev_is_active(&ses->ev))
-        ev_io_stop(ses->loop, &ses->ev);
+    ev_io_stop(ses->loop, &ses->ev);
 }
 
 /* messages held back while reading was paused are not in the socket, so
@@ -46,8 +48,7 @@ static void feed_held(nw_ses *ses)
  * has nothing more to say, watches for nothing, or for writable only */
 static void watch_read(nw_ses *ses)
 {
-    if (ev_is_active(&ses->ev))
-        ev_io_stop(ses->loop, &ses->ev);
+    watch_stop(ses);
     ev_io_init(&ses->ev, libev_on_read_write_evt, ses->sockfd, EV_READ);
     if (!ses->read_paused && !ses->peer_done)
         ev_io_start(ses->loop, &ses->ev);
@@ -56,8 +57,7 @@ static void watch_read(nw_ses *ses)
 
 static void watch_read_write(nw_ses *ses)
 {
-    if (ev_is_active(&ses->ev))
-        ev_io_stop(ses->loop, &ses->ev);
+    watch_stop(ses);
     ev_io_init(&ses->ev, libev_on_read_write_evt, ses->sockfd,
             ses->read_paused || ses->peer_done ? EV_WRITE : EV_READ | EV_WRITE);
     ev_io_start(ses->loop, &ses->ev);
@@ -91,6 +91,28 @@ static void report_errno(nw_ses *ses, const char *what)
     char errmsg[100];
     snprintf(errmsg, sizeof(errmsg), "%s error: %m", what);
     ses->on_error(ses, errmsg);
+}
+
+/* a send on a connection failed: it is over, but the caller of nw_ses_send
+ * may be in the middle of something, with the session and what belongs to
+ * it in its hands, or on a walk through sessions of its own. so nothing is
+ * called here: the watcher, of no use any more, brings an event as soon as
+ * the running callback has returned, and then the error is told and the
+ * session closed. until then it is only good for being closed: it has
+ * stopped reading, and does not send. return -1, errno set */
+static int send_failed(nw_ses *ses, int error)
+{
+    ses->send_errno = error;
+    watch_stop(ses);
+    ev_set_cb(&ses->ev, libev_on_send_failed_evt);
+    ev_feed_event(ses->loop, &ses->ev, EV_CUSTOM);
+    errno = error;
+    return -1;
+}
+
+static bool has_failed(nw_ses *ses)
+{
+    return ses->sockfd >= 0 && ev_cb(&ses->ev) == libev_on_send_failed_evt;
 }
 
 /* ask decode_pkg where the first message ends. an error is reported here,
@@ -220,7 +242,8 @@ static void on_peer_done(nw_ses *ses)
 /*
  * hand the complete messages in the read buffer of a stream session to
  * the application. return false if on_can_read has to stop there: the
- * session was closed, or its reading was paused by the callback.
+ * session was closed or is about to be (a send failed), or its reading was
+ * paused by the callback.
  */
 static bool stream_decode(nw_ses *ses)
 {
@@ -231,7 +254,7 @@ static bool stream_decode(nw_ses *ses)
             return false;
         } else if (ret > 0) {
             ses->on_recv_pkg(ses, ses->read_buf->data + ses->read_buf->rpos, ret);
-            if (!ses->read_buf)
+            if (!ses->read_buf || has_failed(ses))
                 return false;
             if (ses->closing) {
                 /* the callback shut the session down: the rest
@@ -319,7 +342,7 @@ static void read_stream(nw_ses *ses)
  * what is left at its end, not a full message, is dropped and said so. a
  * pause of reading takes effect at the next packet; a shutdown drops the
  * rest of this one, as on a stream. return false if a callback closed the
- * session
+ * session, or a send on it failed
  */
 static bool deliver_packet(nw_ses *ses, size_t size)
 {
@@ -336,7 +359,7 @@ static bool deliver_packet(nw_ses *ses, size_t size)
             return ses->read_buf != NULL;
         }
         ses->on_recv_pkg(ses, ses->read_buf->data + pos, ret);
-        if (!ses->read_buf)
+        if (!ses->read_buf || has_failed(ses))
             return false;
         if (ses->closing)
             return true;
@@ -484,8 +507,9 @@ static void read_packet(nw_ses *ses)
                 continue;
             }
             ses->on_recv_fd(ses, fd);
-            /* the callback may have closed this session */
-            if (!ses->read_buf)
+            /* the callback may have closed this session, or failed to
+             * send on it */
+            if (!ses->read_buf || has_failed(ses))
                 return;
         } else {
             if (ses->closing)
@@ -670,6 +694,18 @@ static void libev_on_connect_evt(struct ev_loop *loop, ev_io *watcher, int event
         on_can_connect(ses);
 }
 
+/* what send_failed put off. on_error closes the session */
+static void libev_on_send_failed_evt(struct ev_loop *loop, ev_io *watcher, int events)
+{
+    nw_ses *ses = (nw_ses *)watcher;
+    if (ses->send_errno == ENOBUFS) {
+        ses->on_error(ses, "no send buf");
+        return;
+    }
+    errno = ses->send_errno;
+    report_errno(ses, ses->sock_type == SOCK_STREAM ? "write" : "sendmsg");
+}
+
 /* a socket file is in the way: left by a run that is over, or does somebody
  * answer on it? only a refused connection makes it a leftover. taken, refused
  * for another reason, no fd to try with: it is not ours to remove. return 1
@@ -776,20 +812,18 @@ static int send_stream(nw_ses *ses, const void *data, size_t size)
     size_t nwrite = write_stream(ses, data, size);
     if (nwrite < size) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (nw_buf_list_write(ses->write_buf, data + nwrite, size - nwrite) != (size - nwrite)) {
-                ses->on_error(ses, "no send buf");
-                return -1;
-            }
+            if (nw_buf_list_write(ses->write_buf, data + nwrite, size - nwrite) != (size - nwrite))
+                return send_failed(ses, ENOBUFS);
             ses->write_pending += size - nwrite;
             watch_read_write(ses);
         } else {
-            report_errno(ses, "write");
-            return -1;
+            return send_failed(ses, errno);
         }
     }
     return 0;
 }
 
+/* a datagram that is not sent is told at once: nothing is closed for it */
 static int send_dgram(nw_ses *ses, const void *data, size_t size)
 {
     int ret = sendto(ses->sockfd, data, size, MSG_NOSIGNAL, NW_SOCKADDR(&ses->peer_addr), ses->peer_addr.addrlen);
@@ -805,15 +839,12 @@ static int send_packet(nw_ses *ses, const void *data, size_t size)
     int ret = write_packet(ses, data, size);
     if (ret < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (nw_buf_list_append(ses->write_buf, data, size) != size) {
-                ses->on_error(ses, "no send buf");
-                return -1;
-            }
+            if (nw_buf_list_append(ses->write_buf, data, size) != size)
+                return send_failed(ses, ENOBUFS);
             ses->write_pending += size;
             watch_read_write(ses);
         } else {
-            report_errno(ses, "sendmsg");
-            return -1;
+            return send_failed(ses, errno);
         }
     }
     return 0;
@@ -824,7 +855,7 @@ int nw_ses_send(nw_ses *ses, const void *data, size_t size)
     /* still connecting: the watcher waits for the answer of connect, a
      * send that queued would make it one that writes, and the answer
      * would never be told */
-    if (ses->sockfd < 0 || ses->closing || ev_cb(&ses->ev) == libev_on_connect_evt)
+    if (ses->sockfd < 0 || ses->closing || has_failed(ses) || ev_cb(&ses->ev) == libev_on_connect_evt)
         return -1;
 
     if (ses->write_buf->count > 0) {
@@ -835,10 +866,8 @@ int nw_ses_send(nw_ses *ses, const void *data, size_t size)
         } else {
             nwrite = nw_buf_list_append(ses->write_buf, data, size);
         }
-        if (nwrite != size) {
-            ses->on_error(ses, "no send buf");
-            return -1;
-        }
+        if (nwrite != size)
+            return send_failed(ses, ENOBUFS);
         ses->write_pending += size;
         return 0;
     }
@@ -860,7 +889,8 @@ size_t nw_ses_pending(nw_ses *ses)
 }
 
 /* is this a session that reads and writes data right now: not a listening
- * one, not one that is still connecting, not a closed one */
+ * one, not one that is still connecting, not a closed one, not one that a
+ * send failed on */
 static bool is_flowing(nw_ses *ses)
 {
     return ses->sockfd >= 0 && ev_cb(&ses->ev) == libev_on_read_write_evt;
@@ -890,7 +920,7 @@ int nw_ses_send_fd(nw_ses *ses, int fd)
     /* as nw_ses_send: nothing goes out of a session that is shutting down
      * or in on_close, and a caller that closes its fd after a 0 would
      * lose it */
-    if (ses->sockfd < 0 || ses->closing || ses->sock_type != SOCK_SEQPACKET)
+    if (ses->sockfd < 0 || ses->closing || has_failed(ses) || ses->sock_type != SOCK_SEQPACKET)
         return -1;
 
     struct msghdr msg;
@@ -933,7 +963,8 @@ int nw_ses_init(nw_ses *ses, struct ev_loop *loop, nw_buf_pool *pool, uint32_t b
 
 void nw_ses_shutdown(nw_ses *ses)
 {
-    if (ses->sockfd < 0 || ses->closing)
+    /* a send failed: there is nothing to wait for, it is closed right after */
+    if (ses->sockfd < 0 || ses->closing || has_failed(ses))
         return;
     ses->closing = true;
     if (ses->read_paused) {

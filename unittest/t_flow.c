@@ -38,7 +38,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         if (down == NULL)
             return;
         if (nw_ses_send(down, data, size) < 0) {
-            /* its queue was full: it is closed and gone */
+            /* its queue was full: it is closed after this */
             relay_overflow = true;
             return;
         }
