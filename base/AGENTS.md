@@ -162,8 +162,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    sending. `on_close` is called once per lost connection or failed
    attempt; the client goes on by itself: to the next server of its list
    at once, and after `reconnect_timeout` seconds when all of them have
-   failed. To stay closed, call `nw_clt_stop` in `on_close`. A datagram
-   client only ever uses the first server of its list.
+   failed. To stay closed, call `nw_clt_stop` in `on_close`. The list is
+   put in a random order by `nw_clt_create`: do not count on the first one
+   being tried first. A datagram client uses one of them and no other.
 
 10. **Release order.** Release what adds work before what does it: a hub
     or server before the `nw_job` its callbacks add to. A hub and the
@@ -298,8 +299,12 @@ them again without a new reason:
 - **`nw_clt` has no reconnect backoff, no idle timeout and no heartbeat.**
   Connections between services are few; heartbeats belong to the protocol
   above.
-- **`nw_clt` has no preference among its servers.** A lost connection
-  sends it on to the next one of the list, not back to the first.
+- **`nw_clt` has no preference among its servers**, and no option for one:
+  their order is random, so that the clients of a service spread over them,
+  and a lost connection sends the client on to the next one, not back to
+  the one before. Which server gets which request is not its concern: it
+  is one connection. A program that needs that has a client for each server
+  and chooses among them.
 - **`reuse_port` is off by default**, so that a second server started by
   mistake fails to bind. It is a switch of the cfg, which every program
   sets to 0 first, not of each bind.

@@ -30,15 +30,19 @@
  * several servers
  *
  * the cfg holds a list of servers that can stand in for each other, one
- * or more. they have their turn one after the other, round and round: the
- * client connects to the first; when that fails, or when the connection
- * is lost later, it goes on to the next one at once, and after the last
- * one to the first again. a server that can't be reached is reported
- * through on_error_msg, and that is all. only when every server of the
- * list has failed, one after the other, has the attempt failed: on_connect
- * with false, on_close, and reconnect_timeout seconds later the client
- * goes on where it stopped. the order of the list is the order of the
- * attempts, the client has no preference of its own.
+ * or more. nw_clt_create puts them in a random order, so that many clients
+ * with the same list spread over the servers, and those of a server that
+ * fails over the others. one that is in the list twice gets twice as many.
+ *
+ * they have their turn one after the other, round and round: the client
+ * connects to the first; when that fails, or when the connection is lost
+ * later, it goes on to the next one at once, and after the last one to the
+ * first again. a server that can't be reached is reported through
+ * on_error_msg, and that is all. only when every server of the list has
+ * failed, one after the other, has the attempt failed: on_connect with
+ * false, on_close, and reconnect_timeout seconds later the client goes on
+ * where it stopped. no server is preferred to another: a standby
+ * that is not to be used yet stays out of the list, or does not listen.
  *
  * a server given by name
  *
@@ -47,7 +51,8 @@
  * name is looked up by nw_dns, off the loop thread, each time its turn
  * comes: a client follows its server when the name moves to another
  * address. a name with several addresses has them tried one by one within
- * its turn, in the order the system gives them, and has failed when the
+ * its turn, in a random order too (but ipv4 and ipv6 are not mixed: the
+ * kind that the system gives first is tried first), and has failed when the
  * last of them has; a name that can't be resolved has failed as well. the
  * callbacks see the address in use in ses->peer_addr.
  *
@@ -62,15 +67,16 @@
  * dgram clients
  *
  * there is no connection, and so nothing that could fail and make the
- * client go on to another server: it uses the first entry of the list and
- * no other. it is usable right after nw_clt_start, on_connect is not
- * called (and on_close only by nw_clt_stop), and nothing tells whether the
- * server is there. if that entry is a name, the name is looked up once,
- * when the client is started: the client can't send before the lookup is
- * done, on_connect(true) tells when, and it sends to the first address of
- * the name until nw_clt_start is called again, wherever the name points by
- * then. a lookup that fails is reported through on_error_msg only, and
- * repeated reconnect_timeout later.
+ * client go on to another server: it uses the entry of the list that the
+ * random order puts first, and no other. it is usable right after
+ * nw_clt_start, on_connect is not called (and on_close only by
+ * nw_clt_stop), and nothing tells whether the server is there. if that
+ * entry is a name, the name is looked up once, when the client is started:
+ * the client can't send before the lookup is done, on_connect(true) tells
+ * when, and it sends to the first address the system gave for the name
+ * until nw_clt_start is called again, wherever the name points by then. a
+ * lookup that fails is reported through on_error_msg only, and repeated
+ * reconnect_timeout later.
  * udp datagrams arriving from any other address than the one it sends to
  * are dropped, unless that is a broadcast, multicast or wildcard address.
  * a unix dgram client binds a socket file of its own under /tmp so that
@@ -80,7 +86,7 @@
 typedef struct nw_clt_cfg {
     /* number of entries in addrs, at least 1 */
     uint32_t addr_count;
-    /* the servers, in the order they have their turn: addresses, and for
+    /* the servers, in any order, see "several servers": addresses, and for
      * tcp and udp names of hosts as well, both as nw_sock_addr_parse gives
      * them. copied by nw_clt_create */
     nw_addr *addrs;
@@ -186,9 +192,10 @@ typedef struct nw_clt {
     bool on_connect_called;
     /* a unix dgram client binds a private socket file, removed on close */
     bool local_path_bound;
-    /* the servers of the cfg. addr_next is the one whose turn comes next,
-     * addr_curr the one that has it, addr_failed counts those that have
-     * failed one after the other since the last connection */
+    /* the servers of the cfg, in the order in which they have their turn.
+     * addr_next is the one whose turn comes next, addr_curr the one that
+     * has it, addr_failed counts those that have failed one after the
+     * other since the last connection */
     nw_addr *addrs;
     uint32_t addr_count;
     uint32_t addr_next;
@@ -222,8 +229,7 @@ nw_clt *nw_clt_create(nw_clt_cfg *cfg, nw_clt_type *type, void *privdata);
 
 /* start the client: begin to connect (stream, seqpacket) or get ready to
  * send (dgram). on a client that is already started it drops the current
- * connection, without a call to on_close, and starts over. the first
- * start begins with the first server; a later one goes on with the server
+ * connection, without a call to on_close, and starts over: with the server
  * whose turn is next, like the client itself does.
  * it returns 0: the client is under way. an attempt that fails on the
  * spot, even one that could not get a socket or start a lookup (out of

@@ -8,15 +8,17 @@
 # include <errno.h>
 # include <time.h>
 # include <unistd.h>
+# include <sys/random.h>
 
 # include "nw_clt.h"
 
 /*
- * the servers of a client are the entries of clt->addrs, which have their
- * turn one after the other, round and round: addr_next is the one whose
- * turn comes next, addr_curr the one that has it. an entry that is a name
- * is looked up when its turn comes, and its turn lasts until the addresses
- * the lookup gave (resolved) have all been tried.
+ * the servers of a client are the entries of clt->addrs, put in a random
+ * order by nw_clt_create. they have their turn one after the other, round
+ * and round: addr_next is the one whose turn comes next, addr_curr the one
+ * that has it. an entry that is a name is looked up when its turn comes,
+ * and its turn lasts until the addresses the lookup gave (resolved) have
+ * all been tried.
  *
  * the states of a client, and what tells them apart:
  *
@@ -52,7 +54,7 @@
  *
  * a dgram client has no connecting state: it is connected as soon as it
  * has a socket, an error does not close it, and it stays with the first
- * of its servers.
+ * of clt->addrs.
  *
  * the application may stop or start the client from inside a callback,
  * and the code after the callback has to notice:
@@ -97,6 +99,36 @@ static void generate_local_path(char *path, size_t size)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     snprintf(path, size, "%s/asnw_dgram_%d_%u_%09ld.sock", P_tmpdir, (int)getpid(), seq, (long)ts.tv_nsec);
+}
+
+/* put servers in a random order. that is what spreads the clients of a
+ * service over its servers, and those of a server that fails over the
+ * others. they stay as they are if the system has no random bytes to give.
+ * does not touch the application's rand() state */
+static void shuffle(nw_addr *addrs, uint32_t count)
+{
+    for (uint32_t i = count; i > 1; --i) {
+        uint32_t r;
+        if (getrandom(&r, sizeof(r), GRND_NONBLOCK) != (ssize_t)sizeof(r))
+            return;
+        uint32_t j = r % i;
+        nw_addr tmp = addrs[j];
+        addrs[j] = addrs[i - 1];
+        addrs[i - 1] = tmp;
+    }
+}
+
+/* the same for the addresses of a name, but ipv4 and ipv6 are not mixed:
+ * the system has put first the kind that it can reach */
+static void shuffle_resolved(nw_addr *addrs, uint32_t count)
+{
+    uint32_t start = 0;
+    for (uint32_t i = 1; i <= count; ++i) {
+        if (i == count || addrs[i].family != addrs[start].family) {
+            shuffle(addrs + start, i - start);
+            start = i;
+        }
+    }
 }
 
 static void reconnect_later(nw_clt *clt, double delay);
@@ -295,6 +327,7 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
         return;
     }
     memcpy(copy, addrs, count * sizeof(nw_addr));
+    shuffle_resolved(copy, count);
     clt->resolved = copy;
     clt->resolved_count = count;
     clt->resolved_next = 0;
@@ -408,6 +441,7 @@ nw_clt *nw_clt_create(nw_clt_cfg *cfg, nw_clt_type *type, void *privdata)
     }
     memcpy(clt->addrs, cfg->addrs, cfg->addr_count * sizeof(nw_addr));
     clt->addr_count = cfg->addr_count;
+    shuffle(clt->addrs, clt->addr_count);
     if (clt->addrs[0].family != NW_SOCK_AF_NAME) {
         /* known before the client is started, for whoever reads it */
         local_addr->family = clt->addrs[0].family;

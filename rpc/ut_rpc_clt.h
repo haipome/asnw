@@ -12,8 +12,9 @@
 /*
  * rpc_clt keeps a connection to one of several equivalent servers, the
  * way a nw_clt does (see nw_clt.h): they have their turn one after the
- * other, each may be an address or the name of a host, and the client
- * waits reconnect_timeout only when all of them have failed. heartbeats
+ * other, in a random order, each may be an address or the name of a host,
+ * and the client waits reconnect_timeout only when all of them have failed.
+ * many clients with the same list thus spread over the servers. heartbeats
  * are sent automatically (see ut_rpc.h), and a server that does not
  * answer them within heartbeat_timeout is left for the next one: other
  * packets from it don't count.

@@ -121,7 +121,18 @@ UT_UNUSED static nw_svr *ut_svr(const char *cfg_str, nw_svr_type *type, uint32_t
     return svr;
 }
 
-/* a client with several servers, which have their turn in this order */
+/* nw_clt puts its servers in a random order. a test that is about what
+ * follows from an order has this once, outside any function: the library
+ * then gets no random bytes, and the servers stay in the order given.
+ * t_clt_shuffle is the test of the random one */
+# define UT_FIXED_ORDER \
+ssize_t getrandom(void *buf, size_t size, unsigned int flags) \
+{ \
+    errno = EAGAIN; \
+    return -1; \
+}
+
+/* a client with several servers */
 UT_UNUSED static nw_clt *ut_clt_list(const char **cfg_strs, int count, nw_clt_type *type, uint32_t max_pkg_size, double reconnect, void *privdata)
 {
     nw_addr addrs[16];

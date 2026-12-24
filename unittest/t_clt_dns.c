@@ -14,6 +14,8 @@
 # include "common.h"
 # include "nw_dns.h"
 
+UT_FIXED_ORDER
+
 # define IP(n) (0x7f000000u + (n))
 
 /* what the names mean. read on the resolver threads */

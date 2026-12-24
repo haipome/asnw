@@ -237,7 +237,7 @@ There is no password: listen on 127.0.0.1 or on a unix socket, never on an addre
 
 ### Clients
 
-- **A list of servers.** A `nw_clt` takes one server or several, by address or by name, and goes on to the next when one fails. When all of them have failed it waits `reconnect_timeout` seconds and starts again. To stay closed, call `nw_clt_stop` in `on_close`.
+- **A list of servers.** A `nw_clt` takes one server or several, by address or by name, and goes on to the next when one fails. The order is random for each client, so that many clients spread over the servers. When all of them have failed it waits `reconnect_timeout` seconds and starts again. To stay closed, call `nw_clt_stop` in `on_close`.
 - **It may not be connected**: check `nw_clt_connected` before sending, or send from `on_connect`.
 
 ### Logging

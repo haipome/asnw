@@ -9,6 +9,8 @@
  */
 # include "common.h"
 
+UT_FIXED_ORDER
+
 # define SERVERS 3
 
 static nw_svr *svrs[SERVERS];

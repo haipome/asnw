@@ -19,6 +19,8 @@
 # include "ut_rpc_clt.h"
 # include "ut_crc32.h"
 
+UT_FIXED_ORDER
+
 static int connect_ok;
 static int connect_fail;
 static int closes;
