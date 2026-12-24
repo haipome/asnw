@@ -17,6 +17,14 @@
 
 # include "nw_ses.h"
 
+/* a session reads this often in one turn of the loop at most, then the
+ * others have their turn, and the timers: a peer that sends faster than its
+ * messages are dealt with would keep the loop for itself else. what is left
+ * in the socket brings the next event. a stream fills its buf with each
+ * read, many messages maybe; the others read one packet */
+# define READ_ROUNDS    4
+# define READ_PACKETS   64
+
 static void libev_on_read_write_evt(struct ev_loop *loop, ev_io *watcher, int events);
 static void libev_on_accept_evt(struct ev_loop *loop, ev_io *watcher, int events);
 static void libev_on_connect_evt(struct ev_loop *loop, ev_io *watcher, int events);
@@ -299,7 +307,7 @@ static void read_stream(nw_ses *ses)
         if (!stream_decode(ses))
             return;
     }
-    while (true) {
+    for (int i = 0; i < READ_ROUNDS; ++i) {
         size_t want = nw_buf_avail(ses->read_buf);
         int ret = read(ses->sockfd, ses->read_buf->data + ses->read_buf->wpos, want);
         if (ret < 0) {
@@ -372,7 +380,7 @@ static bool deliver_packet(nw_ses *ses, size_t size)
 /* every datagram is a message, several, or nothing */
 static void read_dgram(nw_ses *ses)
 {
-    while (true) {
+    for (int i = 0; i < READ_PACKETS; ++i) {
         /* paused by the callback: the rest stays in the kernel */
         if (ses->read_paused)
             break;
@@ -466,7 +474,7 @@ static bool peer_has_ended(nw_ses *ses)
 /* every packet is a message, or a file descriptor that comes along */
 static void read_packet(nw_ses *ses)
 {
-    while (true) {
+    for (int i = 0; i < READ_PACKETS; ++i) {
         if (ses->read_paused)
             break;
         struct msghdr msg;
