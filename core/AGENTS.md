@@ -435,7 +435,7 @@ README shows what there is and what to know first.
 
 Things the code depends on that are easy to break:
 
-- `asnw/` includes nothing of `http/`, and builds without it and without
+- `core/` includes nothing of `http/`, and builds without it and without
   zlib and libcurl. What a protocol needs goes into the protocol's own
   directory. In `http/`, what two modules need is in `nw_http`, once, and
   it needs nothing but libc.

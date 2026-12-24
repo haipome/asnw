@@ -9,11 +9,11 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 - **No dependency but libev.** HTTP and WebSocket, a library of their own on top, also need zlib and libcurl.
 - **No TLS, by design.** Only the HTTP client has it, from libcurl. For the rest put something in front that does it (nginx, haproxy, stunnel ...).
 
-**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [asnw/AGENTS.md](asnw/AGENTS.md) has the rules that are easy to get wrong and the design decisions, written for AI agents and useful to people too.
+**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [core/AGENTS.md](core/AGENTS.md) has the rules that are easy to get wrong and the design decisions, written for AI agents and useful to people too.
 
 ## What is in it
 
-`asnw/`, the library itself:
+`core/`, the library itself, `libasnw.a`:
 
 | Module | What it is for |
 |--------|----------------|
@@ -70,11 +70,11 @@ What a program links:
 
 | It uses | Include path | Link with |
 |---------|--------------|-----------|
-| the library | `asnw/` | `-lasnw -lev -lpthread` |
-| HTTP or WebSocket | `asnw/ http/` | `-lnwhttp -lasnw -lev -lpthread -lz`, and `-lcurl` for `nw_http_clt` |
-| a client | `asnw/ clients/` | `-las_redis -lasnw -lhiredis -lev -lpthread` |
+| the library | `core/` | `-lasnw -lev -lpthread` |
+| HTTP or WebSocket | `core/ http/` | `-lnwhttp -lasnw -lev -lpthread -lz`, and `-lcurl` for `nw_http_clt` |
+| a client | `core/ clients/` | `-las_redis -lasnw -lhiredis -lev -lpthread` |
 
-`asnw/` can be copied into another project as it is: its own makefile builds an optimized `libasnw.a`. `http/makefile` does the same for `libnwhttp.a`, with `asnw/` next to it.
+`core/` can be copied into another project as it is, under any name: its own makefile builds an optimized `libasnw.a`. `http/makefile` does the same for `libnwhttp.a`, with `core/` next to it.
 
 ## A server in 40 lines
 

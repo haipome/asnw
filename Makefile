@@ -26,7 +26,7 @@ VARIANT ?= debug
 CC      ?= gcc
 B       := build/$(VARIANT)
 
-CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Ihttp -Irpc -Iclients
+CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Icore -Ihttp -Irpc -Iclients
 CFLAGS_debug   := -O0
 CFLAGS_release := -O2
 CFLAGS_asan    := -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -44,7 +44,7 @@ CFLAGS  := $(CFLAGS_COMMON) $(CFLAGS_$(VARIANT))
 LDFLAGS := $(LDFLAGS_$(VARIANT))
 LDLIBS  := -lev -lpthread -lz
 
-LIB_SRC := $(wildcard asnw/*.c)
+LIB_SRC := $(wildcard core/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))
 LIB     := $(B)/libasnw.a
 
@@ -188,8 +188,8 @@ coverage:
 	@unittest/coverage.sh build/cov
 
 lint:
-	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Iasnw $(HTTP_CFLAGS) -fsyntax-only $(LIB_SRC) $(HTTP_SRC)
-	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw http rpc
+	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Icore $(HTTP_CFLAGS) -fsyntax-only $(LIB_SRC) $(HTTP_SRC)
+	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr core http rpc
 
 clean:
 	rm -rf build
