@@ -207,9 +207,11 @@ int nw_ws_clt_start(nw_ws_clt *ws);
 void nw_ws_clt_stop(nw_ws_clt *ws);
 
 /* send a message, compressed if deflate was agreed on and it is worth it.
- * return 0, or -1 if the connection is not open (between on_open and
- * on_close), the message is bigger than max_message_size, or it can't be
- * queued */
+ * return 0 if it was sent or queued. return -1 if the connection is not
+ * open (between on_open and on_close), the message is bigger than
+ * max_message_size, memory ran out, or sending failed (the socket broke):
+ * the connection is over in the last case, and on_close is called once the
+ * running callback has returned, see nw_ses_send */
 int nw_ws_clt_send_text(nw_ws_clt *ws, const char *text);
 int nw_ws_clt_send_binary(nw_ws_clt *ws, const void *data, size_t size);
 

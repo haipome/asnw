@@ -74,7 +74,7 @@ static bool is_auto_header(nw_http_header *header)
 }
 
 /* send a response on a connection and decide what becomes of it. the
- * session may be closed when this returns */
+ * session is not closed in here: that comes later, from the loop */
 static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_response *rsp, bool keep_alive)
 {
     const char *reason = rsp->reason ? rsp->reason : nw_http_status_text(rsp->status);

@@ -399,8 +399,8 @@ int nw_ws_broadcast_deflated(nw_ws_svr *svr, bool binary, const void *plain, siz
  * NW_WS_CLOSE_...) and an optional reason (NULL for none, at most 123
  * bytes are sent) goes out, then the connection is closed once the client
  * has answered or after a short wait. on_close is called when it is
- * actually closed. a connection that has not finished the handshake is
- * closed at once.
+ * actually closed, never from inside this call. a connection that has not
+ * finished the handshake is closed at once.
  */
 void nw_ws_close(nw_ses *ses, uint16_t code, const char *reason);
 

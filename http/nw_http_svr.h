@@ -269,8 +269,10 @@ nw_http_svr *nw_http_svr_of(nw_ses *ses);
  * has no request waiting for an answer (it was answered already), a header
  * holds a line break, or sending failed.
  *
- * the connection may be closed by the time this returns (the client did
- * not ask for keep-alive, rsp->close, an error): don't use ses afterwards.
+ * the connection is never closed from inside this call. where it ends with
+ * this response (the client did not ask for keep-alive, rsp->close) or
+ * because sending failed, that happens later, from the loop, with on_close:
+ * ses is good until the running callback has returned.
  */
 int nw_http_reply(nw_ses *ses, nw_http_response *rsp);
 
