@@ -430,7 +430,8 @@ sanitizer report is a failure even when the test itself passes. All of
 the tests in every mode take a long time; that run is for when it is
 asked for, not for every change. A fix comes with a test in
 `unittest/t_*.c` that fails without it; a new module comes with tests and
-a paragraph in `README.md`.
+a line in `README.md`. The details go into the header, not there: the
+README shows what there is and what to know first.
 
 Things the code depends on that are easy to break:
 
