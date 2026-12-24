@@ -13,6 +13,7 @@
 
 # include "nw_clt.h"
 # include "nw_timer.h"
+# include "nw_http.h"
 
 /*
  * a client keeps one connection to the server of its url, on the loop of the

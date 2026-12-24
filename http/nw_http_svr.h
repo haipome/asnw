@@ -20,6 +20,7 @@
 # include "nw_svr.h"
 # include "nw_hub.h"
 # include "nw_timer.h"
+# include "nw_http.h"
 
 /*
  * nw_http_svr is a http server: it receives requests on its tcp or unix
@@ -73,95 +74,6 @@
  * line ends, white space before the colon, folded header lines ...) are
  * refused with 400 and the connection is closed, never repaired.
  */
-
-/* a header. in a request both are '\0' terminated strings that lie in
- * the read buffer of the connection */
-typedef struct nw_http_header {
-    char *name;
-    char *value;
-} nw_http_header;
-
-/* a request or a response can carry this many headers */
-# define NW_HTTP_MAX_HEADERS 64
-
-typedef struct nw_http_request {
-    /* as sent: GET, POST ... (case sensitive) */
-    char *method;
-    /* the part of the target before '?', percent decoded. it is NOT
-     * normalized: check for ".." yourself before mapping it to a file */
-    char *path;
-    /* the part after '?', as sent (see nw_http_url_decode). empty if none */
-    char *query;
-    /* 1 for HTTP/1.1, 0 for HTTP/1.0 */
-    int version_minor;
-    /* does the client want the connection kept open after the response */
-    bool keep_alive;
-    /* the headers in the order they were sent, see nw_http_get_header */
-    uint32_t header_count;
-    nw_http_header headers[NW_HTTP_MAX_HEADERS];
-    /* the body, already de-chunked. NOT '\0' terminated, use body_size.
-     * body_size is 0 if there is none */
-    void *body;
-    size_t body_size;
-} nw_http_request;
-
-typedef struct nw_http_response {
-    /* 200, 404 ... */
-    int status;
-    /* the text after the status code, NULL for the standard one */
-    const char *reason;
-    /* set to close the connection after this response even if the client
-     * asked for keep-alive */
-    bool close;
-    /* your headers, see nw_http_add_header. Content-Length, Connection and
-     * Date are added for you (a Date of your own replaces the automatic
-     * one; Content-Length, Connection and Transfer-Encoding of your own
-     * are ignored) */
-    uint32_t header_count;
-    nw_http_header headers[NW_HTTP_MAX_HEADERS];
-    /* the body, may be NULL when body_size is 0 */
-    const void *body;
-    size_t body_size;
-} nw_http_response;
-
-/*
- * request helpers
- */
-
-/* the value of a header, by name, case insensitive. NULL if the request
- * does not have it. if it was sent several times this is the first one,
- * walk req->headers with nw_http_header_is to get them all */
-char *nw_http_get_header(nw_http_request *req, const char *name);
-
-/* is this header called `name`, case insensitive */
-bool nw_http_header_is(nw_http_header *header, const char *name);
-
-/* percent decode size bytes of data in place ("%41" -> "A"; with plus_as_space
- * also "+" -> " ", as in query strings and form bodies). the result is
- * '\0' terminated if it got shorter. return the new length, or -1 if data
- * holds a broken escape */
-int nw_http_url_decode(char *data, size_t size, bool plus_as_space);
-
-/*
- * parse one complete request (head and body) of `size` bytes, in place.
- * this is what the server uses, exposed for tests and other transports.
- * return 0 and fill req, whose strings point into data; or the status code
- * the request deserves: 400, 431 (more than NW_HTTP_MAX_HEADERS headers),
- * 501 (a transfer encoding other than chunked), 505 (not HTTP/1.x)
- */
-int nw_http_parse_request(char *data, size_t size, nw_http_request *req);
-
-/*
- * response helpers
- */
-
-/* add a header to a response. name and value are NOT copied: they have to
- * stay valid until the response is sent. return 0, or -1 if the response
- * is full */
-int nw_http_add_header(nw_http_response *rsp, const char *name, const char *value);
-
-/* the standard text of a status code: 404 -> "Not Found" */
-const char *nw_http_status_text(int status);
 
 /*
  * server

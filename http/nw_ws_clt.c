@@ -25,132 +25,12 @@
 /* a frame header: 2 bytes, 8 more for the length, 4 for the mask */
 # define FRAME_HEADER_MAX       14
 
-# define OP_CONTINUATION 0x0
-# define OP_TEXT         0x1
-# define OP_BINARY       0x2
-# define OP_CLOSE        0x8
-# define OP_PING         0x9
-# define OP_PONG         0xA
-# define FIN             0x80
-# define RSV1            0x40
-# define CLOSE_NONE      1005
-# define CLOSE_ABNORMAL  1006
-# define CLOSE_PROTOCOL  1002
-# define CLOSE_TOO_BIG   1009
-
 enum { CLOSED, HANDSHAKE, OPEN, CLOSING };
 
 
 /*
- * the handshake needs base64(sha1(key + guid)), as nw_ws_svr.c does
- */
-
-static uint32_t rol32(uint32_t value, int bits)
-{
-    return (value << bits) | (value >> (32 - bits));
-}
-
-static void sha1_block(uint32_t state[5], const uint8_t block[64])
-{
-    uint32_t w[80];
-    for (int i = 0; i < 16; ++i) {
-        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
-            ((uint32_t)block[i * 4 + 2] << 8) | block[i * 4 + 3];
-    }
-    for (int i = 16; i < 80; ++i)
-        w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
-    for (int i = 0; i < 80; ++i) {
-        uint32_t f, k;
-        if (i < 20) {
-            f = (b & c) | (~b & d);
-            k = 0x5A827999;
-        } else if (i < 40) {
-            f = b ^ c ^ d;
-            k = 0x6ED9EBA1;
-        } else if (i < 60) {
-            f = (b & c) | (b & d) | (c & d);
-            k = 0x8F1BBCDC;
-        } else {
-            f = b ^ c ^ d;
-            k = 0xCA62C1D6;
-        }
-        uint32_t temp = rol32(a, 5) + f + e + k + w[i];
-        e = d;
-        d = c;
-        c = rol32(b, 30);
-        b = a;
-        a = temp;
-    }
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-}
-
-static void sha1(const void *data, size_t size, uint8_t digest[20])
-{
-    uint32_t state[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
-    const uint8_t *p = data;
-    size_t left = size;
-    for (; left >= 64; left -= 64, p += 64)
-        sha1_block(state, p);
-    uint8_t tail[128];
-    size_t tail_size = left < 56 ? 64 : 128;
-    memset(tail, 0, sizeof(tail));
-    memcpy(tail, p, left);
-    tail[left] = 0x80;
-    uint64_t bits = (uint64_t)size * 8;
-    for (int i = 0; i < 8; ++i)
-        tail[tail_size - 1 - i] = (uint8_t)(bits >> (i * 8));
-    sha1_block(state, tail);
-    if (tail_size == 128)
-        sha1_block(state, tail + 64);
-    for (int i = 0; i < 5; ++i) {
-        digest[i * 4] = (uint8_t)(state[i] >> 24);
-        digest[i * 4 + 1] = (uint8_t)(state[i] >> 16);
-        digest[i * 4 + 2] = (uint8_t)(state[i] >> 8);
-        digest[i * 4 + 3] = (uint8_t)state[i];
-    }
-}
-
-static void base64_encode(const uint8_t *data, size_t size, char *out)
-{
-    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t pos = 0;
-    for (size_t i = 0; i < size; i += 3) {
-        uint32_t n = (uint32_t)data[i] << 16;
-        if (i + 1 < size)
-            n |= (uint32_t)data[i + 1] << 8;
-        if (i + 2 < size)
-            n |= data[i + 2];
-        out[pos++] = table[(n >> 18) & 63];
-        out[pos++] = table[(n >> 12) & 63];
-        out[pos++] = i + 1 < size ? table[(n >> 6) & 63] : '=';
-        out[pos++] = i + 2 < size ? table[n & 63] : '=';
-    }
-    out[pos] = '\0';
-}
-
-/*
  * buffers and randomness
  */
-
-static bool reserve(uint8_t **buf, size_t *cap, size_t size)
-{
-    if (*cap >= size)
-        return true;
-    size_t want = *cap ? *cap : 4096;
-    while (want < size)
-        want *= 2;
-    uint8_t *p = realloc(*buf, want);
-    if (p == NULL)
-        return false;
-    *buf = p;
-    *cap = want;
-    return true;
-}
 
 /* bytes for masks and keys, from getrandom, a pool at a time */
 static bool random_bytes(nw_ws_clt *ws, uint8_t *out, size_t size)
@@ -181,7 +61,7 @@ static void report(nw_ws_clt *ws, const char *fmt, const char *detail)
 /* one frame, final, masked. first is FIN, RSV1 and the opcode */
 static int send_frame(nw_ws_clt *ws, uint8_t first, const void *data, size_t size)
 {
-    if (!reserve(&ws->send.out, &ws->send.out_cap, FRAME_HEADER_MAX + size))
+    if (!nw_ws_reserve(&ws->send.out, &ws->send.out_cap, FRAME_HEADER_MAX + size))
         return -1;
     uint8_t *p = ws->send.out;
     size_t n = 0;
@@ -219,7 +99,7 @@ static ssize_t deflate_message(nw_ws_clt *ws, const void *data, size_t size)
             return -1;
         ws->deflate.deflater_ready = true;
     }
-    if (!reserve(&ws->send.deflated, &ws->send.deflated_cap, deflateBound(zs, size) + 16))
+    if (!nw_ws_reserve(&ws->send.deflated, &ws->send.deflated_cap, deflateBound(zs, size) + 16))
         return -1;
     zs->next_in = (Bytef *)data;
     zs->avail_in = (uInt)size;
@@ -241,16 +121,16 @@ static int send_message(nw_ws_clt *ws, uint8_t opcode, const void *data, size_t 
     if (ws->deflate.agreed && size >= DEFLATE_MIN_SIZE) {
         ssize_t n = deflate_message(ws, data, size);
         if (n >= 0 && (size_t)n < size)
-            return send_frame(ws, FIN | RSV1 | opcode, ws->send.deflated, n);
+            return send_frame(ws, NW_WS_FIN | NW_WS_RSV1 | opcode, ws->send.deflated, n);
     }
-    return send_frame(ws, FIN | opcode, data, size);
+    return send_frame(ws, NW_WS_FIN | opcode, data, size);
 }
 
 static void send_close(nw_ws_clt *ws, int code, const char *reason)
 {
     uint8_t payload[125];
     size_t n = 0;
-    if (code != CLOSE_NONE) {
+    if (code != NW_WS_CLOSE_NO_STATUS) {
         payload[n++] = (uint8_t)(code >> 8);
         payload[n++] = (uint8_t)code;
         size_t len = reason ? strlen(reason) : 0;
@@ -260,7 +140,7 @@ static void send_close(nw_ws_clt *ws, int code, const char *reason)
             memcpy(payload + n, reason, len);
         n += len;
     }
-    send_frame(ws, FIN | OP_CLOSE, payload, n);
+    send_frame(ws, NW_WS_FIN | NW_WS_OP_CLOSE, payload, n);
 }
 
 /*
@@ -306,7 +186,7 @@ static void on_ping(nw_timer *timer, void *privdata)
         fail(ws, "%s", "the server said nothing in time");
         return;
     }
-    send_frame(ws, FIN | OP_PING, NULL, 0);
+    send_frame(ws, NW_WS_FIN | NW_WS_OP_PING, NULL, 0);
 }
 
 static void timer_start(nw_ws_clt *ws, double seconds, nw_timer_callback callback)
@@ -327,12 +207,8 @@ static void on_connect(nw_ses *ses, bool result)
         fail(ws, "handshake: %s", "no random bytes");
         return;
     }
-    base64_encode(raw, sizeof(raw), key);
-    char input[96];
-    uint8_t digest[20];
-    int len = snprintf(input, sizeof(input), "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
-    sha1(input, len, digest);
-    base64_encode(digest, sizeof(digest), ws->handshake.accept);
+    nw_http_base64_encode(raw, sizeof(raw), key);
+    nw_ws_accept_key(key, ws->handshake.accept);
 
     char head[8192];
     size_t n = 0;
@@ -370,7 +246,7 @@ static void on_close(nw_ses *ses)
     nw_timer_stop(&ws->life.ping_timer);
     nw_timer_stop(&ws->life.timer);
     bool was_open = ws->life.opened;
-    int code = ws->close.code ? ws->close.code : CLOSE_ABNORMAL;
+    int code = ws->close.code ? ws->close.code : NW_WS_CLOSE_ABNORMAL;
     char reason[sizeof(ws->close.reason)];
     snprintf(reason, sizeof(reason), "%s", ws->close.reason);
     ws->life.opened = false;
@@ -407,26 +283,6 @@ static void on_close(nw_ses *ses)
 static void on_error_msg(nw_ses *ses, const char *msg)
 {
     report(ses->privdata, "%s", msg);
-}
-
-/* is token in a list of them, "a, b, c", case aside */
-static bool has_token(const char *value, const char *token)
-{
-    size_t len = strlen(token);
-    for (const char *p = value; *p; ) {
-        while (*p == ' ' || *p == '\t' || *p == ',')
-            ++p;
-        const char *end = p;
-        while (*end && *end != ',')
-            ++end;
-        const char *last = end;
-        while (last > p && (last[-1] == ' ' || last[-1] == '\t'))
-            --last;
-        if ((size_t)(last - p) == len && strncasecmp(p, token, len) == 0)
-            return true;
-        p = end;
-    }
-    return false;
 }
 
 /* the parameters of permessage-deflate in the answer */
@@ -483,9 +339,9 @@ static void on_handshake(nw_ws_clt *ws, char *head)
         while (vlen > 0 && (value[vlen - 1] == ' ' || value[vlen - 1] == '\t'))
             value[--vlen] = 0;
         if (strcasecmp(line, "Upgrade") == 0)
-            upgrade |= has_token(value, "websocket");
+            upgrade |= nw_http_has_token(value, "websocket");
         else if (strcasecmp(line, "Connection") == 0)
-            connection |= has_token(value, "upgrade");
+            connection |= nw_http_has_token(value, "upgrade");
         else if (strcasecmp(line, "Sec-WebSocket-Accept") == 0)
             accept = strcmp(value, ws->handshake.accept) == 0;
         else if (strcasecmp(line, "Sec-WebSocket-Protocol") == 0)
@@ -548,15 +404,17 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     if (max < 2)
         return 0;
     uint8_t opcode = p[0] & 0x0f;
-    bool fin = (p[0] & FIN) != 0;
-    bool control = opcode >= OP_CLOSE;
+    bool fin = (p[0] & NW_WS_FIN) != 0;
+    bool control = opcode >= NW_WS_OP_CLOSE;
     uint64_t size = p[1] & 0x7f;
     uint32_t header = 2;
     /* a server never masks; RSV1 only on the first frame of a compressed
      * message; the other reserved bits never; a control frame is short and
      * whole */
-    if ((p[1] & 0x80) || (p[0] & 0x30) || ((p[0] & RSV1) && (!ws->deflate.agreed || control || opcode == OP_CONTINUATION)) ||
-            (opcode > OP_BINARY && opcode < OP_CLOSE) || opcode > OP_PONG || (control && (!fin || size > 125))) {
+    if ((p[1] & 0x80) || (p[0] & 0x30) ||
+            ((p[0] & NW_WS_RSV1) && (!ws->deflate.agreed || control || opcode == NW_WS_OP_CONTINUATION)) ||
+            (opcode > NW_WS_OP_BINARY && opcode < NW_WS_OP_CLOSE) || opcode > NW_WS_OP_PONG ||
+            (control && (!fin || size > 125))) {
         snprintf(ws->recv.error, sizeof(ws->recv.error), "protocol error in a frame");
         return max;
     }
@@ -597,14 +455,14 @@ static ssize_t inflate_message(nw_ws_clt *ws)
     } else if (ws->deflate.server_no_takeover) {
         inflateReset(zs);
     }
-    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 4))
+    if (!nw_ws_reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 4))
         return -1;
     memcpy(ws->recv.msg + ws->recv.msg_size, "\x00\x00\xff\xff", 4);
     zs->next_in = ws->recv.msg;
     zs->avail_in = (uInt)(ws->recv.msg_size + 4);
     size_t have = 0;
     for (;;) {
-        if (!reserve(&ws->recv.inflated, &ws->recv.inflated_cap, have + 4096 + 1))
+        if (!nw_ws_reserve(&ws->recv.inflated, &ws->recv.inflated_cap, have + 4096 + 1))
             return -1;
         zs->next_out = ws->recv.inflated + have;
         zs->avail_out = (uInt)(ws->recv.inflated_cap - have - 1);
@@ -628,7 +486,7 @@ static ssize_t inflate_message(nw_ws_clt *ws)
 
 static void deliver(nw_ws_clt *ws)
 {
-    bool binary = ws->recv.msg_opcode == OP_BINARY;
+    bool binary = ws->recv.msg_opcode == NW_WS_OP_BINARY;
     ws->recv.in_message = false;
     if (ws->recv.msg_deflated) {
         ssize_t n = inflate_message(ws);
@@ -640,7 +498,7 @@ static void deliver(nw_ws_clt *ws)
         ws->type.on_message(ws, binary, ws->recv.inflated, n);
         return;
     }
-    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 1)) {
+    if (!nw_ws_reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + 1)) {
         fail(ws, "%s", "out of memory");
         return;
     }
@@ -653,20 +511,20 @@ static void deliver(nw_ws_clt *ws)
 static void on_frame(nw_ws_clt *ws, uint8_t *frame)
 {
     uint8_t opcode = frame[0] & 0x0f;
-    bool fin = (frame[0] & FIN) != 0;
+    bool fin = (frame[0] & NW_WS_FIN) != 0;
     uint8_t *payload = frame + ws->recv.header_size;
     uint32_t size = ws->recv.payload_size;
     ws->life.last_heard = nw_loop_monotonic();
 
     switch (opcode) {
-    case OP_PING:
+    case NW_WS_OP_PING:
         if (ws->state == OPEN)
-            send_frame(ws, FIN | OP_PONG, payload, size);
+            send_frame(ws, NW_WS_FIN | NW_WS_OP_PONG, payload, size);
         return;
-    case OP_PONG:
+    case NW_WS_OP_PONG:
         return;
-    case OP_CLOSE: {
-        int code = CLOSE_NONE;
+    case NW_WS_OP_CLOSE: {
+        int code = NW_WS_CLOSE_NO_STATUS;
         if (size >= 2) {
             code = (payload[0] << 8) | payload[1];
             size_t len = size - 2 < sizeof(ws->close.reason) - 1 ? size - 2 : sizeof(ws->close.reason) - 1;
@@ -684,15 +542,15 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
         }
         return;
     }
-    case OP_TEXT:
-    case OP_BINARY:
+    case NW_WS_OP_TEXT:
+    case NW_WS_OP_BINARY:
         if (ws->recv.in_message) {
             fail(ws, "%s", "a message began inside another");
             return;
         }
         ws->recv.in_message = true;
         ws->recv.msg_opcode = opcode;
-        ws->recv.msg_deflated = (frame[0] & RSV1) != 0;
+        ws->recv.msg_deflated = (frame[0] & NW_WS_RSV1) != 0;
         ws->recv.msg_size = 0;
         break;
     default:
@@ -706,7 +564,7 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
         fail(ws, "a message over %s bytes", "max_message_size");
         return;
     }
-    if (!reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + size + 4)) {
+    if (!nw_ws_reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + size + 4)) {
         fail(ws, "%s", "out of memory");
         return;
     }
@@ -906,7 +764,7 @@ void nw_ws_clt_stop(nw_ws_clt *ws)
     ws->life.stopped = true;
     if (ws->state == OPEN) {
         ws->state = CLOSING;
-        send_close(ws, 1000, NULL);
+        send_close(ws, NW_WS_CLOSE_NORMAL, NULL);
         timer_start(ws, ws->cfg.timeout, on_timeout);
         return;
     }
@@ -918,12 +776,12 @@ void nw_ws_clt_stop(nw_ws_clt *ws)
 
 int nw_ws_clt_send_text(nw_ws_clt *ws, const char *text)
 {
-    return send_message(ws, OP_TEXT, text, strlen(text));
+    return send_message(ws, NW_WS_OP_TEXT, text, strlen(text));
 }
 
 int nw_ws_clt_send_binary(nw_ws_clt *ws, const void *data, size_t size)
 {
-    return send_message(ws, OP_BINARY, data, size);
+    return send_message(ws, NW_WS_OP_BINARY, data, size);
 }
 
 void nw_ws_clt_release(nw_ws_clt *ws)

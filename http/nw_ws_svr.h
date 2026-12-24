@@ -12,7 +12,7 @@
 # include "nw_buf.h"
 # include "nw_svr.h"
 # include "nw_hub.h"
-# include "nw_http_svr.h"
+# include "nw_http.h"
 
 /*
  * nw_ws_svr is a websocket server: clients connect to its tcp or unix
@@ -123,16 +123,6 @@
  *     code 1009
  *   - plain http requests on the same port
  */
-
-/* close codes of RFC 6455, for nw_ws_close */
-# define NW_WS_CLOSE_NORMAL         1000
-# define NW_WS_CLOSE_GOING_AWAY     1001
-# define NW_WS_CLOSE_PROTOCOL_ERROR 1002
-# define NW_WS_CLOSE_UNSUPPORTED    1003
-# define NW_WS_CLOSE_INVALID_DATA   1007
-# define NW_WS_CLOSE_POLICY         1008
-# define NW_WS_CLOSE_TOO_BIG        1009
-# define NW_WS_CLOSE_SERVER_ERROR   1011
 
 typedef struct nw_ws_svr nw_ws_svr;
 

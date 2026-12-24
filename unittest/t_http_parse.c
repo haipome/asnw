@@ -4,7 +4,7 @@
  * mutated or random - makes the parser touch memory outside the request.
  */
 # include "common.h"
-# include "nw_http_svr.h"
+# include "nw_http.h"
 
 /* an exact size heap copy: AddressSanitizer catches any access beyond it */
 static char *copy_of(const char *s, size_t size)
@@ -231,6 +231,44 @@ int main(void)
     CHECK_EQ(nw_http_add_header(&rsp, "X", "y"), -1);
     CHECK(strcmp(nw_http_status_text(404), "Not Found") == 0);
     CHECK(strcmp(nw_http_status_text(799), "Unknown") == 0);
+
+    /* a token in a list */
+    CHECK(nw_http_has_token("upgrade", "Upgrade"));
+    CHECK(nw_http_has_token("keep-alive ,\t Upgrade ", "upgrade"));
+    CHECK(nw_http_has_token("a,,b", "b"));
+    CHECK(!nw_http_has_token("upgrades, up", "upgrade"));
+    CHECK(!nw_http_has_token("keep alive", "alive"));
+    CHECK(!nw_http_has_token("", "upgrade"));
+
+    /* a request that comes a byte at a time: its end is found with the
+     * last one, not before */
+    nw_http_frame frame;
+    memset(&frame, 0, sizeof(frame));
+    size = strlen(chunked);
+    data = copy_of(chunked, size);
+    for (size_t come = 1; come < size; ++come)
+        CHECK_EQ(nw_http_frame_request(&frame, data, come, 4096), 0);
+    CHECK_EQ(nw_http_frame_request(&frame, data, size, 4096), size);
+    CHECK_EQ(nw_http_frame_parse(&frame, data, &req), 0);
+    CHECK_EQ(req.body_size, frame.body_size);
+    free(data);
+
+    /* base64 with the vectors of RFC 4648, the handshake with the sample
+     * of RFC 6455. a key longer than a key can be is cut, not read past */
+    char out[32];
+    nw_http_base64_encode("foob", 4, out);
+    CHECK(strcmp(out, "Zm9vYg==") == 0);
+    nw_http_base64_encode("fooba", 5, out);
+    CHECK(strcmp(out, "Zm9vYmE=") == 0);
+    nw_http_base64_encode("foobar", 6, out);
+    CHECK(strcmp(out, "Zm9vYmFy") == 0);
+    nw_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==", out);
+    CHECK(strcmp(out, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0);
+    char long_key[512];
+    memset(long_key, 'k', sizeof(long_key) - 1);
+    long_key[sizeof(long_key) - 1] = 0;
+    nw_ws_accept_key(long_key, out);
+    CHECK_EQ(strlen(out), 28);
 
     /*
      * robustness. every prefix of valid requests, then a few hundred

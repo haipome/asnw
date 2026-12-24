@@ -47,6 +47,7 @@ In `http/`:
 
 | Module | What it is | Reach for it when |
 |---|---|---|
+| `nw_http` | What more than one of the modules below needs: request, response, parsing, close codes. No network in it | Included by their headers, not by you |
 | `nw_http_svr` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
 | `nw_http_clt` | HTTP client on libcurl, on the loop: https, HTTP/2, keep-alive, many requests at a time | You call an API all the time, or over https |
 | `nw_ws_svr` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
@@ -434,7 +435,8 @@ Things the code depends on that are easy to break:
 
 - `asnw/` includes nothing of `http/`, and builds without it and without
   zlib and libcurl. What a protocol needs goes into the protocol's own
-  directory.
+  directory. In `http/`, what two modules need is in `nw_http`, once, and
+  it needs nothing but libc.
 - A callback may close its own connection, or release other ones, and the
   library goes on reading the session afterwards: see the note on pools
   above before touching anything that frees memory. `make check-shrink` is

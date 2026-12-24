@@ -29,7 +29,7 @@ To talk to others:
 | `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. No https, nothing to link but asnw. | The occasional request inside a trusted network, such as fetching a configuration or posting an alert, for which a full HTTP client is too much. |
 | `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. | A server that is given by name. `nw_clt` uses it; call it yourself to resolve a name. |
 
-The two servers and two clients for HTTP and WebSocket are in `http/`, a library of its own on top of the others, which are in `asnw/` and use nothing of it.
+The two servers and two clients for HTTP and WebSocket are in `http/`, a library of its own on top of the others, which are in `asnw/` and use nothing of it. What more than one of them needs (requests, responses and their parsing, the constants of WebSocket) is in `nw_http`, included by their headers; the HTTP client has its protocol from libcurl.
 
 When one thread is not enough, which happens for different reasons that call for different answers (see [When one thread is not enough](#when-one-thread-is-not-enough)):
 

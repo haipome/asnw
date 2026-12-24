@@ -27,14 +27,6 @@
 /* the most payload a control frame (close, ping, pong) may have */
 # define NW_WS_MAX_CONTROL_SIZE     125
 
-# define NW_WS_OP_CONTINUATION      0x0
-# define NW_WS_OP_TEXT              0x1
-# define NW_WS_OP_BINARY            0x2
-# define NW_WS_OP_CLOSE             0x8
-# define NW_WS_OP_PING              0x9
-# define NW_WS_OP_PONG              0xa
-/* the first byte of a frame of a compressed message (permessage-deflate) */
-# define NW_WS_RSV1                 0x40
 /* what on_hub_send gets in place of a frame when it is a message in two
  * forms, see make_forms. no frame starts with it: a frame we build always
  * has FIN set */
@@ -42,115 +34,6 @@
 /* the window of a compressed message, in bits, unless the client asks for
  * a smaller one */
 # define NW_WS_DEFLATE_BITS         15
-
-/*
- * the handshake needs base64(sha1(key + guid)). both are small and fixed,
- * so they live here, and no crypto library is needed for them.
- */
-
-static uint32_t rol32(uint32_t value, int bits)
-{
-    return (value << bits) | (value >> (32 - bits));
-}
-
-static void sha1_block(uint32_t state[5], const uint8_t block[64])
-{
-    uint32_t w[80];
-    for (int i = 0; i < 16; ++i) {
-        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
-            ((uint32_t)block[i * 4 + 2] << 8) | block[i * 4 + 3];
-    }
-    for (int i = 16; i < 80; ++i)
-        w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-
-    uint32_t a = state[0], b = state[1], c = state[2], d = state[3], e = state[4];
-    for (int i = 0; i < 80; ++i) {
-        uint32_t f, k;
-        if (i < 20) {
-            f = (b & c) | (~b & d);
-            k = 0x5A827999;
-        } else if (i < 40) {
-            f = b ^ c ^ d;
-            k = 0x6ED9EBA1;
-        } else if (i < 60) {
-            f = (b & c) | (b & d) | (c & d);
-            k = 0x8F1BBCDC;
-        } else {
-            f = b ^ c ^ d;
-            k = 0xCA62C1D6;
-        }
-        uint32_t temp = rol32(a, 5) + f + e + k + w[i];
-        e = d;
-        d = c;
-        c = rol32(b, 30);
-        b = a;
-        a = temp;
-    }
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-}
-
-static void sha1(const void *data, size_t size, uint8_t digest[20])
-{
-    uint32_t state[5] = { 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0 };
-    const uint8_t *p = data;
-    size_t left = size;
-    for (; left >= 64; left -= 64, p += 64)
-        sha1_block(state, p);
-
-    /* the rest, a 0x80 byte, zeros, and the length in bits in the last 8 bytes */
-    uint8_t tail[128];
-    size_t tail_size = left < 56 ? 64 : 128;
-    memset(tail, 0, sizeof(tail));
-    memcpy(tail, p, left);
-    tail[left] = 0x80;
-    uint64_t bits = (uint64_t)size * 8;
-    for (int i = 0; i < 8; ++i)
-        tail[tail_size - 1 - i] = (uint8_t)(bits >> (i * 8));
-    sha1_block(state, tail);
-    if (tail_size == 128)
-        sha1_block(state, tail + 64);
-
-    for (int i = 0; i < 5; ++i) {
-        digest[i * 4] = (uint8_t)(state[i] >> 24);
-        digest[i * 4 + 1] = (uint8_t)(state[i] >> 16);
-        digest[i * 4 + 2] = (uint8_t)(state[i] >> 8);
-        digest[i * 4 + 3] = (uint8_t)state[i];
-    }
-}
-
-/* out needs (size + 2) / 3 * 4 + 1 bytes */
-static void base64_encode(const uint8_t *data, size_t size, char *out)
-{
-    static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    size_t pos = 0;
-    for (size_t i = 0; i < size; i += 3) {
-        uint32_t n = (uint32_t)data[i] << 16;
-        if (i + 1 < size)
-            n |= (uint32_t)data[i + 1] << 8;
-        if (i + 2 < size)
-            n |= data[i + 2];
-        out[pos++] = table[(n >> 18) & 63];
-        out[pos++] = table[(n >> 12) & 63];
-        out[pos++] = i + 1 < size ? table[(n >> 6) & 63] : '=';
-        out[pos++] = i + 2 < size ? table[n & 63] : '=';
-    }
-    out[pos] = '\0';
-}
-
-/* Sec-WebSocket-Accept for a Sec-WebSocket-Key. accept needs 29 bytes */
-static void accept_key(const char *key, char *accept)
-{
-    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    char input[128];
-    uint8_t digest[20];
-    int len = snprintf(input, sizeof(input), "%s%s", key, guid);
-    sha1(input, len, digest);
-    base64_encode(digest, sizeof(digest), accept);
-}
 
 /*
  * what the server keeps per connection, it is the privdata of the session
@@ -276,21 +159,6 @@ static struct zlib_ctx *get_zlib_ctx(void)
     return ctx;
 }
 
-static bool reserve(uint8_t **buf, size_t *buf_size, size_t size)
-{
-    if (*buf_size >= size)
-        return true;
-    size_t new_size = *buf_size ? *buf_size : 4096;
-    while (new_size < size)
-        new_size *= 2;
-    uint8_t *new_buf = realloc(*buf, new_size);
-    if (new_buf == NULL)
-        return false;
-    *buf = new_buf;
-    *buf_size = new_size;
-    return true;
-}
-
 /* 1 .. 9, anything else is the default of zlib */
 static int deflate_level(int level)
 {
@@ -318,7 +186,7 @@ static ssize_t deflate_message(const void *data, size_t size, int level, int bit
         ctx->deflater_ready[bits][level] = true;
     }
     /* deflateBound is for Z_FINISH: a sync flush adds an empty block */
-    if (!reserve(&ctx->deflate_buf, &ctx->deflate_buf_size, deflateBound(zs, size) + 16))
+    if (!nw_ws_reserve(&ctx->deflate_buf, &ctx->deflate_buf_size, deflateBound(zs, size) + 16))
         return -1;
     zs->next_in = (Bytef *)data;
     zs->avail_in = (uInt)size;
@@ -370,7 +238,7 @@ static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t
                 want = have + 2;
             if (want > limit + 2)
                 want = limit + 2;
-            if (want < have + 2 || !reserve(&ctx->inflate_buf, &ctx->inflate_buf_size, want))
+            if (want < have + 2 || !nw_ws_reserve(&ctx->inflate_buf, &ctx->inflate_buf_size, want))
                 return want < have + 2 ? -2 : -3;
         }
         zs->next_out = ctx->inflate_buf + have;
@@ -403,7 +271,7 @@ static ssize_t inflate_message(uint8_t *data, size_t size, size_t limit, uint8_t
  * NW_WS_RSV1. return its size */
 static size_t frame_header(uint8_t *header, uint8_t opcode, size_t size)
 {
-    header[0] = 0x80 | opcode;
+    header[0] = NW_WS_FIN | opcode;
     if (size < 126) {
         header[1] = (uint8_t)size;
         return 2;
@@ -883,33 +751,12 @@ static void refuse_upgrade(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, int st
     nw_svr_shutdown(ses->svr, ses);
 }
 
-/* does a comma separated header value hold this token, case insensitive */
-static bool has_token(const char *value, const char *token)
-{
-    size_t token_size = strlen(token);
-    const char *pos = value;
-    const char *end = value + strlen(value);
-    while (pos < end) {
-        const char *comma = memchr(pos, ',', end - pos);
-        const char *item = pos;
-        const char *item_end = comma ? comma : end;
-        while (item < item_end && (*item == ' ' || *item == '\t'))
-            item++;
-        while (item_end > item && (item_end[-1] == ' ' || item_end[-1] == '\t'))
-            item_end--;
-        if ((size_t)(item_end - item) == token_size && strncasecmp(item, token, token_size) == 0)
-            return true;
-        pos = comma ? comma + 1 : end;
-    }
-    return false;
-}
-
 /* does any line of this header hold the token: a header sent on several
  * lines is one list (RFC 9110 5.3) */
 static bool header_has_token(nw_http_request *req, const char *name, const char *token)
 {
     for (uint32_t i = 0; i < req->header_count; ++i) {
-        if (nw_http_header_is(&req->headers[i], name) && has_token(req->headers[i].value, token))
+        if (nw_http_header_is(&req->headers[i], name) && nw_http_has_token(req->headers[i].value, token))
             return true;
     }
     return false;
@@ -1116,7 +963,7 @@ static void on_handshake(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, char *da
 
     char accept[32];
     char response[512];
-    accept_key(nw_http_get_header(&req, "Sec-WebSocket-Key"), accept);
+    nw_ws_accept_key(nw_http_get_header(&req, "Sec-WebSocket-Key"), accept);
     int len = snprintf(response, sizeof(response),
             "HTTP/1.1 101 Switching Protocols\r\n"
             "Upgrade: websocket\r\n"
@@ -1193,7 +1040,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
 
     if (max < 2)
         return 0;
-    conn->fin = (p[0] & 0x80) != 0;
+    conn->fin = (p[0] & NW_WS_FIN) != 0;
     conn->opcode = p[0] & 0x0f;
     conn->rsv1 = (p[0] & NW_WS_RSV1) != 0;
     bool control = conn->opcode >= NW_WS_OP_CLOSE;
