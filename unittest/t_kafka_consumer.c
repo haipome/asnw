@@ -91,42 +91,6 @@ static void test_idle(void)
     as_kafka_producer_release(p);
 }
 
-static void test_pause(void)
-{
-    /* paused from on_message after the 3rd of 10, in 3 partitions: nothing
-     * more comes, also what was fetched already, and nothing new, for longer
-     * than max.poll.interval.ms, and the consumer stays in the group. after
-     * the resume, all the rest, each once */
-    done_count = errors = 0;
-    last_error[0] = 0;
-    as_kafka_producer *p = producer(5, 1, NULL);
-    CHECK_EQ(rd_kafka_mock_topic_create(rd_kafka_handle_mock_cluster(p->rk), "t_pause", 3, 1), 0);
-    produce_values(p, "t_pause", 0, 10);
-    got g;
-    as_kafka_consumer *c = consumer(bootstraps(p), "g5", "t_pause", true, 0, mock_group, &g);
-    g.pause_at = 3;
-    wait_for(&g.count, 3, 20);
-    CHECK(c->paused);
-    produce_values(p, "t_pause", 10, 5);
-    errors = 0;
-    /* longer than max.poll.interval.ms (3 s on the mock) */
-    run_for(4);
-    CHECK_EQ(g.count, 3);
-    as_kafka_consumer_resume(c);
-    CHECK(!c->paused);
-    wait_for(&g.count, 15, 10);
-    run_for(0.5);
-    if (errors)
-        fprintf(stderr, "pause: %s\n", last_error);
-    CHECK_EQ(errors, 0);
-    CHECK_EQ(g.count, 15);
-    for (int i = 0; i < 15; ++i)
-        CHECK_EQ(g.seen[i], 1);
-    CHECK_EQ(g.out_of_order, 0);
-    as_kafka_consumer_release(c);
-    as_kafka_producer_release(p);
-}
-
 static int headers_checked;
 
 static void on_headers(as_kafka_consumer *c, as_kafka_record *r)
@@ -298,7 +262,6 @@ int main(void)
     test_consume();
     test_manual_ack();
     test_idle();
-    test_pause();
     test_headers();
     test_release_broker_down();
     test_consumer_refused();

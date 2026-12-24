@@ -478,18 +478,21 @@ static void deliver(as_kafka_consumer *c, rd_kafka_message_t *m)
 }
 
 /* the messages there are, a batch at most: the rest in the next turn of the
- * loop, as the pipe is written to again only once the queue was empty */
+ * loop, as the pipe is written to again only once the queue was empty. none
+ * while held: they stay in the queue */
 static void consume(as_kafka_consumer *c)
 {
-    for (uint32_t n = 0; n < c->cfg.batch && !c->releasing; ++n) {
+    for (uint32_t n = 0; n < c->cfg.batch && !c->releasing && !c->held; ++n) {
+        c->polling = true;
         rd_kafka_message_t *m = rd_kafka_consumer_poll(c->rk, 0);
+        c->polling = false;
         if (m == NULL)
             return;
         deliver(c, m);
         rd_kafka_message_destroy(m);
     }
     /* as in serve_producer: started again, not set again */
-    if (!c->releasing)
+    if (!c->releasing && !c->held)
         nw_timer_start(&c->more);
 }
 
@@ -501,12 +504,6 @@ static void on_consumer_wakeup(struct ev_loop *loop, ev_io *io, int events)
 }
 
 static void on_more(nw_timer *timer, void *privdata)
-{
-    consume(privdata);
-}
-
-/* messages or not: within max.poll.interval.ms, or out of the group */
-static void on_tick(nw_timer *timer, void *privdata)
 {
     consume(privdata);
 }
@@ -528,6 +525,19 @@ static void pause_resume(as_kafka_consumer *c, rd_kafka_topic_partition_list_t *
     }
     if (all)
         rd_kafka_topic_partition_list_destroy(all);
+}
+
+/* messages or not: within max.poll.interval.ms, or out of the group. what is
+ * paused for that long has to be paused in librdkafka, for a poll that hands
+ * over nothing */
+static void on_tick(nw_timer *timer, void *privdata)
+{
+    as_kafka_consumer *c = privdata;
+    if (c->held) {
+        c->held = false;
+        pause_resume(c, NULL, true);
+    }
+    consume(c);
 }
 
 /* a broadcast consumer commits nothing: where its partitions are, kept when
@@ -808,7 +818,20 @@ void as_kafka_consumer_pause(as_kafka_consumer *c)
     if (c->releasing || c->paused)
         return;
     c->paused = true;
-    pause_resume(c, NULL, true);
+    /* called from inside the poll (by on_error): it may be about to hand over
+     * a message, which only librdkafka can still hold back */
+    if (c->polling) {
+        pause_resume(c, NULL, true);
+        return;
+    }
+    /* librdkafka goes on slowly after a pause: its thread that fetches sleeps
+     * for up to a second, and the resume does not wake it. so it is not told
+     * of a short one: the messages just stay in its queue. a second from now
+     * on_tick tells it */
+    c->held = true;
+    nw_timer_stop(&c->tick);
+    nw_timer_set(&c->tick, POLL_INTERVAL, true, on_tick, c);
+    nw_timer_start(&c->tick);
 }
 
 void as_kafka_consumer_resume(as_kafka_consumer *c)
@@ -816,7 +839,13 @@ void as_kafka_consumer_resume(as_kafka_consumer *c)
     if (c->releasing || !c->paused)
         return;
     c->paused = false;
-    pause_resume(c, NULL, false);
+    if (c->held) {
+        /* never from in here: in the next turn of the loop */
+        c->held = false;
+        nw_timer_start(&c->more);
+    } else {
+        pause_resume(c, NULL, false);
+    }
 }
 
 void as_kafka_consumer_release(as_kafka_consumer *c)

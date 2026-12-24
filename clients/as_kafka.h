@@ -361,6 +361,10 @@ struct as_kafka_consumer {
     /* the poll of every second; and the rest of a batch, next turn */
     nw_timer tick;
     nw_timer more;
+    /* paused, for less than a second yet: not polled, librdkafka not told */
+    bool held;
+    /* inside rd_kafka_consumer_poll */
+    bool polling;
     bool releasing;
 };
 
@@ -388,12 +392,14 @@ int as_kafka_ack(as_kafka_consumer *c, const char *topic, int32_t partition, int
 
 /* stop handing over messages, for an application that can't take more now
  * (as many as it can deal with at a time are not done yet, say), and go on.
- * librdkafka stops fetching; what it fetched and did not hand over yet is
- * fetched again after the resume, from the one after the last handed over:
- * nothing is lost. no on_message comes after the pause, also when it is
- * called from inside one. the consumer stays in the group meanwhile (it
- * still polls every second), and partitions that come to it in a rebalance
- * are paused too. acks go on as before. calling either again does nothing */
+ * no on_message comes after the pause, also when it is called from inside
+ * one, and none from inside the resume. nothing is lost. a pause of less than
+ * a second costs nothing: what was fetched waits, and comes right after the
+ * resume. with a longer one librdkafka stops fetching, and fetches again what
+ * it had not handed over yet: the next message may take a second or so to
+ * come. the consumer stays in the group meanwhile (it still polls every
+ * second), and partitions that come to it in a rebalance are paused too. acks
+ * go on as before. calling either again does nothing */
 void as_kafka_consumer_pause(as_kafka_consumer *c);
 void as_kafka_consumer_resume(as_kafka_consumer *c);
 

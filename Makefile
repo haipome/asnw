@@ -142,7 +142,8 @@ $(B)/unittest/t_http_clt: LDLIBS += -lcurl
 REDIS_USERS := $(B)/unittest/t_redis
 $(REDIS_USERS): $(REDIS_LIB)
 $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
-KAFKA_USERS := $(B)/unittest/t_kafka $(B)/unittest/t_kafka_consumer $(B)/unittest/t_kafka_broadcast
+KAFKA_USERS := $(B)/unittest/t_kafka $(B)/unittest/t_kafka_consumer $(B)/unittest/t_kafka_broadcast \
+	$(B)/unittest/t_kafka_pause
 $(KAFKA_USERS): $(KAFKA_LIB)
 $(KAFKA_USERS): LDLIBS := $(KAFKA_LIB) $(LIB) -lrdkafka $(LDLIBS)
 # both: from Kafka to PostgreSQL
