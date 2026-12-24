@@ -110,6 +110,8 @@ static void on_connect(nw_ses *ses, bool result)
     struct client *c = ses->privdata;
     if (result) {
         c->connected++;
+        if (c->clt->ses.sock_type == SOCK_STREAM)
+            ut_clt_lasted(c->clt);
         c->peer_ip = ntohl(ses->peer_addr.in.sin_addr.s_addr);
         CHECK_EQ(ntohs(ses->peer_addr.in.sin_port), port);
     } else {

@@ -12,6 +12,10 @@
 
 # include "nw_clt.h"
 
+/* a connection that ends sooner than this, in seconds, counts as a server
+ * that failed */
+# define NW_CLT_LASTING_TIME    1.0
+
 /*
  * the servers of a client are the entries of clt->addrs, put in a random
  * order by nw_clt_create. they have their turn one after the other, round
@@ -25,11 +29,11 @@
  *   stopped      no socket, no timer. after nw_clt_create and nw_clt_stop
  *   resolving    dns_query is set: the name whose turn it is, is looked up
  *   connecting   a socket whose connect is on its way. timer is the connect
- *                timeout, on_connect_called says that the answer has come
+ *                timeout
  *   connected    connected is true, on_connect(true) has been called
  *   waiting      no socket. timer brings the next server its turn: at once
- *                after a server that failed, after reconnect_timeout when
- *                they have all failed
+ *                after a server that failed or a connection that was lost,
+ *                after reconnect_timeout when they have all failed
  *
  * and how one becomes the other:
  *
@@ -43,8 +47,13 @@
  *                    if that was the last of addr_count servers to fail in
  *                    a row (addr_failed): on_connect(false), on_close, and
  *                    waiting for reconnect_timeout
- *   connected     -> on_close, then waiting, for no time at all, when the
- *                    peer closes or on an error
+ *   connected     -> on_close, then waiting, when the peer closes or on an
+ *                    error: for no time at all. but one that ended
+ *                    right after the connect (NW_CLT_LASTING_TIME) counts
+ *                    as a server that failed, and if that was the last of
+ *                    them, waiting for reconnect_timeout: a server that
+ *                    hangs up on everybody would else have the client
+ *                    connect without a pause
  *   waiting       -> try_next, when timer fires
  *   any           -> stopped, by nw_clt_stop: on_close
  *
@@ -131,19 +140,24 @@ static void shuffle_resolved(nw_addr *addrs, uint32_t count)
     }
 }
 
-static void reconnect_later(nw_clt *clt, double delay);
 static int try_next(nw_clt *clt);
 static void server_failed(nw_clt *clt, const char *msg);
+
+/* the server whose turn it is could not be connected to, errno says why */
+static void connect_failed(nw_clt *clt)
+{
+    int why = errno;
+    char msg[NW_SOCK_HUMAN_ADDR_SIZE + 128];
+    snprintf(msg, sizeof(msg), "connect %s: %s", nw_sock_human_addr(&clt->ses.peer_addr), strerror(why));
+    errno = why;
+    server_failed(clt, msg);
+}
 
 static void on_retry(nw_timer *timer, void *privdata)
 {
     nw_clt *clt = privdata;
-    if (try_next(clt) < 0) {
-        /* no socket or no lookup to be had: out of fds, of memory ... */
-        char msg[100];
-        snprintf(msg, sizeof(msg), "connect error: %m");
-        server_failed(clt, msg);
-    }
+    if (try_next(clt) < 0)
+        connect_failed(clt);
 }
 
 static void reconnect_later(nw_clt *clt, double delay)
@@ -156,8 +170,6 @@ static void reconnect_later(nw_clt *clt, double delay)
 static void on_connect_timeout(nw_timer *timer, void *privdata)
 {
     nw_clt *clt = privdata;
-    if (clt->on_connect_called)
-        return;
     char msg[NW_SOCK_HUMAN_ADDR_SIZE + 64];
     snprintf(msg, sizeof(msg), "connect %s: no answer in %g seconds",
             nw_sock_human_addr(&clt->ses.peer_addr), clt->reconnect_timeout);
@@ -172,28 +184,14 @@ static void watch_connect(nw_clt *clt)
     nw_timer_start(&clt->timer);
 }
 
-/* a connect that failed on the spot is dealt with on the next turn of the
- * loop, like one whose failure the loop reports */
-static void on_failed_at_once(nw_timer *timer, void *privdata)
-{
-    nw_clt *clt = privdata;
-    char msg[NW_SOCK_HUMAN_ADDR_SIZE + 128];
-    snprintf(msg, sizeof(msg), "connect %s: %s",
-            nw_sock_human_addr(&clt->ses.peer_addr), strerror(clt->failed_errno));
-    errno = clt->failed_errno;
-    server_failed(clt, msg);
-}
-
-/* nw_clt_start could not even begin: no socket or no lookup to be had (out
- * of fds, of memory ...). a failed attempt like any other, told from the
- * loop and tried again, so that a start never leaves the client idle */
+/* the first server of a nw_clt_start failed on the spot. a failed attempt
+ * like any other, told from the loop and tried again, so that a start never
+ * leaves the client idle */
 static void on_start_failed(nw_timer *timer, void *privdata)
 {
     nw_clt *clt = privdata;
-    char msg[100];
     errno = clt->failed_errno;
-    snprintf(msg, sizeof(msg), "connect error: %m");
-    server_failed(clt, msg);
+    connect_failed(clt);
 }
 
 static void on_recv_fd(nw_ses *ses, int fd)
@@ -230,12 +228,33 @@ static void call_on_close(nw_clt *clt)
     }
 }
 
+/*
+ * the server that had its turn has failed. what comes next, at once:
+ *
+ *   the next address of its name, if a name it is and has more of them,
+ *   else the next server of the list.
+ *
+ * false when all of them have failed one after the other: a wait comes
+ * first, and then the list is gone through again
+ */
+static bool next_at_once(nw_clt *clt)
+{
+    if (clt->resolved_next < clt->resolved_count)
+        return true;
+    clt->resolved_count = 0;
+    if (++clt->addr_failed < clt->addr_count)
+        return true;
+    clt->addr_failed = 0;
+    return false;
+}
+
 /* the connection that was established is over: tell the application, and
  * give the next server its turn */
 static void connection_lost(nw_clt *clt)
 {
     if (clt->in_on_close)
         return;
+    double lasted = nw_loop_monotonic() - clt->connect_time;
     uint32_t generation = clt->generation;
     call_on_close(clt);
     /* stopped or started again from the callback: the application has
@@ -243,19 +262,22 @@ static void connection_lost(nw_clt *clt)
     if (generation != clt->generation)
         return;
     clt_close(clt);
-    reconnect_later(clt, 0);
+
+    bool at_once = true;
+    if (lasted >= NW_CLT_LASTING_TIME) {
+        /* a server that was fine until now. a name is looked up again: it
+         * may point elsewhere by now */
+        clt->addr_failed = 0;
+        clt->resolved_count = 0;
+    } else {
+        at_once = next_at_once(clt);
+    }
+    reconnect_later(clt, at_once ? 0 : clt->reconnect_timeout);
 }
 
-/*
- * the server that had its turn could not be reached. msg says why, for the
- * application; NULL if it has been told. what comes next:
- *
- *   the next address of its name, if a name it is and has more of them,
- *   else the next server of the list,
- *   or, when all of them have failed one after the other, the report that
- *   the attempt has failed, and a wait before the list is gone through
- *   again.
- */
+/* the server that had its turn could not be reached. msg says why, for the
+ * application; NULL if it has been told. when all of them have failed one
+ * after the other, that is told too */
 static void server_failed(nw_clt *clt, const char *msg)
 {
     if (clt->in_on_close)
@@ -276,17 +298,11 @@ static void server_failed(nw_clt *clt, const char *msg)
         reconnect_later(clt, clt->reconnect_timeout);
         return;
     }
-    if (clt->resolved_next < clt->resolved_count) {
-        reconnect_later(clt, 0);
-        return;
-    }
-    clt->resolved_count = 0;
-    if (++clt->addr_failed < clt->addr_count) {
+    if (next_at_once(clt)) {
         reconnect_later(clt, 0);
         return;
     }
 
-    clt->addr_failed = 0;
     if (clt->type.on_connect) {
         errno = why;
         clt->type.on_connect(&clt->ses, false);
@@ -331,31 +347,21 @@ static void on_resolved(int error, nw_addr *addrs, uint32_t count, void *privdat
     clt->resolved = copy;
     clt->resolved_count = count;
     clt->resolved_next = 0;
-    if (try_next(clt) < 0) {
-        snprintf(msg, sizeof(msg), "connect error: %m");
-        server_failed(clt, msg);
-    }
+    if (try_next(clt) < 0)
+        connect_failed(clt);
 }
 
 static void on_connect(nw_ses *ses, bool result)
 {
     nw_clt *clt = (nw_clt *)ses;
-    clt->on_connect_called = true;
     if (!result) {
-        int why = errno;
-        char msg[NW_SOCK_HUMAN_ADDR_SIZE + 128];
-        snprintf(msg, sizeof(msg), "connect %s: %s", nw_sock_human_addr(&ses->peer_addr), strerror(why));
-        errno = why;
-        server_failed(clt, msg);
+        connect_failed(clt);
         return;
     }
 
     nw_timer_stop(&clt->timer);
     clt->connected = true;
-    clt->addr_failed = 0;
-    /* when this connection is lost the next server has its turn, and a
-     * name is looked up again: it may point elsewhere by then */
-    clt->resolved_count = 0;
+    clt->connect_time = nw_loop_monotonic();
     set_socket_option(clt, clt->ses.sockfd);
     nw_sock_local_addr(ses->sockfd, ses->local_addr);
     if (clt->type.on_connect)
@@ -496,8 +502,8 @@ static int try_next(nw_clt *clt)
     clt->addr_curr = clt->ses.sock_type == SOCK_DGRAM ? 0 : clt->addr_next;
     clt->addr_next = (clt->addr_curr + 1) % clt->addr_count;
     nw_addr *addr = &clt->addrs[clt->addr_curr];
+    memcpy(&clt->ses.peer_addr, addr, sizeof(nw_addr));
     if (addr->family == NW_SOCK_AF_NAME) {
-        clt->on_connect_called = false;
         clt->dns_query = nw_dns_resolve(addr->host.name, addr->host.port, on_resolved, clt);
         if (clt->dns_query == NULL) {
             errno = ENOMEM;
@@ -505,11 +511,12 @@ static int try_next(nw_clt *clt)
         }
         return 0;
     }
-    memcpy(&clt->ses.peer_addr, addr, sizeof(nw_addr));
     return connect_to_peer(clt);
 }
 
-/* open a socket and connect it to ses.peer_addr */
+/* open a socket and connect it to ses.peer_addr. -1 if that failed on the
+ * spot (out of fds, a unix path that is missing, a full backlog ...), errno
+ * says why */
 static int connect_to_peer(nw_clt *clt)
 {
     int sockfd = create_socket(clt->ses.peer_addr.family, clt->ses.sock_type);
@@ -537,17 +544,9 @@ static int connect_to_peer(nw_clt *clt)
 
     if (clt->ses.sock_type == SOCK_STREAM || clt->ses.sock_type == SOCK_SEQPACKET) {
         clt->connected = false;
-        clt->on_connect_called = false;
-        if (nw_ses_connect(&clt->ses, &clt->ses.peer_addr) < 0) {
-            /* failed on the spot (unix path missing, backlog full ...) */
-            clt->failed_errno = errno;
-            nw_timer_stop(&clt->timer);
-            nw_timer_set(&clt->timer, 0, false, on_failed_at_once, clt);
-            nw_timer_start(&clt->timer);
-            return 0;
-        }
-        if (!clt->on_connect_called)
-            watch_connect(clt);
+        if (nw_ses_connect(&clt->ses, &clt->ses.peer_addr) < 0)
+            return -1;
+        watch_connect(clt);
         return 0;
     } else {
         clt->connected = true;

@@ -41,8 +41,11 @@
  * on_error_msg, and that is all. only when every server of the list has
  * failed, one after the other, has the attempt failed: on_connect with
  * false, on_close, and reconnect_timeout seconds later the client goes on
- * where it stopped. no server is preferred to another: a standby
- * that is not to be used yet stays out of the list, or does not listen.
+ * where it stopped. a server that takes the connection and hangs up within
+ * a second counts as one that failed, so that a client does not connect
+ * over and over without a pause. no server is preferred to another: a
+ * standby that is not to be used yet stays out of the list, or does not
+ * listen.
  *
  * a server given by name
  *
@@ -54,7 +57,8 @@
  * its turn, in a random order too (but ipv4 and ipv6 are not mixed: the
  * kind that the system gives first is tried first), and has failed when the
  * last of them has; a name that can't be resolved has failed as well. the
- * callbacks see the address in use in ses->peer_addr.
+ * callbacks see the address in use in ses->peer_addr, or the name if it is
+ * the lookup that failed.
  *
  * stream and seqpacket clients
  *
@@ -189,13 +193,12 @@ typedef struct nw_clt {
     /* connect timeout while connecting, reconnect delay while waiting */
     nw_timer timer;
     bool connected;
-    bool on_connect_called;
     /* a unix dgram client binds a private socket file, removed on close */
     bool local_path_bound;
     /* the servers of the cfg, in the order in which they have their turn.
      * addr_next is the one whose turn comes next, addr_curr the one that
      * has it, addr_failed counts those that have failed one after the
-     * other since the last connection */
+     * other since the last connection that lasted */
     nw_addr *addrs;
     uint32_t addr_count;
     uint32_t addr_next;
@@ -207,7 +210,9 @@ typedef struct nw_clt {
     nw_addr *resolved;
     uint32_t resolved_count;
     uint32_t resolved_next;
-    /* errno of a connect that failed on the spot, until the loop turns */
+    /* when the current connection was established (nw_loop_monotonic) */
+    double connect_time;
+    /* errno of a nw_clt_start that failed on the spot, until the loop turns */
     int failed_errno;
     /* on_close is running */
     bool in_on_close;

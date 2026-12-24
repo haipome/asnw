@@ -159,6 +159,13 @@ UT_UNUSED static nw_clt *ut_clt(const char *cfg_str, nw_clt_type *type, uint32_t
     return ut_clt_list(&cfg_str, 1, type, max_pkg_size, reconnect, privdata);
 }
 
+/* have the connection of a client pass for one that has lasted a while: when
+ * it ends, its server does not count as one that failed */
+UT_UNUSED static void ut_clt_lasted(nw_clt *clt)
+{
+    clt->connect_time -= 10;
+}
+
 /* port actually bound by the i-th listener (bind to port 0, then ask) */
 UT_UNUSED static int ut_svr_port(nw_svr *svr, int i)
 {

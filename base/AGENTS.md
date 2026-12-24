@@ -162,9 +162,10 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    sending. `on_close` is called once per lost connection or failed
    attempt; the client goes on by itself: to the next server of its list
    at once, and after `reconnect_timeout` seconds when all of them have
-   failed. To stay closed, call `nw_clt_stop` in `on_close`. The list is
-   put in a random order by `nw_clt_create`: do not count on the first one
-   being tried first. A datagram client uses one of them and no other.
+   failed (a connection that ends within a second counts as a failure). To
+   stay closed, call `nw_clt_stop` in `on_close`. The list is put in a
+   random order by `nw_clt_create`: do not count on the first one being
+   tried first. A datagram client uses one of them and no other.
 
 10. **Release order.** Release what adds work before what does it: a hub
     or server before the `nw_job` its callbacks add to. A hub and the

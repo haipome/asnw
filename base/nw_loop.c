@@ -240,6 +240,12 @@ void nw_loop_run(void)
     mono_fresh = false;
 }
 
+void nw_loop_update_now(struct ev_loop *loop)
+{
+    if (ev_depth(loop) == 0)
+        ev_now_update(loop);
+}
+
 void nw_loop_break(void)
 {
     if (!initialized)

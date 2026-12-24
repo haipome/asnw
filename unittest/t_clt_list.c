@@ -76,6 +76,7 @@ static void on_connect(nw_ses *ses, bool result)
 {
     if (result) {
         connect_ok++;
+        ut_clt_lasted(clt);
         connected_to = server_of(ntohs(ses->peer_addr.in.sin_port));
     } else {
         connect_fail++;

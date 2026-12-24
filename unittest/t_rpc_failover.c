@@ -42,6 +42,7 @@ static void clt_on_connect(nw_ses *ses, bool result)
 {
     if (result) {
         connect_ok++;
+        ut_clt_lasted((nw_clt *)ses);
         nw_sock_human_addr_s(&ses->peer_addr, connected_to);
     } else {
         connect_fail++;

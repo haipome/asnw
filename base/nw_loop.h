@@ -60,6 +60,12 @@ void nw_loop_break(void);
  * pthread_sigmask(SIG_SETMASK, old, NULL) after */
 void nw_loop_block_signals(sigset_t *old);
 
+/* internal: to be called before an ev_timer is started. a timer counts from
+ * the time the loop knows, which nothing keeps up to date outside
+ * nw_loop_run: one started after two seconds of loading would fire two
+ * seconds early */
+void nw_loop_update_now(struct ev_loop *loop);
+
 /* internal: have fn called when the loop of the calling thread is
  * released, before it is destroyed. for what a module keeps per thread
  * (nw_dns: its resolver threads). return 0, or -1 if there is no room */

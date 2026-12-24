@@ -92,6 +92,7 @@ nw_state_entry *nw_state_add(nw_state *state, double timeout, uint32_t id)
         return NULL;
     }
     ev_timer_init(&entry->ev, on_timeout, timeout, 0);
+    nw_loop_update_now(state->loop);
     ev_timer_start(state->loop, &entry->ev);
     entry->state = state;
     entry->data = ((void *)entry + sizeof(nw_state_entry));
@@ -112,6 +113,7 @@ int nw_state_set_timeout(nw_state *state, uint32_t id, double timeout)
         return -1;
     ev_timer_stop(state->loop, &entry->ev);
     ev_timer_set(&entry->ev, timeout, 0);
+    nw_loop_update_now(state->loop);
     ev_timer_start(state->loop, &entry->ev);
 
     return 0;

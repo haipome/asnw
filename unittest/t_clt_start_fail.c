@@ -6,6 +6,11 @@
  * Regression (fixed): nw_clt_start returned -1 and nothing was retried; a
  * rpc client that reconnected after a heartbeat timeout at such a moment
  * stayed disconnected for good, without a word.
+ *
+ * And nw_clt_start after a while of other work, before the loop runs: the
+ * server has the whole of reconnect_timeout to answer. Regression (fixed):
+ * the time of the loop had stood still meanwhile, so the connect was given
+ * up at once, with "no answer in ..." about a server that was fine.
  */
 # include <sys/resource.h>
 # include "common.h"
@@ -68,6 +73,7 @@ int main(void)
     CHECK_EQ(setrlimit(RLIMIT_NOFILE, &old), 0);
     CHECK_EQ(error_count, 1);
     CHECK(strstr(last_error, "Too many open files") != NULL);
+    CHECK(strstr(last_error, cfg + 4) != NULL);         /* it says which server */
     CHECK_EQ(connect_fail, 1);                  /* its only server failed */
     CHECK_EQ(close_count, 1);
     CHECK(nw_timer_active(&clt->timer));        /* and it tries again */
@@ -77,6 +83,18 @@ int main(void)
     CHECK_EQ(connect_ok, 1);
     CHECK(nw_clt_connected(clt));
 
+    nw_clt_release(clt);
+    ut_run_for(0.05);
+
+    /* 0.5 s of loading, with a timeout of 0.2 */
+    connect_ok = connect_fail = close_count = error_count = 0;
+    clt = ut_clt(cfg, &ct, 1024, 0.2, NULL);
+    usleep(500 * 1000);
+    CHECK_EQ(nw_clt_start(clt), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(error_count, 0);
+    CHECK_EQ(connect_fail, 0);
+    CHECK_EQ(connect_ok, 1);
     nw_clt_release(clt);
     ut_run_for(0.05);
     nw_svr_release(svr);
