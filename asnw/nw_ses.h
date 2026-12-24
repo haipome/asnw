@@ -64,7 +64,7 @@ typedef struct nw_ses {
     /* user data. nw_svr connection: what on_privdata_alloc returned, or,
      * without that callback, what you put here yourself, see nw_svr.h.
      * nw_clt: the privdata given to nw_clt_create. on a connection of
-     * nw_http or nw_ws it belongs to that module */
+     * nw_http_svr or nw_ws_svr it belongs to that module */
     void *privdata;
     /* the nw_svr this session belongs to, NULL for a nw_clt session */
     void *svr;

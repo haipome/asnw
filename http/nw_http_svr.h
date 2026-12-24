@@ -8,8 +8,8 @@
  * front.
  */
 
-# ifndef _NW_HTTP_H_
-# define _NW_HTTP_H_
+# ifndef _NW_HTTP_SVR_H_
+# define _NW_HTTP_SVR_H_
 
 # include <stdint.h>
 # include <stddef.h>

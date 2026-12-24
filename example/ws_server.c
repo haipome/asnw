@@ -6,7 +6,7 @@
 # include <stdlib.h>
 # include <string.h>
 
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 /*
  * every text message is sent to everybody who is connected.
@@ -144,7 +144,7 @@ static size_t utf8_cut(const unsigned char *s, size_t len, size_t max)
 
 /* the text goes to every browser in the room, and a browser drops the
  * connection on text that is not UTF-8: so what is not is refused here
- * (nw_ws leaves that check to the application), and a long one is cut
+ * (nw_ws_svr leaves that check to the application), and a long one is cut
  * between two characters */
 static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
 {

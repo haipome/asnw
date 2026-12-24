@@ -26,8 +26,8 @@
  * worker thread of the connection, and inside them everything works as in
  * a single threaded server: ses->svr is the nw_svr of that worker (the
  * privdata of every nw_svr of a hub is the one given to nw_hub_create,
- * unless a layer creates them itself with on_svr_create: see nw_ws.h and
- * nw_http.h for theirs), and every nw_svr function can be used on it and
+ * unless a layer creates them itself with on_svr_create: see nw_ws_svr.h and
+ * nw_http_svr.h for theirs), and every nw_svr function can be used on it and
  * on the connections of the same worker (nw_ses_send, nw_svr_close,
  * nw_svr_shutdown, the timeouts, the iterator ...). there are no locks to
  * take.
@@ -109,7 +109,7 @@ typedef struct nw_hub_type {
      * called on every worker thread before it ends, after its connections
      * were closed. release here what on_thread_start created */
     void (*on_thread_stop)(nw_hub *hub, uint32_t index);
-    /* optional, for a layer that wraps a nw_svr (nw_ws does). if set,
+    /* optional, for a layer that wraps a nw_svr (nw_ws_svr does). if set,
      * on_svr_release must be set too
      *
      * called on every worker thread, before on_thread_start, to create
@@ -122,7 +122,8 @@ typedef struct nw_hub_type {
     /* called on the worker thread when it ends, after on_thread_stop, to
      * release what on_svr_create made. the connections are closed already */
     void (*on_svr_release)(nw_hub *hub, uint32_t index, nw_svr *svr);
-    /* optional, for a layer with a protocol of its own (nw_ws, nw_http)
+    /* optional, for a layer with a protocol of its own (nw_ws_svr,
+     * nw_http_svr)
      *
      * called on the worker of a connection for what nw_hub_send and
      * nw_hub_broadcast bring to it, in place of sending those bytes as
@@ -204,8 +205,8 @@ void nw_hub_release(nw_hub *hub);
 
 /* send to a connection by id. (in a hub with an on_send, that is called
  * with the data on the worker of the connection, here and for
- * nw_hub_broadcast, and "sent" means handed to it. the hub of a nw_ws or
- * nw_http server is one: not for you to send on, see there.)
+ * nw_hub_broadcast, and "sent" means handed to it. the hub of a
+ * nw_ws_svr or nw_http_svr is one: not for you to send on, see there.)
  * on the worker of that connection: sent at once. return 0, or -1 if the
  * connection is gone or nw_ses_send failed.
  * from any other thread: data is copied and queued for that worker. return

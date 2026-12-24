@@ -10,12 +10,12 @@
  * privdata freed. on_open may refuse by the address. With proxy_trusted,
  * one port takes both: the connections of a trusted proxy (127.0.0.2 here)
  * need a header, the others came straight and open at once, a header they
- * send being only data. ses->proxied tells which. Then nw_http on threads
- * and nw_ws, which pass the switch and the callback on.
+ * send being only data. ses->proxied tells which. Then nw_http_svr on threads
+ * and nw_ws_svr, which pass the switch and the callback on.
  */
 # include "common.h"
-# include "nw_http.h"
-# include "nw_ws.h"
+# include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 # include "ut_rpc_svr.h"
 
 static nw_svr *svr;
@@ -191,14 +191,14 @@ static void expect_refused(int fd, const char *why)
     CHECK_EQ(free_count, alloc_count - (int)svr->ses_count);
 }
 
-/* nw_http on threads: the address the worker sees */
+/* nw_http_svr on threads: the address the worker sees */
 static void on_request(nw_ses *ses, nw_http_request *req)
 {
     char *peer = nw_sock_human_addr(&ses->peer_addr);
     nw_http_reply_body(ses, 200, "text/plain", peer, strlen(peer));
 }
 
-/* nw_ws: on_upgrade sees the client */
+/* nw_ws_svr: on_upgrade sees the client */
 static char ws_peer[NW_SOCK_HUMAN_ADDR_SIZE];
 static int on_upgrade(nw_ses *ses, nw_http_request *req)
 {
@@ -469,7 +469,7 @@ int main(void)
     CHECK_EQ(free_count, alloc_count);
 
     /*
-     * nw_http on two threads: the worker sees the client; with
+     * nw_http_svr on two threads: the worker sees the client; with
      * proxy_trusted, one that came straight too
      */
     int other_port = ut_free_port(SOCK_STREAM);
@@ -507,7 +507,7 @@ int main(void)
     nw_http_svr_release(http);
 
     /*
-     * nw_ws: on_upgrade sees the client
+     * nw_ws_svr: on_upgrade sees the client
      */
     nw_ws_svr_cfg wcfg;
     memset(&wcfg, 0, sizeof(wcfg));

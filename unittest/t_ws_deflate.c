@@ -1,5 +1,5 @@
 /*
- * permessage-deflate in nw_ws, with plain sockets and zlib on the client
+ * permessage-deflate in nw_ws_svr, with plain sockets and zlib on the client
  * side: what is offered and what is answered; compressed messages in one
  * frame and in several, and every way they can be wrong (RSV1 where it
  * does not belong, data that is not DEFLATE, a message that grows past
@@ -11,7 +11,7 @@
  */
 # include <zlib.h>
 # include "common.h"
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 # define BIG_SIZE (300 * 1024)
 

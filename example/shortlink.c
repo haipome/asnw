@@ -42,7 +42,7 @@
 # include <sys/random.h>
 # include <sqlite3.h>
 
-# include "nw_http.h"
+# include "nw_http_svr.h"
 # include "nw_job.h"
 # include "nw_timer.h"
 # include "nw_dict.h"

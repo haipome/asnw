@@ -10,7 +10,7 @@
 # include <sys/un.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG    (2 * 1024 * 1024)
 # define CHUNK  (64 * 1024)

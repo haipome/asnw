@@ -10,7 +10,7 @@
 # include <sys/types.h>
 # include <zlib.h>
 
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 # define NW_WS_DEFAULT_MAX_MESSAGE  (64 * 1024)
 # define NW_WS_MAX_MESSAGE_LIMIT    (1024 * 1024 * 1024)

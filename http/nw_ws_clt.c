@@ -1,5 +1,5 @@
 /*
- * WebSocket client on the loop, see as_ws_clt.h.
+ * WebSocket client on the loop, see nw_ws_clt.h.
  */
 
 # include <errno.h>
@@ -12,7 +12,7 @@
 
 # include "nw_clt.h"
 # include "nw_timer.h"
-# include "as_ws_clt.h"
+# include "nw_ws_clt.h"
 
 # define DEFAULT_MESSAGE_SIZE   (1024 * 1024)
 # define DEFAULT_PING_INTERVAL  30.0
@@ -42,7 +42,7 @@ enum { CLOSED, HANDSHAKE, OPEN, CLOSING };
 
 
 /*
- * the handshake needs base64(sha1(key + guid)), as nw_ws.c does
+ * the handshake needs base64(sha1(key + guid)), as nw_ws_svr.c does
  */
 
 static uint32_t rol32(uint32_t value, int bits)
@@ -153,7 +153,7 @@ static bool reserve(uint8_t **buf, size_t *cap, size_t size)
 }
 
 /* bytes for masks and keys, from getrandom, a pool at a time */
-static bool random_bytes(as_ws_clt *ws, uint8_t *out, size_t size)
+static bool random_bytes(nw_ws_clt *ws, uint8_t *out, size_t size)
 {
     if (ws->send.random_left < size) {
         if (getrandom(ws->send.random, sizeof(ws->send.random), 0) != (ssize_t)sizeof(ws->send.random))
@@ -165,7 +165,7 @@ static bool random_bytes(as_ws_clt *ws, uint8_t *out, size_t size)
     return true;
 }
 
-static void report(as_ws_clt *ws, const char *fmt, const char *detail)
+static void report(nw_ws_clt *ws, const char *fmt, const char *detail)
 {
     if (ws->type.on_error) {
         char message[256];
@@ -179,7 +179,7 @@ static void report(as_ws_clt *ws, const char *fmt, const char *detail)
  */
 
 /* one frame, final, masked. first is FIN, RSV1 and the opcode */
-static int send_frame(as_ws_clt *ws, uint8_t first, const void *data, size_t size)
+static int send_frame(nw_ws_clt *ws, uint8_t first, const void *data, size_t size)
 {
     if (!reserve(&ws->send.out, &ws->send.out_cap, FRAME_HEADER_MAX + size))
         return -1;
@@ -208,7 +208,7 @@ static int send_frame(as_ws_clt *ws, uint8_t first, const void *data, size_t siz
 }
 
 /* compressed on its own, as client_no_context_takeover says. -1 if not */
-static ssize_t deflate_message(as_ws_clt *ws, const void *data, size_t size)
+static ssize_t deflate_message(nw_ws_clt *ws, const void *data, size_t size)
 {
     z_stream *zs = &ws->deflate.deflater;
     if (ws->deflate.deflater_ready) {
@@ -234,7 +234,7 @@ static ssize_t deflate_message(as_ws_clt *ws, const void *data, size_t size)
     return n - 4;
 }
 
-static int send_message(as_ws_clt *ws, uint8_t opcode, const void *data, size_t size)
+static int send_message(nw_ws_clt *ws, uint8_t opcode, const void *data, size_t size)
 {
     if (ws->state != OPEN || size > ws->cfg.max_message_size)
         return -1;
@@ -246,7 +246,7 @@ static int send_message(as_ws_clt *ws, uint8_t opcode, const void *data, size_t 
     return send_frame(ws, FIN | opcode, data, size);
 }
 
-static void send_close(as_ws_clt *ws, int code, const char *reason)
+static void send_close(nw_ws_clt *ws, int code, const char *reason)
 {
     uint8_t payload[125];
     size_t n = 0;
@@ -268,13 +268,13 @@ static void send_close(as_ws_clt *ws, int code, const char *reason)
  */
 
 /* drop it: on_close follows, through nw_clt, and a connect again after
- * reconnect, unless as_ws_clt_stop */
-static void drop(as_ws_clt *ws)
+ * reconnect, unless nw_ws_clt_stop */
+static void drop(nw_ws_clt *ws)
 {
     nw_clt_stop(ws->clt);
 }
 
-static void fail(as_ws_clt *ws, const char *fmt, const char *detail)
+static void fail(nw_ws_clt *ws, const char *fmt, const char *detail)
 {
     report(ws, fmt, detail);
     drop(ws);
@@ -282,7 +282,7 @@ static void fail(as_ws_clt *ws, const char *fmt, const char *detail)
 
 static void on_timeout(nw_timer *timer, void *privdata)
 {
-    as_ws_clt *ws = privdata;
+    nw_ws_clt *ws = privdata;
     if (ws->state == HANDSHAKE)
         fail(ws, "handshake: %s", "no answer in time");
     else if (ws->state == CLOSING)
@@ -292,14 +292,14 @@ static void on_timeout(nw_timer *timer, void *privdata)
 
 static void on_restart(nw_timer *timer, void *privdata)
 {
-    as_ws_clt *ws = privdata;
+    nw_ws_clt *ws = privdata;
     if (!ws->life.stopped)
         nw_clt_start(ws->clt);
 }
 
 static void on_ping(nw_timer *timer, void *privdata)
 {
-    as_ws_clt *ws = privdata;
+    nw_ws_clt *ws = privdata;
     if (ws->state != OPEN)
         return;
     if (nw_loop_monotonic() - ws->life.last_heard > ws->cfg.ping_interval + ws->cfg.timeout) {
@@ -309,7 +309,7 @@ static void on_ping(nw_timer *timer, void *privdata)
     send_frame(ws, FIN | OP_PING, NULL, 0);
 }
 
-static void timer_start(as_ws_clt *ws, double seconds, nw_timer_callback callback)
+static void timer_start(nw_ws_clt *ws, double seconds, nw_timer_callback callback)
 {
     nw_timer_stop(&ws->life.timer);
     nw_timer_set(&ws->life.timer, seconds, false, callback, ws);
@@ -318,7 +318,7 @@ static void timer_start(as_ws_clt *ws, double seconds, nw_timer_callback callbac
 
 static void on_connect(nw_ses *ses, bool result)
 {
-    as_ws_clt *ws = ses->privdata;
+    nw_ws_clt *ws = ses->privdata;
     if (!result)
         return;
     uint8_t raw[16];
@@ -366,7 +366,7 @@ static void on_connect(nw_ses *ses, bool result)
 /* the end of a connection, from nw_clt: lost, failed, or stopped */
 static void on_close(nw_ses *ses)
 {
-    as_ws_clt *ws = ses->privdata;
+    nw_ws_clt *ws = ses->privdata;
     nw_timer_stop(&ws->life.ping_timer);
     nw_timer_stop(&ws->life.timer);
     bool was_open = ws->life.opened;
@@ -398,7 +398,7 @@ static void on_close(nw_ses *ses)
         }
     }
     /* however it ended, nw_clt would connect again at once after a loss:
-     * stopped here, and started again after reconnect, unless as_ws_clt_stop */
+     * stopped here, and started again after reconnect, unless nw_ws_clt_stop */
     nw_clt_stop(ws->clt);
     if (!ws->life.stopped)
         timer_start(ws, ws->cfg.reconnect, on_restart);
@@ -430,7 +430,7 @@ static bool has_token(const char *value, const char *token)
 }
 
 /* the parameters of permessage-deflate in the answer */
-static bool deflate_answer_ok(as_ws_clt *ws, const char *value)
+static bool deflate_answer_ok(nw_ws_clt *ws, const char *value)
 {
     char buf[256];
     snprintf(buf, sizeof(buf), "%s", value);
@@ -460,7 +460,7 @@ static bool deflate_answer_ok(as_ws_clt *ws, const char *value)
 }
 
 /* the answer to the handshake, head is '\0' terminated */
-static void on_handshake(as_ws_clt *ws, char *head)
+static void on_handshake(nw_ws_clt *ws, char *head)
 {
     char *save = NULL;
     char *line = strtok_r(head, "\r\n", &save);
@@ -526,7 +526,7 @@ static void on_handshake(as_ws_clt *ws, char *head)
 
 static int decode_pkg(nw_ses *ses, void *data, size_t max)
 {
-    as_ws_clt *ws = ses->privdata;
+    nw_ws_clt *ws = ses->privdata;
     uint8_t *p = data;
     if (ws->recv.error[0])
         return max;
@@ -586,7 +586,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
 
 /* a compressed message, its 00 00 ff ff put back, inflated. -1 if broken,
  * -2 if too big */
-static ssize_t inflate_message(as_ws_clt *ws)
+static ssize_t inflate_message(nw_ws_clt *ws)
 {
     z_stream *zs = &ws->deflate.inflater;
     if (!ws->deflate.inflater_ready) {
@@ -626,7 +626,7 @@ static ssize_t inflate_message(as_ws_clt *ws)
     return have;
 }
 
-static void deliver(as_ws_clt *ws)
+static void deliver(nw_ws_clt *ws)
 {
     bool binary = ws->recv.msg_opcode == OP_BINARY;
     ws->recv.in_message = false;
@@ -650,7 +650,7 @@ static void deliver(as_ws_clt *ws)
     ws->type.on_message(ws, binary, ws->recv.msg, size);
 }
 
-static void on_frame(as_ws_clt *ws, uint8_t *frame)
+static void on_frame(nw_ws_clt *ws, uint8_t *frame)
 {
     uint8_t opcode = frame[0] & 0x0f;
     bool fin = (frame[0] & FIN) != 0;
@@ -718,7 +718,7 @@ static void on_frame(as_ws_clt *ws, uint8_t *frame)
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
-    as_ws_clt *ws = ses->privdata;
+    nw_ws_clt *ws = ses->privdata;
     if (ws->recv.error[0]) {
         char error[sizeof(ws->recv.error)];
         snprintf(error, sizeof(error), "%s", ws->recv.error);
@@ -741,7 +741,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
  */
 
 /* ws://host[:port][/path][?query], or wss:// */
-static bool parse_url(as_ws_clt *ws, const char *url)
+static bool parse_url(nw_ws_clt *ws, const char *url)
 {
     const char *p;
     if (strncasecmp(url, "ws://", 5) == 0) {
@@ -779,7 +779,7 @@ static bool parse_url(as_ws_clt *ws, const char *url)
     return strpbrk(ws->url.path, "\r\n ") == NULL && strpbrk(ws->url.host, "\r\n @") == NULL;
 }
 
-static void ws_free(as_ws_clt *ws)
+static void ws_free(nw_ws_clt *ws)
 {
     if (ws->clt)
         nw_clt_release(ws->clt);
@@ -803,12 +803,12 @@ static void ws_free(as_ws_clt *ws)
     free(ws);
 }
 
-as_ws_clt *as_ws_clt_create(as_ws_clt_cfg *cfg, as_ws_clt_type *type, void *privdata)
+nw_ws_clt *nw_ws_clt_create(nw_ws_clt_cfg *cfg, nw_ws_clt_type *type, void *privdata)
 {
     if (cfg->url == NULL || type->on_message == NULL)
         return NULL;
     nw_loop_init();
-    as_ws_clt *ws = calloc(1, sizeof(as_ws_clt));
+    nw_ws_clt *ws = calloc(1, sizeof(nw_ws_clt));
     if (ws == NULL)
         return NULL;
     ws->cfg = *cfg;
@@ -884,7 +884,7 @@ as_ws_clt *as_ws_clt_create(as_ws_clt_cfg *cfg, as_ws_clt_type *type, void *priv
     return ws;
 }
 
-int as_ws_clt_start(as_ws_clt *ws)
+int nw_ws_clt_start(nw_ws_clt *ws)
 {
     nw_timer_stop(&ws->life.timer);
     if (ws->life.in_close) {
@@ -901,7 +901,7 @@ int as_ws_clt_start(as_ws_clt *ws)
     return nw_clt_start(ws->clt);
 }
 
-void as_ws_clt_stop(as_ws_clt *ws)
+void nw_ws_clt_stop(nw_ws_clt *ws)
 {
     ws->life.stopped = true;
     if (ws->state == OPEN) {
@@ -916,17 +916,17 @@ void as_ws_clt_stop(as_ws_clt *ws)
     nw_clt_stop(ws->clt);
 }
 
-int as_ws_clt_send_text(as_ws_clt *ws, const char *text)
+int nw_ws_clt_send_text(nw_ws_clt *ws, const char *text)
 {
     return send_message(ws, OP_TEXT, text, strlen(text));
 }
 
-int as_ws_clt_send_binary(as_ws_clt *ws, const void *data, size_t size)
+int nw_ws_clt_send_binary(nw_ws_clt *ws, const void *data, size_t size)
 {
     return send_message(ws, OP_BINARY, data, size);
 }
 
-void as_ws_clt_release(as_ws_clt *ws)
+void nw_ws_clt_release(nw_ws_clt *ws)
 {
     ws_free(ws);
 }

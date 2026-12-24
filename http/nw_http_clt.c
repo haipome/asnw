@@ -1,5 +1,5 @@
 /*
- * HTTP client on the loop, see as_http_clt.h.
+ * HTTP client on the loop, see nw_http_clt.h.
  */
 
 # include <stdio.h>
@@ -12,7 +12,7 @@
 
 # include "nw_loop.h"
 # include "nw_timer.h"
-# include "as_http_clt.h"
+# include "nw_http_clt.h"
 
 # define DEFAULT_CONNECTIONS      64
 # define DEFAULT_HOST_CONNECTIONS 8
@@ -21,22 +21,22 @@
 # define DEFAULT_BODY_SIZE        (16 * 1024 * 1024)
 
 /* a socket of libcurl, watched on the loop */
-typedef struct as_http_clt_sock {
+typedef struct nw_http_clt_sock {
     /* first: the watcher leads back to the socket */
     ev_io io;
-    as_http_clt *h;
+    nw_http_clt *h;
     curl_socket_t fd;
-    struct as_http_clt_sock *prev;
-    struct as_http_clt_sock *next;
+    struct nw_http_clt_sock *prev;
+    struct nw_http_clt_sock *next;
 } sock;
 
-typedef struct as_http_clt_request {
-    struct as_http_clt_request *prev;
-    struct as_http_clt_request *next;
-    as_http_clt *h;
+typedef struct nw_http_clt_request {
+    struct nw_http_clt_request *prev;
+    struct nw_http_clt_request *next;
+    nw_http_clt *h;
     CURL *easy;
     struct curl_slist *headers;
-    as_http_clt_callback callback;
+    nw_http_clt_callback callback;
     void *privdata;
     /* nw_loop_monotonic() when it was asked for */
     double start;
@@ -127,9 +127,9 @@ static size_t on_header(char *data, size_t size, size_t n, void *userp)
     return total;
 }
 
-static void check_done(as_http_clt *h);
+static void check_done(nw_http_clt *h);
 
-static void report(as_http_clt *h, const char *what, const char *detail)
+static void report(nw_http_clt *h, const char *what, const char *detail)
 {
     if (h->cfg.on_error) {
         char message[256];
@@ -138,7 +138,7 @@ static void report(as_http_clt *h, const char *what, const char *detail)
     }
 }
 
-static void socket_action(as_http_clt *h, curl_socket_t fd, int flags)
+static void socket_action(nw_http_clt *h, curl_socket_t fd, int flags)
 {
     int running;
     CURLMcode ret = curl_multi_socket_action(h->multi, fd, flags, &running);
@@ -154,7 +154,7 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
     socket_action(s->h, s->fd, flags);
 }
 
-static void sock_free(as_http_clt *h, sock *s)
+static void sock_free(nw_http_clt *h, sock *s)
 {
     ev_io_stop(h->loop, &s->io);
     if (s->prev)
@@ -169,7 +169,7 @@ static void sock_free(as_http_clt *h, sock *s)
 /* what to wait for on a socket, or nothing more */
 static int on_socket(CURL *easy, curl_socket_t fd, int what, void *userp, void *socketp)
 {
-    as_http_clt *h = userp;
+    nw_http_clt *h = userp;
     sock *s = socketp;
     if (what == CURL_POLL_REMOVE) {
         if (s) {
@@ -210,7 +210,7 @@ static void on_timer(nw_timer *timer, void *privdata)
  * 0 does it in the next turn of the loop */
 static int on_timeout_change(CURLM *multi, long timeout_ms, void *userp)
 {
-    as_http_clt *h = userp;
+    nw_http_clt *h = userp;
     nw_timer_stop(&h->timer);
     /* removing the transfers at the end asks for one too: not any more */
     if (timeout_ms >= 0 && !h->releasing) {
@@ -224,7 +224,7 @@ static int on_timeout_change(CURLM *multi, long timeout_ms, void *userp)
  * requests
  */
 
-static void request_unlink(as_http_clt *h, request *r)
+static void request_unlink(nw_http_clt *h, request *r)
 {
     if (r->prev)
         r->prev->next = r->next;
@@ -246,20 +246,20 @@ static void request_free(request *r)
     free(r);
 }
 
-static void request_answer(as_http_clt *h, request *r, as_http_clt_status status, const char *message)
+static void request_answer(nw_http_clt *h, request *r, nw_http_clt_status status, const char *message)
 {
     long code = 0;
-    if (status == AS_HTTP_CLT_OK)
+    if (status == NW_HTTP_CLT_OK)
         curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &code);
     if (r->lines)
         r->lines[r->line_count] = NULL;
     static const char *const no_lines[] = { NULL };
-    as_http_clt_reply reply = {
+    nw_http_clt_reply reply = {
         .status = status,
         .code = (int)code,
-        .headers = status == AS_HTTP_CLT_OK && r->lines ? (const char *const *)r->lines : no_lines,
-        .body = status == AS_HTTP_CLT_OK && r->body ? r->body : "",
-        .body_size = status == AS_HTTP_CLT_OK ? r->body_size : 0,
+        .headers = status == NW_HTTP_CLT_OK && r->lines ? (const char *const *)r->lines : no_lines,
+        .body = status == NW_HTTP_CLT_OK && r->body ? r->body : "",
+        .body_size = status == NW_HTTP_CLT_OK ? r->body_size : 0,
         .message = message ? message : "",
     };
     if (h->cfg.on_done) {
@@ -271,7 +271,7 @@ static void request_answer(as_http_clt *h, request *r, as_http_clt_status status
 }
 
 /* the transfers that are over: answered, taken off */
-static void check_done(as_http_clt *h)
+static void check_done(nw_http_clt *h)
 {
     CURLMsg *msg;
     int left;
@@ -286,15 +286,15 @@ static void check_done(as_http_clt *h)
         request_unlink(h, r);
 
         char message[CURL_ERROR_SIZE + 64];
-        as_http_clt_status status;
+        nw_http_clt_status status;
         if (result == CURLE_OK) {
-            status = AS_HTTP_CLT_OK;
+            status = NW_HTTP_CLT_OK;
             message[0] = 0;
         } else if (r->too_big) {
-            status = AS_HTTP_CLT_TOO_BIG;
+            status = NW_HTTP_CLT_TOO_BIG;
             snprintf(message, sizeof(message), "the body is bigger than %zu bytes", h->cfg.max_body_size);
         } else {
-            status = result == CURLE_OPERATION_TIMEDOUT ? AS_HTTP_CLT_TIMEOUT : AS_HTTP_CLT_ERROR;
+            status = result == CURLE_OPERATION_TIMEDOUT ? NW_HTTP_CLT_TIMEOUT : NW_HTTP_CLT_ERROR;
             snprintf(message, sizeof(message), "%s%s%s", curl_easy_strerror(result),
                     r->error[0] ? ": " : "", r->error);
         }
@@ -304,13 +304,13 @@ static void check_done(as_http_clt *h)
     }
 }
 
-as_http_clt *as_http_clt_create(as_http_clt_cfg *cfg)
+nw_http_clt *nw_http_clt_create(nw_http_clt_cfg *cfg)
 {
     pthread_once(&global_once, global_init);
     if (global_result != CURLE_OK)
         return NULL;
     nw_loop_init();
-    as_http_clt *h = calloc(1, sizeof(as_http_clt));
+    nw_http_clt *h = calloc(1, sizeof(nw_http_clt));
     if (h == NULL)
         return NULL;
     h->loop = nw_default_loop;
@@ -349,7 +349,7 @@ as_http_clt *as_http_clt_create(as_http_clt_cfg *cfg)
     return h;
 }
 
-int as_http_clt_request(as_http_clt *h, as_http_clt_req *req, as_http_clt_callback callback, void *privdata)
+int nw_http_clt_request(nw_http_clt *h, nw_http_clt_req *req, nw_http_clt_callback callback, void *privdata)
 {
     if (h->releasing || req->url == NULL || h->in_flight >= h->cfg.max_requests)
         return -1;
@@ -434,7 +434,7 @@ int as_http_clt_request(as_http_clt *h, as_http_clt_req *req, as_http_clt_callba
     return 0;
 }
 
-const char *as_http_clt_get_header(as_http_clt_reply *reply, const char *name)
+const char *nw_http_clt_get_header(nw_http_clt_reply *reply, const char *name)
 {
     size_t len = strlen(name);
     for (const char *const *p = reply->headers; p && *p; ++p) {
@@ -449,12 +449,12 @@ const char *as_http_clt_get_header(as_http_clt_reply *reply, const char *name)
     return NULL;
 }
 
-void as_http_clt_get_stats(as_http_clt *h, as_http_clt_stats *stats)
+void nw_http_clt_get_stats(nw_http_clt *h, nw_http_clt_stats *stats)
 {
     stats->in_flight = h->in_flight;
 }
 
-void as_http_clt_release(as_http_clt *h)
+void nw_http_clt_release(nw_http_clt *h)
 {
     h->releasing = true;
     nw_timer_stop(&h->timer);
@@ -462,7 +462,7 @@ void as_http_clt_release(as_http_clt *h)
         request *r = h->requests;
         curl_multi_remove_handle(h->multi, r->easy);
         request_unlink(h, r);
-        request_answer(h, r, AS_HTTP_CLT_SHUTDOWN, "shutting down");
+        request_answer(h, r, NW_HTTP_CLT_SHUTDOWN, "shutting down");
         request_free(r);
     }
     curl_multi_cleanup(h->multi);

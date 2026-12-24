@@ -6,8 +6,8 @@
 # include <sys/socket.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "nw_http.h"
-# include "nw_ws.h"
+# include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 # include "ut_rpc_svr.h"
 
 static int connect_tcp(int port)

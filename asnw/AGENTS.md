@@ -6,11 +6,12 @@ directory is the library itself: the loop, connections, threads. Its only
 dependencies are libev and pthread. `make` here builds `libasnw.a`: link
 with `-lasnw -lev -lpthread`, or compile the `.c` files into the program.
 
-HTTP and WebSocket (`nw_http`, `nw_ws`, `nw_req`) are in `http/`, next to
+HTTP and WebSocket, a server and a client each, are in `http/`, next to
 this directory, a library on top of this one. `make` there builds
-`libnwhttp.a`: a program that uses one of the three adds `http/` to its
-include path and links with `-lnwhttp -lasnw -lev -lpthread -lz` (zlib is
-for the compression of `nw_ws`). These notes are for both.
+`libnwhttp.a` (it needs zlib and libcurl): a program that uses it adds
+`http/` to its include path and links with
+`-lnwhttp -lasnw -lev -lpthread -lz`, and `-lcurl` if it uses
+`nw_http_clt`. These notes are for both.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -31,6 +32,7 @@ it; do not guess a signature.
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
 | `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the keys among several exes (the orders of one user in a matching engine, behind a hub) |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
+| `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
@@ -45,9 +47,10 @@ In `http/`:
 
 | Module | What it is | Reach for it when |
 |---|---|---|
-| `nw_http` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
-| `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
-| `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
+| `nw_http_svr` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
+| `nw_http_clt` | HTTP client on libcurl, on the loop: https, HTTP/2, keep-alive, many requests at a time | You call an API all the time, or over https |
+| `nw_ws_svr` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
+| `nw_ws_clt` | WebSocket client on a `nw_clt`, reconnects by itself; `wss://` through a proxy that does the TLS | You read a feed that is offered over WebSocket |
 
 ## The shape of a program
 
@@ -171,8 +174,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 11. **Per connection data** is `ses->privdata`. It comes from
     `on_privdata_alloc` / `on_privdata_free` in `nw_svr_type`, or, in a
     server without `on_privdata_alloc`, the application sets it in
-    `on_open` and cleans up in `on_close`. On a connection of `nw_http` or
-    `nw_ws` it belongs to that module (`nw_ws_privdata` is the place there);
+    `on_open` and cleans up in `on_close`. On a connection of
+    `nw_http_svr` or `nw_ws_svr` it belongs to that module
+    (`nw_ws_privdata` is the place there);
     `ses->svr` is the `nw_svr`, and `svr->privdata` is what was given to
     `nw_svr_create`. For a client `ses->privdata` is what was given to
     `nw_clt_create`.
@@ -192,7 +196,7 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
 
 ## Several workers
 
-`nw_hub` (or `thread_count` in the cfg of `nw_http`, `nw_ws`, `rpc_svr`)
+`nw_hub` (or `thread_count` in the cfg of `nw_http_svr`, `nw_ws_svr`, `rpc_svr`)
 gives each connection to one of N worker threads, where all its callbacks
 run. The callbacks stay as they are if they only use per connection data;
 data shared between connections is then used by several threads and is
@@ -215,11 +219,12 @@ calls `on_post(hub, index, data, size)` of the type once on every worker.
 Each worker keeps its own index of who wants what, filled in by its
 callbacks, and sends to them; work that is the same for all of them
 (compressing a WebSocket message) is done once, before posting or once per
-worker. `nw_hub_broadcast` is for what every connection gets. `nw_ws`,
-`nw_http` and `ut_rpc` pass it on as `on_hub_post` of their types.
+worker. `nw_hub_broadcast` is for what every connection gets.
+`nw_ws_svr`, `nw_http_svr` and `ut_rpc` pass it on as `on_hub_post` of
+their types.
 
-A layer with a protocol of its own (`nw_ws`, `nw_http`, `ut_rpc`) sets
-`on_send` in the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast`
+A layer with a protocol of its own (`nw_ws_svr`, `nw_http_svr`, `ut_rpc`)
+sets `on_send` in the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast`
 bring is then given to it on the worker of the connection, in place of
 being sent as it is. `ut_rpc` hands it on as `on_hub_send`, for what
 `rpc_hub_send` brings: a thread behind the hub (an exe) sends its plain
@@ -299,12 +304,11 @@ them again without a new reason:
 - **A `nw_addr` can hold a host name** (`NW_SOCK_AF_NAME`), of at most
   `NW_SOCK_MAX_NAME` - 1 characters: the room of a unix path, so that
   sessions are no bigger for it. Only `nw_clt` takes one.
-- **No TLS, no HTTP/2, no general HTTP client.** `nw_req` is GET and POST
-  over plain HTTP inside a trusted network: no https, no request headers,
-  no retries. TLS is for a proxy or a forwarder in front.
-- **No WebSocket client.** `nw_ws` is a server only. A feed that is only
-  offered over wss is read by a small process of another language, which
-  passes it on to the program over a connection the program accepts.
+- **No TLS and no HTTP/2 of its own.** They are for a proxy or a forwarder
+  in front (a `wss://` url of `nw_ws_clt` goes through one too), and
+  `nw_http_clt` has them from libcurl. `nw_req` stays what it is, GET and
+  POST over plain HTTP inside a trusted network with nothing to link: no
+  https, no request headers, no retries.
 - **`nw_ses_send` writes at once; sends are not delayed to batch them.**
   A message that the socket takes goes out without being copied or kept.
   Holding messages until the end of the turn would keep each one in a buf
@@ -314,10 +318,11 @@ them again without a new reason:
 - **The library names only the threads it keeps for itself** (`nw_dns`,
   `nw_req`, `nw_log`). The workers of a hub, a job pool or an exe are the program's
   to name, in their `on_thread_start`.
-- **`nw_ws` does not check that a text message is valid UTF-8.** A program
-  that passes the text of one client on to browsers checks it first.
-- **`nw_ws` compresses without context takeover, in both directions.** The
-  server answers so to every offer of permessage-deflate (RFC 7692 lets it
+- **`nw_ws_svr` does not check that a text message is valid UTF-8.** A
+  program that passes the text of one client on to browsers checks it
+  first.
+- **`nw_ws_svr` compresses without context takeover, in both
+  directions.** The server answers so to every offer of permessage-deflate (RFC 7692 lets it
   ask that of the client too): no connection keeps compression state, and
   a broadcast is compressed once. A message that does not get smaller is
   sent plain; the extension decides it per message.
@@ -345,9 +350,9 @@ them again without a new reason:
 - **Timeouts of `nw_svr` are accurate to about a second**, checked by one
   timer that walks the connections.
 - **Plain C for Linux, kept simple.** GNU C11 (`void *` arithmetic, `%m`,
-  `__thread`), no C++, no new dependency (zlib is the one taken, for
-  WebSocket compression, and only by `http/`), no configuration knob
-  without a user for it. A fixed constant beats an option.
+  `__thread`), no C++, no new dependency (zlib and libcurl are the
+  ones taken, and only by `http/`), no configuration knob without a user
+  for it. A fixed constant beats an option.
 
 ## Names
 
@@ -428,7 +433,8 @@ a paragraph in `README.md`.
 Things the code depends on that are easy to break:
 
 - `asnw/` includes nothing of `http/`, and builds without it and without
-  zlib. What a protocol needs goes into the protocol's own directory.
+  zlib and libcurl. What a protocol needs goes into the protocol's own
+  directory.
 - A callback may close its own connection, or release other ones, and the
   library goes on reading the session afterwards: see the note on pools
   above before touching anything that frees memory. `make check-shrink` is

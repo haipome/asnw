@@ -4,7 +4,7 @@
  * mutated or random - makes the parser touch memory outside the request.
  */
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 /* an exact size heap copy: AddressSanitizer catches any access beyond it */
 static char *copy_of(const char *s, size_t size)

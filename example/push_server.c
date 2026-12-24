@@ -8,7 +8,7 @@
 # include <signal.h>
 # include <unistd.h>
 # include <pthread.h>
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 /*
  * clients subscribe to topics with "sub <topic>". a thread of its own (the

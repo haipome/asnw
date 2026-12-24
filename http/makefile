@@ -2,7 +2,7 @@ SOURCE  := $(wildcard *.c)
 OBJS    := $(patsubst %.c, %.o, $(SOURCE))
 CC      := gcc
 CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -O2 -g -std=gnu11 -MMD -MP
-INCS    := -I ../asnw
+INCS    := -I ../asnw $(shell pkg-config --cflags libcurl 2>/dev/null)
 
 .PHONY : all clean
 

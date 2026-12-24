@@ -1,7 +1,7 @@
 /*
  * on_send of a hub: what nw_hub_send and nw_hub_broadcast bring to a
  * connection is given to the hook, on the worker of that connection, in
- * place of being sent as it is. nw_ws and nw_http are built on it; here
+ * place of being sent as it is. nw_ws_svr and nw_http_svr are built on it; here
  * it is looked at on its own.
  *
  * - by id from the hub thread, from another worker, and from the own

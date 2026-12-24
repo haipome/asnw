@@ -1,5 +1,5 @@
 /*
- * nw_http on several threads (thread_count in the cfg): requests handled
+ * nw_http_svr on several threads (thread_count in the cfg): requests handled
  * on the worker of their connection, answered there at once, later through
  * a nw_job of that thread, or from another thread by id. The main thread
  * accepts and runs the test clients. Run under ThreadSanitizer.
@@ -7,7 +7,7 @@
 # include <pthread.h>
 # include <sys/socket.h>
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE (256 * 1024)
 # define THREADS  3

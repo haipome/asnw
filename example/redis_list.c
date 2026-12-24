@@ -40,7 +40,7 @@
  *   that is still coming in, so that a big one is not read again from its
  *   start for every piece that arrives.
  * - a broken command is a message too. decode_pkg must not send, so it hands
- *   the broken bytes on, and on_recv_pkg answers and shuts down, as nw_http
+ *   the broken bytes on, and on_recv_pkg answers and shuts down, as nw_http_svr
  *   does with a bad request.
  * - one thread keeps the answers in order: a network thread answers nothing
  *   itself, and when the queue of the exe is full the connection is closed

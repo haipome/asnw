@@ -5,7 +5,7 @@
 #   make clients          the library and every client (libas_*.a), whose
 #                         client libraries must all be installed
 #   make as_redis         the library and one client: as_pgsql, as_mysql,
-#                         as_http_clt, as_ws_clt, as_redis or as_kafka
+#                         as_redis or as_kafka
 #   make check            run unit tests (debug build)
 #   make check-asan       same under AddressSanitizer + UBSan, plus the
 #                         reproducers for open bugs (unittest/kb_*.c), if any
@@ -48,7 +48,9 @@ LIB_SRC := $(wildcard asnw/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))
 LIB     := $(B)/libasnw.a
 
-# HTTP and WebSocket, on top of the library, which uses nothing of it
+# HTTP and WebSocket, a server and a client each, on top of the library,
+# which uses nothing of it. nw_http_clt is the one that needs libcurl
+HTTP_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
 HTTP_SRC := $(wildcard http/*.c)
 HTTP_OBJ := $(patsubst %.c,$(B)/%.o,$(HTTP_SRC))
 HTTP_LIB := $(B)/libnwhttp.a
@@ -63,13 +65,9 @@ PGSQL_CFLAGS := $(shell pkg-config --cflags libpq 2>/dev/null || echo -I/usr/inc
 PGSQL_LIB  := $(B)/libas_pgsql.a
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
 MYSQL_LIB  := $(B)/libas_mysql.a
-HTTP_CLT_CFLAGS := $(shell pkg-config --cflags libcurl 2>/dev/null)
-HTTP_CLT_LIB := $(B)/libas_http_clt.a
-# as_ws_clt needs nothing more than asnw and zlib
-WS_CLT_LIB := $(B)/libas_ws_clt.a
 REDIS_LIB := $(B)/libas_redis.a
 KAFKA_LIB := $(B)/libas_kafka.a
-CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(HTTP_CLT_LIB) $(WS_CLT_LIB) $(REDIS_LIB) $(KAFKA_LIB)
+CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(REDIS_LIB) $(KAFKA_LIB)
 
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
@@ -78,7 +76,7 @@ UT_SRC := $(wildcard unittest/*.c)
 UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 
 .PHONY: all lib examples tests check check-asan check-tsan check-valgrind coverage lint clean check-shrink
-.PHONY: clients as_pgsql as_mysql as_http_clt as_ws_clt as_redis as_kafka
+.PHONY: clients as_pgsql as_mysql as_redis as_kafka
 .SECONDARY:
 
 all: lib examples tests
@@ -88,8 +86,6 @@ lib: $(LIB) $(HTTP_LIB) $(RPC_LIB)
 clients: $(LIB) $(CLIENT_LIBS)
 as_pgsql: $(LIB) $(PGSQL_LIB)
 as_mysql: $(LIB) $(MYSQL_LIB)
-as_http_clt: $(LIB) $(HTTP_CLT_LIB)
-as_ws_clt: $(LIB) $(WS_CLT_LIB)
 as_redis: $(LIB) $(REDIS_LIB)
 as_kafka: $(LIB) $(KAFKA_LIB)
 examples: $(EXAMPLES)
@@ -119,14 +115,6 @@ $(MYSQL_LIB): $(B)/clients/as_mysql.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(HTTP_CLT_LIB): $(B)/clients/as_http_clt.o
-	rm -f $@
-	ar rcs $@ $^
-
-$(WS_CLT_LIB): $(B)/clients/as_ws_clt.o
-	rm -f $@
-	ar rcs $@ $^
-
 $(REDIS_LIB): $(B)/clients/as_redis.o
 	rm -f $@
 	ar rcs $@ $^
@@ -148,13 +136,9 @@ MYSQL_USERS := $(B)/unittest/t_mysql
 $(B)/clients/as_mysql.o $(patsubst %,%.o,$(MYSQL_USERS)): CFLAGS += $(MYSQL_CFLAGS)
 $(MYSQL_USERS): $(MYSQL_LIB)
 $(MYSQL_USERS): LDLIBS := $(MYSQL_LIB) $(LIB) -lmariadb $(LDLIBS)
-HTTP_CLT_USERS := $(B)/unittest/t_http_clt
-$(B)/clients/as_http_clt.o $(patsubst %,%.o,$(HTTP_CLT_USERS)): CFLAGS += $(HTTP_CLT_CFLAGS)
-$(HTTP_CLT_USERS): $(HTTP_CLT_LIB)
-$(HTTP_CLT_USERS): LDLIBS := $(HTTP_CLT_LIB) $(LIB) -lcurl $(LDLIBS)
-WS_CLT_USERS := $(B)/unittest/t_ws_clt
-$(WS_CLT_USERS): $(WS_CLT_LIB)
-$(WS_CLT_USERS): LDLIBS := $(WS_CLT_LIB) $(LIB) $(LDLIBS)
+# what uses nw_http_clt links libcurl, the rest of http/ does not need it
+$(B)/http/nw_http_clt.o $(B)/unittest/t_http_clt.o: CFLAGS += $(HTTP_CFLAGS)
+$(B)/unittest/t_http_clt: LDLIBS += -lcurl
 REDIS_USERS := $(B)/unittest/t_redis
 $(REDIS_USERS): $(REDIS_LIB)
 $(REDIS_USERS): LDLIBS := $(REDIS_LIB) $(LIB) -lhiredis $(LDLIBS)
@@ -204,7 +188,7 @@ coverage:
 	@unittest/coverage.sh build/cov
 
 lint:
-	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Iasnw -fsyntax-only $(LIB_SRC) $(HTTP_SRC)
+	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Iasnw $(HTTP_CFLAGS) -fsyntax-only $(LIB_SRC) $(HTTP_SRC)
 	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw http rpc
 
 clean:

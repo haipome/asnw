@@ -2,8 +2,8 @@
  * WebSocket server (RFC 6455) on top of nw_svr.
  */
 
-# ifndef _NW_WS_H_
-# define _NW_WS_H_
+# ifndef _NW_WS_SVR_H_
+# define _NW_WS_SVR_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -12,7 +12,7 @@
 # include "nw_buf.h"
 # include "nw_svr.h"
 # include "nw_hub.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 /*
  * nw_ws_svr is a websocket server: clients connect to its tcp or unix
@@ -341,7 +341,7 @@ void nw_ws_svr_release(nw_ws_svr *svr);
 nw_ws_svr *nw_ws_svr_of(nw_ses *ses);
 
 /* what on_privdata_alloc returned for this connection, NULL if that
- * callback is not set. note: ses->privdata belongs to nw_ws */
+ * callback is not set. note: ses->privdata belongs to nw_ws_svr */
 void *nw_ws_privdata(nw_ses *ses);
 
 /*

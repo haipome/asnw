@@ -210,7 +210,7 @@ if (entry) {
 
 ## Several threads
 
-`cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http` and `nw_ws`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
+`cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http_svr` and `nw_ws_svr`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
 
 `rpc_svr_broadcast` may be called from any thread too and goes to the connections of all of them, copied once.
 

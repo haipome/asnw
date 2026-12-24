@@ -3,7 +3,7 @@
  * process, curl in the parent. Skipped when curl is not installed.
  */
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 # include <stdarg.h>
 # include <sys/wait.h>
 # include <time.h>

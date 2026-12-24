@@ -4,7 +4,7 @@
  * Skipped when python3 or the library is not installed.
  */
 # include "common.h"
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 # include <sys/wait.h>
 
 static void on_open(nw_ses *ses)

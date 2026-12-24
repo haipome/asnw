@@ -9,7 +9,7 @@
 # include <strings.h>
 # include <time.h>
 
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define NW_HTTP_DEFAULT_MAX_REQUEST    (64 * 1024)
 # define NW_HTTP_MAX_REQUEST_LIMIT      (1024 * 1024 * 1024)

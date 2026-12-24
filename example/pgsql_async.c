@@ -27,7 +27,7 @@
 # include <string.h>
 # include <signal.h>
 
-# include "nw_http.h"
+# include "nw_http_svr.h"
 # include "as_pgsql.h"
 
 # define MAX_SLEEP_MS   10000

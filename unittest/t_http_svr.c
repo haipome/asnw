@@ -5,7 +5,7 @@
  * timeouts and the ways a connection ends.
  */
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE (2 * 1024 * 1024)
 
