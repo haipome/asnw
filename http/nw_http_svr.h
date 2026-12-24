@@ -281,7 +281,7 @@ int nw_http_reply(nw_ses *ses, nw_http_response *rsp);
  * with threads, for a connection of another thread: the response is copied
  * and queued; 0 then means queued (if the connection is gone or has no
  * request waiting when its thread gets to it, the response is dropped),
- * -1 that it could not be */
+ * -1 that it could not be, or that a header holds a line break */
 int nw_http_reply_id(nw_http_svr *svr, uint64_t id, nw_http_response *rsp);
 
 /* shortcut for a response that is only a status and a body. content_type

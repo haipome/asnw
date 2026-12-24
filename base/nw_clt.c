@@ -362,6 +362,7 @@ static void on_connect(nw_ses *ses, bool result)
     nw_timer_stop(&clt->timer);
     clt->connected = true;
     clt->connect_time = nw_loop_monotonic();
+    clt->ses.active_time = clt->connect_time;
     set_socket_option(clt, clt->ses.sockfd);
     nw_sock_local_addr(ses->sockfd, ses->local_addr);
     if (clt->type.on_connect)

@@ -141,6 +141,7 @@ static size_t write_stream(nw_ses *ses, const void *data, size_t size)
         int ret = send(ses->sockfd, data + spos, size - spos, MSG_NOSIGNAL);
         if (ret > 0) {
             spos += ret;
+            ses->written += ret;
         } else if (ret < 0) {
             if (errno == EINTR)
                 continue;
@@ -888,6 +889,15 @@ size_t nw_ses_pending(nw_ses *ses)
     return ses->write_pending;
 }
 
+uint64_t nw_ses_delivered(nw_ses *ses)
+{
+    int left = 0;
+    if (ses->sockfd < 0 || ioctl(ses->sockfd, SIOCOUTQ, &left) < 0 || left < 0)
+        return 0;
+    /* of a unix socket left is the memory in use, more than the bytes */
+    return (uint64_t)left < ses->written ? ses->written - left : 0;
+}
+
 /* is this a session that reads and writes data right now: not a listening
  * one, not one that is still connecting, not a closed one, not one that a
  * send failed on */
@@ -989,6 +999,7 @@ int nw_ses_close(nw_ses *ses)
     ses->deadline = 0;
     ses->idle_mark = 0;
     ses->write_pending = 0;
+    ses->written = 0;
     ses->read_paused = false;
     ses->resume_decode = false;
     if (ses->sockfd >= 0) {

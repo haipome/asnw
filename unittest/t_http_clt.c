@@ -2,10 +2,13 @@
  * ASNW_HTTPS_URL (and ASNW_HTTPS_CA, a CA file, if the system ones won't
  * do), one https request too */
 # include "common.h"
+# include <dlfcn.h>
+# include <netdb.h>
 # include <time.h>
 # include <unistd.h>
 # include "nw_http_svr.h"
 # include "nw_http_clt.h"
+# include <curl/curl.h>
 
 static nw_http_svr *svr;
 static char base[64];
@@ -49,9 +52,7 @@ static double now(void)
  * with nothing else going on */
 static nw_timer beat;
 
-static void on_beat(nw_timer *timer, void *privdata)
-{
-}
+static void on_beat(nw_timer *timer, void *privdata);
 
 static void wait_for(int *count, int want, double max)
 {
@@ -59,6 +60,25 @@ static void wait_for(int *count, int want, double max)
     while (*count < want && now() < end)
         ev_run(nw_default_loop, EVRUN_ONCE);
 }
+
+/* a name server that takes its time for one name, on a thread of libcurl */
+static int slow_lookups, slow_lookups_done;
+
+int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)
+{
+    if (node && strcmp(node, "slow.test") == 0) {
+        __atomic_fetch_add(&slow_lookups, 1, __ATOMIC_SEQ_CST);
+        usleep(1500 * 1000);
+        __atomic_fetch_add(&slow_lookups_done, 1, __ATOMIC_SEQ_CST);
+        return EAI_AGAIN;
+    }
+    int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **) =
+        dlsym(RTLD_NEXT, "getaddrinfo");
+    return real(node, service, hints, res);
+}
+
+/* the longest the loop stood still, by the beat of 10 ms */
+static double last_beat, longest_gap;
 
 static void on_slow(nw_timer *timer, void *privdata)
 {
@@ -259,6 +279,92 @@ static void test_requests(void)
     nw_http_clt_release(h);
 }
 
+static void on_beat(nw_timer *timer, void *privdata)
+{
+    double t = now();
+    if (t - last_beat > longest_gap)
+        longest_gap = t - last_beat;
+    last_beat = t;
+}
+
+/* a request that times out, and a client released, while a name is still
+ * looked up. regression (fixed): libcurl waited for the lookup to end, on the
+ * loop, which stood still for as long */
+static void test_slow_lookup(void)
+{
+    nw_http_clt *h = client(0, 0, 0);
+    nw_http_clt_req req;
+    memset(&req, 0, sizeof(req));
+    req.url = "http://slow.test/";
+    req.timeout = 0.3;
+    seen a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &a), 0);
+    double t0 = now();
+    last_beat = t0;
+    longest_gap = 0;
+    wait_for(&a.count, 1, 5);
+    double took = now() - t0;
+    CHECK_EQ(a.count, 1);
+    CHECK_EQ(a.status, NW_HTTP_CLT_TIMEOUT);
+    int never = 0;
+    wait_for(&never, 1, 0.1);
+    fprintf(stderr, "a lookup of 1.5 s, timeout 0.3 s: told after %.2f s, the loop stood still for %.2f s at most\n",
+            took, longest_gap);
+# if LIBCURL_VERSION_NUM >= 0x075700
+    CHECK(took >= 0.25 && took < 0.8);
+    CHECK(longest_gap < 0.3);
+# endif
+    req.timeout = 5;
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &b), 0);
+    wait_for(&never, 1, 0.1);
+    t0 = now();
+    nw_http_clt_release(h);
+    CHECK_EQ(b.status, NW_HTTP_CLT_SHUTDOWN);
+# if LIBCURL_VERSION_NUM >= 0x075700
+    CHECK(now() - t0 < 0.3);
+# endif
+    /* the threads of the lookups end by themselves */
+    for (int i = 0; i < 400 && __atomic_load_n(&slow_lookups_done, __ATOMIC_SEQ_CST) < 2; ++i)
+        usleep(10 * 1000);
+    CHECK_EQ(slow_lookups, 2);
+    CHECK_EQ(slow_lookups_done, 2);
+    usleep(50 * 1000);
+}
+
+/* one connection to the server, taken by a request that is not answered:
+ * those that wait for it time out in their own time. regression (fixed):
+ * libcurl looked at their timeouts only when the connection was free again */
+static void test_timeout_while_waiting(void)
+{
+    done_reset();
+    nw_http_clt *h = client(0, 0, 1);
+    seen first, waiting[3], after;
+    CHECK_EQ(get(h, "/slow", 5, &first), 0);
+    double t0 = now();
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(get(h, "/hello", 0.2 + i * 0.1, &waiting[i]), 0);
+    for (int i = 0; i < 3; ++i) {
+        wait_for(&waiting[i].count, 1, 5);
+        double took = now() - t0;
+        CHECK_EQ(waiting[i].status, NW_HTTP_CLT_TIMEOUT);
+        CHECK(waiting[i].message[0] != 0);
+        CHECK(took >= 0.15 + i * 0.1 && took < 0.4 + i * 0.1);
+    }
+    CHECK_EQ(first.count, 0);
+    CHECK_EQ(told[NW_HTTP_CLT_TIMEOUT], 3);
+    /* the first is answered, and the connection goes on */
+    wait_for(&first.count, 1, 5);
+    CHECK_EQ(first.status, NW_HTTP_CLT_OK);
+    CHECK_EQ(get(h, "/hello", 0, &after), 0);
+    wait_for(&after.count, 1, 5);
+    CHECK_EQ(after.status, NW_HTTP_CLT_OK);
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(waiting[i].count, 1);
+    nw_http_clt_release(h);
+}
+
 static void test_limits(void)
 {
     /* a body over the limit */
@@ -434,6 +540,8 @@ int main(void)
     nw_timer_start(&beat);
     test_requests();
     test_methods();
+    test_slow_lookup();
+    test_timeout_while_waiting();
     test_limits();
     test_many();
     test_release();

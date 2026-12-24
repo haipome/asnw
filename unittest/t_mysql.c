@@ -600,6 +600,58 @@ static void test_lost_in_result(void)
     as_mysql_release(pool);
 }
 
+# if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+static long resident(void)
+{
+    long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    CHECK(f != NULL);
+    CHECK_EQ(fscanf(f, "%*s %ld", &pages), 1);
+    fclose(f);
+    return pages * sysconf(_SC_PAGESIZE);
+}
+# else
+/* a sanitizer keeps what was freed; asan tells of a leak itself */
+static long resident(void)
+{
+    return 0;
+}
+# endif
+
+/* a query that times out in the middle of a big result, and a pool released
+ * then: what was read so far is given back. regression (fixed): it stayed in
+ * the client library, some 40 MB each time here */
+static void test_timeout_in_big_result(void)
+{
+    done_reset();
+    long before = 0;
+    for (int i = 0; i < 5; ++i) {
+        as_mysql_pool *pool = pool_new(NULL, 1, 0.4, 0);
+        seen s;
+        CHECK_EQ(query(pool, "SELECT 1", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        const char *big = "SELECT REPEAT('x', 100000), SLEEP(0.0005) FROM information_schema.COLUMNS a, "
+            "information_schema.COLUMNS b LIMIT 100000";
+        CHECK_EQ(query(pool, big, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_TIMEOUT);
+        CHECK_EQ(query(pool, "SELECT 'back'", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        CHECK_EQ(query(pool, big, &s), 0);
+        run_for(0.2);
+        CHECK_EQ(s.count, 0);
+        as_mysql_release(pool);
+        CHECK_EQ(s.status, AS_MYSQL_SHUTDOWN);
+        if (i == 0)
+            before = resident();
+    }
+    long grown = resident() - before;
+    fprintf(stderr, "4 times a big result cut short, twice each: %ld KB more\n", grown / 1024);
+    CHECK(grown < 20 * 1024 * 1024);
+}
+
 /* a CALL whose procedure fails inside a transaction of its own leaves the
  * connection in it, and the error does not say so. regression (fixed): the
  * next query, of anyone, went into that transaction, was told OK, and was
@@ -737,6 +789,7 @@ int main(void)
     test_release_in_callback();
     test_transaction_on_pool();
     test_lost_in_result();
+    test_timeout_in_big_result();
     test_call_fails_in_transaction();
     nw_loop_release();
     mysql_library_end();

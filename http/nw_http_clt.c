@@ -19,6 +19,9 @@
 # define DEFAULT_REQUESTS         10000
 # define DEFAULT_TIMEOUT          10.0
 # define DEFAULT_BODY_SIZE        (16 * 1024 * 1024)
+/* our own timer of a request is this much later than the timeout libcurl
+ * has: where libcurl ends the request itself, it knows better why */
+# define DEADLINE_DELAY           0.05
 
 /* a socket of libcurl, watched on the loop */
 typedef struct nw_http_clt_sock {
@@ -40,6 +43,9 @@ typedef struct nw_http_clt_request {
     void *privdata;
     /* nw_loop_monotonic() when it was asked for */
     double start;
+    /* ends it when libcurl does not */
+    nw_timer deadline;
+    double timeout;
     /* the response */
     char *body;
     size_t body_size;
@@ -237,6 +243,7 @@ static void request_unlink(nw_http_clt *h, request *r)
 
 static void request_free(request *r)
 {
+    nw_timer_stop(&r->deadline);
     if (r->easy)
         curl_easy_cleanup(r->easy);
     curl_slist_free_all(r->headers);
@@ -268,6 +275,20 @@ static void request_answer(nw_http_clt *h, request *r, nw_http_clt_status status
         h->cfg.on_done(status, reply.code, nw_loop_monotonic() - r->start, url ? url : "", reply.message);
     }
     r->callback(&reply, r->privdata);
+}
+
+/* libcurl does not look at the timeout of a request that waits for a
+ * connection until it gets one, which may be much later */
+static void on_deadline(nw_timer *timer, void *privdata)
+{
+    request *r = privdata;
+    nw_http_clt *h = r->h;
+    curl_multi_remove_handle(h->multi, r->easy);
+    request_unlink(h, r);
+    char message[128];
+    snprintf(message, sizeof(message), "no answer in %g seconds, most of them waiting for a connection", r->timeout);
+    request_answer(h, r, NW_HTTP_CLT_TIMEOUT, message);
+    request_free(r);
 }
 
 /* the transfers that are over: answered, taken off */
@@ -377,6 +398,11 @@ int nw_http_clt_request(nw_http_clt *h, nw_http_clt_req *req, nw_http_clt_callba
     curl_easy_setopt(e, CURLOPT_ERRORBUFFER, r->error);
     curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(e, CURLOPT_TIMEOUT_MS, (long)(timeout * 1000));
+# if LIBCURL_VERSION_NUM >= 0x075700
+    /* a lookup still running when the request ends is left to its thread:
+     * libcurl would wait for it else, and the loop with it */
+    curl_easy_setopt(e, CURLOPT_QUICK_EXIT, 1L);
+# endif
     curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_body);
     curl_easy_setopt(e, CURLOPT_WRITEDATA, r);
     curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, on_header);
@@ -433,6 +459,9 @@ int nw_http_clt_request(nw_http_clt *h, nw_http_clt_req *req, nw_http_clt_callba
     h->requests = r;
     h->in_flight++;
     r->start = nw_loop_monotonic();
+    r->timeout = timeout;
+    nw_timer_set(&r->deadline, timeout + DEADLINE_DELAY, false, on_deadline, r);
+    nw_timer_start(&r->deadline);
     return 0;
 }
 

@@ -185,11 +185,18 @@ static void on_ping(nw_timer *timer, void *privdata)
         return;
     /* by the bytes that came, not by whole frames: a big message may take
      * longer than this */
-    if (nw_loop_monotonic() - ws->clt->ses.active_time > ws->cfg.ping_interval + ws->cfg.timeout) {
+    nw_ses *ses = &ws->clt->ses;
+    double now = nw_loop_monotonic();
+    bool waits = nw_ws_ping_waits(&ws->life.ping, nw_ses_delivered(ses), now);
+    double alive = ses->active_time > ws->life.ping.moved ? ses->active_time : ws->life.ping.moved;
+    if (now - alive > ws->cfg.ping_interval + ws->cfg.timeout) {
         fail(ws, "%s", "the server said nothing in time");
         return;
     }
-    send_frame(ws, NW_WS_FIN | NW_WS_OP_PING, NULL, 0);
+    if (!waits) {
+        send_frame(ws, NW_WS_FIN | NW_WS_OP_PING, NULL, 0);
+        ws->life.ping.end = ses->written + nw_ses_pending(ses);
+    }
 }
 
 static void timer_start(nw_ws_clt *ws, double seconds, nw_timer_callback callback)
@@ -375,6 +382,7 @@ static void on_handshake(nw_ws_clt *ws, char *head)
     ws->deflate.agreed = deflate;
     ws->state = OPEN;
     ws->life.opened = true;
+    memset(&ws->life.ping, 0, sizeof(ws->life.ping));
     nw_timer_stop(&ws->life.timer);
     nw_timer_set(&ws->life.ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
     nw_timer_start(&ws->life.ping_timer);

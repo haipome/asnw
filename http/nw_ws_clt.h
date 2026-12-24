@@ -34,7 +34,9 @@
  *
  * the client masks what it sends, with keys from getrandom, as the RFC
  * asks of a client. it pings the server every ping_interval; a connection
- * that has said nothing at all for ping_interval + timeout is taken as lost.
+ * that has said nothing at all for ping_interval + timeout is taken as lost,
+ * but not while a ping waits behind a big message that the server goes on
+ * taking.
  * with deflate, it offers permessage-deflate, each message compressed on its
  * own (client_no_context_takeover; it asks the server for the same, and
  * copes if the server does not agree).
@@ -146,6 +148,7 @@ struct nw_ws_clt {
         /* the handshake, a close to be answered, or when to connect again */
         nw_timer timer;
         nw_timer ping_timer;
+        nw_ws_ping ping;
     } life;
     /* permessage-deflate */
     struct {

@@ -75,6 +75,7 @@ typedef struct nw_ws_conn {
     char *message;
     size_t message_size;
     size_t message_total;
+    nw_ws_ping ping;
     void *privdata;
 } nw_ws_conn;
 
@@ -1335,13 +1336,16 @@ static void on_timeout(nw_ses *ses)
         nw_svr_close(svr->raw_svr, ses);
         return;
     }
-    double silence = nw_loop_monotonic() - ses->active_time;
-    if (silence >= svr->idle_timeout) {
+    double now = nw_loop_monotonic();
+    bool waits = nw_ws_ping_waits(&conn->ping, nw_ses_delivered(ses), now);
+    double alive = ses->active_time > conn->ping.moved ? ses->active_time : conn->ping.moved;
+    if (now - alive >= svr->idle_timeout) {
         report(svr, ses, "idle too long");
         ws_close(ses, conn, NW_WS_CLOSE_GOING_AWAY, "idle timeout");
-    } else {
+    } else if (!waits) {
         /* a live client answers with a pong, which ends the silence */
         send_frame(ses, NW_WS_OP_PING, NULL, 0);
+        conn->ping.end = ses->written + nw_ses_pending(ses);
     }
 }
 

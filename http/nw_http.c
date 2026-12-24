@@ -645,6 +645,15 @@ void nw_ws_accept_key(const char *key, char *accept)
     nw_http_base64_encode(digest, sizeof(digest), accept);
 }
 
+bool nw_ws_ping_waits(nw_ws_ping *ping, uint64_t delivered, double now)
+{
+    bool waits = delivered < ping->end;
+    if (waits && delivered > ping->delivered)
+        ping->moved = now;
+    ping->delivered = delivered;
+    return waits;
+}
+
 bool nw_ws_reserve(uint8_t **buf, size_t *buf_size, size_t size)
 {
     if (*buf_size >= size)

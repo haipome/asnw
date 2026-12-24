@@ -183,6 +183,23 @@ int nw_http_frame_parse(nw_http_frame *frame, char *data, nw_http_request *req);
  * characters. accept needs 29 bytes */
 void nw_ws_accept_key(const char *key, char *accept);
 
+/* a ping goes out behind what was sent before it. with a big message on its
+ * way the peer can't answer it for as long as that takes to arrive, which is
+ * no silence as long as more of it does. all 0 for a new connection */
+typedef struct nw_ws_ping {
+    /* the bytes of the connection up to the end of the last ping */
+    uint64_t end;
+    /* those the peer had got at the last look, and the time (of
+     * nw_loop_monotonic) at which there were more of them than before, with
+     * the ping still to come */
+    uint64_t delivered;
+    double moved;
+} nw_ws_ping;
+
+/* a look at it: delivered as nw_ses_delivered says. return true while the
+ * peer has not got the last ping: another one is of no use */
+bool nw_ws_ping_waits(nw_ws_ping *ping, uint64_t delivered, double now);
+
 /* make *buf, of *buf_size bytes, hold size bytes or more, its content kept.
  * return false if there is no memory: it is then as it was */
 bool nw_ws_reserve(uint8_t **buf, size_t *buf_size, size_t size);

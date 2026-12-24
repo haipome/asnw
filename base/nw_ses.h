@@ -69,9 +69,9 @@ typedef struct nw_ses {
     /* the nw_svr this session belongs to, NULL for a nw_clt session */
     void *svr;
 
-    /* when data last arrived on this session, a time of nw_loop_monotonic
-     * (not a date). `nw_loop_monotonic() - ses->active_time` is how long
-     * the peer has been silent */
+    /* when data last arrived on this session, or it was connected, a time
+     * of nw_loop_monotonic (not a date). `nw_loop_monotonic() -
+     * ses->active_time` is how long the peer has been silent */
     double active_time;
     /* timeouts of a nw_svr connection, managed by nw_svr: see
      * nw_svr_set_idle_timeout and nw_svr_set_deadline */
@@ -91,6 +91,8 @@ typedef struct nw_ses {
     size_t close_pending;
     /* flow control, see nw_ses_pending and nw_ses_pause_read */
     size_t write_pending;
+    /* bytes written to the socket, see nw_ses_delivered */
+    uint64_t written;
     bool read_paused;
     bool resume_decode;
     /* a connection of a server with proxy_protocol that waits for its
@@ -179,6 +181,12 @@ int nw_ses_send_fd(nw_ses *ses, int fd);
 /* bytes accepted by nw_ses_send and not written to the socket yet. 0 for a
  * dgram session, which never queues */
 size_t nw_ses_pending(nw_ses *ses);
+
+/* bytes sent on a connection that the peer has got, as its system
+ * acknowledged them: not those that wait here (nw_ses_pending), nor those
+ * that wait in the socket or are on their way. it only grows, for as long
+ * as the peer takes what it is sent. for stream sessions */
+uint64_t nw_ses_delivered(nw_ses *ses);
 
 /*
  * stop reading from a session: no more on_recv_pkg for it, the data stays

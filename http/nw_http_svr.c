@@ -73,6 +73,24 @@ static bool is_auto_header(nw_http_header *header)
         nw_http_header_is(header, "Transfer-Encoding");
 }
 
+/* can it be sent: a status of three digits, and no line break that would
+ * let what follows it pose as a further header, or as another response */
+static bool is_valid(nw_http_response *rsp)
+{
+    if (rsp->status < 100 || rsp->status > 999 || rsp->header_count > NW_HTTP_MAX_HEADERS)
+        return false;
+    if (rsp->reason && has_line_break(rsp->reason, strlen(rsp->reason)))
+        return false;
+    for (uint32_t i = 0; i < rsp->header_count; ++i) {
+        nw_http_header *header = &rsp->headers[i];
+        size_t name_len = strlen(header->name);
+        if (name_len == 0 || has_line_break(header->name, name_len) ||
+                has_line_break(header->value, strlen(header->value)))
+            return false;
+    }
+    return true;
+}
+
 /* send a response on a connection and decide what becomes of it. the
  * session is not closed in here: that comes later, from the loop */
 static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_response *rsp, bool keep_alive)
@@ -83,17 +101,11 @@ static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_
     size_t body_size = bodyless ? 0 : rsp->body_size;
     bool has_date = false;
 
-    if (rsp->status < 100 || rsp->status > 999 || has_line_break(reason, strlen(reason)))
+    if (!is_valid(rsp))
         return -1;
     size_t need = 160 + strlen(reason);
-    for (uint32_t i = 0; i < rsp->header_count; ++i) {
-        nw_http_header *header = &rsp->headers[i];
-        size_t name_len = strlen(header->name);
-        size_t value_len = strlen(header->value);
-        if (name_len == 0 || has_line_break(header->name, name_len) || has_line_break(header->value, value_len))
-            return -1;
-        need += name_len + value_len + 4;
-    }
+    for (uint32_t i = 0; i < rsp->header_count; ++i)
+        need += strlen(rsp->headers[i].name) + strlen(rsp->headers[i].value) + 4;
     if (need > svr->send_buf_size) {
         size_t new_size = svr->send_buf_size;
         while (new_size < need)
@@ -277,7 +289,9 @@ static void *get_post_buf(size_t size)
 
 static int post_reply(nw_http_svr *svr, uint64_t id, nw_http_response *rsp)
 {
-    if (id == 0 || rsp->header_count > NW_HTTP_MAX_HEADERS)
+    /* told here: on the thread of the connection nobody could be, and the
+     * request would never be answered */
+    if (id == 0 || !is_valid(rsp))
         return -1;
     size_t reason_len = rsp->reason ? strlen(rsp->reason) + 1 : 0;
     size_t size = sizeof(struct reply_request) + reason_len + rsp->body_size;

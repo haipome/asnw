@@ -21,7 +21,9 @@
  * its timer are watched on the loop of the thread that created the client
  * (CURLMOPT_SOCKETFUNCTION, CURLMOPT_TIMERFUNCTION), and that is where every
  * callback is called. a name is looked up by libcurl on a thread of its own
- * (AsynchDNS), not on the loop.
+ * (AsynchDNS), not on the loop. a request that times out while its name is
+ * looked up leaves that thread to itself with libcurl 7.87 and later; an
+ * older one waits for the lookup to end, and the loop stands still.
  *
  * it is not to be used from another thread; with a nw_hub, every worker
  * creates a client of its own in on_thread_start. nw_req, for comparison,

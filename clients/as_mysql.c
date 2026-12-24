@@ -274,17 +274,49 @@ static void watch(as_mysql_conn *c, int wait)
 
 static void on_retry(nw_timer *timer, void *privdata);
 
+/* the client library in the middle of a query is a call of it that waits:
+ * what it has read so far is in there, and mysql_close does not free it. so
+ * the call goes on, on a socket that is shut down, and ends with an error
+ * and nothing left behind */
+static void end_step(as_mysql_conn *c)
+{
+    int ready = MYSQL_WAIT_READ | MYSQL_WAIT_WRITE, wait, ret;
+    MYSQL_RES *res = NULL;
+    do {
+        switch (c->query.op) {
+        case OP_QUERY:
+            wait = mysql_real_query_cont(&ret, c->mysql, ready);
+            break;
+        case OP_STORE:
+        case OP_STORE_MORE:
+            wait = mysql_store_result_cont(&res, c->mysql, ready);
+            break;
+        case OP_NEXT:
+            wait = mysql_next_result_cont(&ret, c->mysql, ready);
+            break;
+        default:
+            wait = 0;
+            break;
+        }
+    } while (wait);
+    if (res)
+        mysql_free_result(res);
+}
+
 /* the socket is shut down first: in the middle of a query the protocol is
  * out of step, and mysql_close would say goodbye on it (COM_QUIT) and could
  * wait. gracefully only an idle connection, at the end of the pool */
-static void mysql_drop(MYSQL *mysql, bool graceful)
+static void conn_drop(as_mysql_conn *c, bool graceful)
 {
     if (!graceful) {
-        int fd = mysql_get_socket(mysql);
+        int fd = mysql_get_socket(c->mysql);
         if (fd >= 0)
             shutdown(fd, SHUT_RDWR);
+        end_step(c);
     }
-    mysql_close(mysql);
+    mysql_close(c->mysql);
+    c->mysql = NULL;
+    c->query.op = OP_NONE;
 }
 
 /* closed: the query on it, if any, is told with status. connected again
@@ -302,13 +334,11 @@ static void conn_close(as_mysql_conn *c, as_mysql_status status, const char *mes
         mysql_free_result(c->query.res);
         c->query.res = NULL;
     }
+    if (c->mysql)
+        conn_drop(c, false);
+    /* not before: the library may still have been sending it */
     free(c->query.text);
     c->query.text = NULL;
-    if (c->mysql) {
-        mysql_drop(c->mysql, false);
-        c->mysql = NULL;
-    }
-    c->query.op = OP_NONE;
     c->unsure = false;
     c->state = reconnect > 0 ? DOWN : START;
     if (c->held)
@@ -929,13 +959,12 @@ void as_mysql_release(as_mysql_pool *pool)
             nw_dns_cancel(c->addr.dns);
         if (c->query.res)
             mysql_free_result(c->query.res);
-        free(c->query.text);
         if (c->mysql)
-            mysql_drop(c->mysql, c->state == IDLE);
+            conn_drop(c, c->state == IDLE);
+        free(c->query.text);
         /* cleared before any callback: one may give its connection back */
         c->query.res = NULL;
         c->query.text = NULL;
-        c->mysql = NULL;
         c->addr.dns = NULL;
         free(c->addr.list);
         c->addr.list = NULL;
