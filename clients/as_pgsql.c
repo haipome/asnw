@@ -353,7 +353,12 @@ static void conn_read(as_pgsql_conn *c)
     while (!PQisBusy(c->conn)) {
         PGresult *res = PQgetResult(c->conn);
         if (res == NULL) {
-            conn_done(c);
+            /* libpq gave the connection up while it read: what came is no
+             * answer of a server, or there is no memory for it */
+            if (PQstatus(c->conn) == CONNECTION_BAD)
+                conn_fail(c, AS_PGSQL_CONN_LOST, "read", NULL);
+            else
+                conn_done(c);
             return;
         }
         ExecStatusType status = PQresultStatus(res);
@@ -363,10 +368,11 @@ static void conn_read(as_pgsql_conn *c)
             conn_close(c, AS_PGSQL_SQL_ERROR, "COPY is not supported", 0);
             return;
         }
-        if (c->query.result)
-            PQclear(res);
-        else
-            c->query.result = res;
+        /* the last one counts, as for PQexecParams: the server says that a
+         * statement is done before it commits it, and if that fails (a
+         * deferred constraint, a serialization failure) an error follows */
+        PQclear(c->query.result);
+        c->query.result = res;
     }
 }
 
@@ -546,6 +552,8 @@ static void kick(as_pgsql_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
+    /* not active, it may have fired and wait to be called in this turn */
+    nw_timer_stop(&pool->timer.kick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     nw_timer_start(&pool->timer.kick);
 }

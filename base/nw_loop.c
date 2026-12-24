@@ -10,6 +10,7 @@
 # include <stdbool.h>
 # include <signal.h>
 # include <time.h>
+# include <sys/eventfd.h>
 
 # include "nw_loop.h"
 
@@ -19,6 +20,8 @@ static __thread int initialized;
 static __thread int running;
 static __thread int breaking;
 static __thread ev_timer break_timer;
+/* libev has the fd by which other threads and signals wake the loop */
+static __thread bool wakeup_made;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 
 /* nw_loop_monotonic: its value in this turn of the loop, and whether it
@@ -103,6 +106,33 @@ static void init_once(void)
     pthread_atfork(NULL, NULL, on_fork_child);
 }
 
+static void on_nothing(struct ev_loop *loop, ev_async *w, int events)
+{
+}
+
+/* libev makes the fd of the wake-ups when the first ev_async or ev_signal
+ * is started, and if there is none to be had it tries again without end, on
+ * a busy cpu. so it is made here, once it is known that there is one */
+static void make_wakeup(void)
+{
+    int fd = eventfd(0, EFD_CLOEXEC);
+    if (fd < 0)
+        return;
+    close(fd);
+    ev_async first;
+    ev_async_init(&first, on_nothing);
+    ev_async_start(nw_default_loop, &first);
+    ev_async_stop(nw_default_loop, &first);
+    wakeup_made = true;
+}
+
+bool nw_loop_can_wake(void)
+{
+    if (!wakeup_made)
+        make_wakeup();
+    return wakeup_made;
+}
+
 void nw_loop_init(void)
 {
     if (initialized)
@@ -116,6 +146,7 @@ void nw_loop_init(void)
     ev_prepare_start(nw_default_loop, &turn_prepare);
     /* it does not keep nw_loop_run from returning */
     ev_unref(nw_default_loop);
+    make_wakeup();
     mono_fresh = false;
     initialized = 1;
 }
@@ -145,6 +176,8 @@ int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *pri
     if (fn == NULL)
         return -1;
     nw_loop_init();
+    if (!nw_loop_can_wake())
+        return -1;
 
     struct signal_slot *slot = &signal_slots[signum];
     pthread_mutex_lock(&signal_lock);
@@ -222,6 +255,7 @@ void nw_loop_release(void)
     ev_prepare_stop(nw_default_loop, &turn_prepare);
     ev_loop_destroy(nw_default_loop);
     nw_default_loop = NULL;
+    wakeup_made = false;
     initialized = 0;
     mono_fresh = false;
 }

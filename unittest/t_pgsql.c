@@ -544,15 +544,146 @@ static void test_two_addrs(void)
     close(fd);
 }
 
+/* a statement that the server does, and then can't commit: a deferred
+ * constraint, or a serialization failure. regression (fixed): it was told
+ * as done */
+static void test_commit_fails(void)
+{
+    done_reset();
+    as_pgsql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen s;
+    const char *setup[] = {
+        "DROP TABLE IF EXISTS t_pgsql_child",
+        "DROP TABLE IF EXISTS t_pgsql_parent",
+        "CREATE TABLE t_pgsql_parent (id int PRIMARY KEY)",
+        "CREATE TABLE t_pgsql_child (id int, parent int REFERENCES t_pgsql_parent DEFERRABLE INITIALLY DEFERRED)",
+        NULL,
+    };
+    for (const char **q = setup; *q; ++q) {
+        CHECK_EQ(query(pool, *q, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_PGSQL_OK);
+    }
+    CHECK_EQ(query(pool, "INSERT INTO t_pgsql_child VALUES (1, 999)", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_PGSQL_SQL_ERROR);
+    CHECK(strcmp(s.sqlstate, "23503") == 0);
+    CHECK_EQ(query(pool, "SELECT count(*) FROM t_pgsql_child", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_PGSQL_OK);
+    CHECK(strcmp(s.value, "0") == 0);
+    CHECK_EQ(errors, 0);
+    CHECK_EQ(query(pool, "DROP TABLE t_pgsql_child", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(query(pool, "DROP TABLE t_pgsql_parent", &s), 0);
+    wait_for(&s.count, 1, 5);
+    as_pgsql_release(pool);
+}
+
+/* a server that takes the login, and answers a query with what is no
+ * message: libpq gives the connection up. told as lost, and connected again.
+ * regression (fixed): the loop was given the socket that was gone, which
+ * libev aborts for */
+static int logins;
+
+static int fake_decode(nw_ses *ses, void *data, size_t max)
+{
+    return max;
+}
+
+static void fake_recv(nw_ses *ses, void *data, size_t size)
+{
+    if (((char *)data)[0] == 0) {
+        /* the startup: AuthenticationOk, ReadyForQuery */
+        logins++;
+        CHECK_EQ(nw_ses_send(ses, "R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I", 15), 0);
+        return;
+    }
+    char nonsense[100];
+    memset(nonsense, '?', sizeof(nonsense));
+    nw_ses_send(ses, nonsense, sizeof(nonsense));
+}
+
+static void test_nonsense(void)
+{
+    done_reset();
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = fake_decode;
+    type.on_recv_pkg = fake_recv;
+    nw_svr *svr = ut_svr("tcp@127.0.0.1:0", &type, 4096, NULL);
+    char info[128];
+    snprintf(info, sizeof(info), "host=127.0.0.1 port=%d user=nobody dbname=none sslmode=disable gssencmode=disable",
+            ut_svr_port(svr, 0));
+    as_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    cfg.retry = 0.1;
+    cfg.on_error = on_error;
+    as_pgsql_pool *pool = as_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    seen s;
+    CHECK_EQ(query(pool, "SELECT 1", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.count, 1);
+    CHECK_EQ(s.status, AS_PGSQL_CONN_LOST);
+    CHECK_EQ(errors, 1);
+    wait_for(&logins, 2, 5);
+    CHECK_EQ(logins, 2);
+    as_pgsql_release(pool);
+    nw_svr_release(svr);
+}
+
+/* a pool released by a timer, in the turn of the loop in which the kick of an
+ * earlier query is due as well, after one more query. no server is needed.
+ * regression (fixed): the kick was called on the pool that was gone, which
+ * asan sees */
+static void on_nobody(as_pgsql_reply *r, void *privdata)
+{
+    CHECK_EQ(r->status, AS_PGSQL_SHUTDOWN);
+    (*(int *)privdata)++;
+}
+
+static int shut_down;
+
+static void on_release_now(nw_timer *timer, void *privdata)
+{
+    as_pgsql_pool *pool = privdata;
+    CHECK_EQ(as_pgsql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    as_pgsql_release(pool);
+}
+
+static void test_release_with_kick_due(void)
+{
+    as_pgsql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    char info[128];
+    snprintf(info, sizeof(info), "host=127.0.0.1 port=%d user=nobody", ut_free_port(SOCK_STREAM));
+    cfg.conninfo = info;
+    cfg.size = 1;
+    as_pgsql_pool *pool = as_pgsql_create(&cfg);
+    CHECK(pool != NULL);
+    nw_timer timer;
+    nw_timer_set(&timer, 0, false, on_release_now, pool);
+    nw_timer_start(&timer);
+    CHECK_EQ(as_pgsql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(shut_down, 2);
+}
+
 int main(void)
 {
+    nw_loop_init();
+    test_release_with_kick_due();
+    test_nonsense();
     conninfo = getenv("ASNW_PGSQL_CONNINFO");
     if (conninfo == NULL || conninfo[0] == 0) {
         printf("skipped: ASNW_PGSQL_CONNINFO is not set\n");
         return 0;
     }
-    nw_loop_init();
     test_queries();
+    test_commit_fails();
     test_timeouts();
     test_transactions();
     test_name_and_release();

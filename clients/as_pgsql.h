@@ -63,8 +63,9 @@ typedef struct as_pgsql_conn as_pgsql_conn;
 typedef enum as_pgsql_status {
     /* res holds the result */
     AS_PGSQL_OK,
-    /* the server refused the statement: sqlstate says why ("23505" for a
-     * unique key that is taken ...), message in words. it was not done */
+    /* the server refused the statement, or its commit: sqlstate says why
+     * ("23505" for a unique key that is taken, "40001" for a serialization
+     * failure, to be tried again ...), message in words. it was not done */
     AS_PGSQL_SQL_ERROR,
     /* the connection broke while the query was on it: done or not, nobody
      * knows */

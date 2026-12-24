@@ -67,7 +67,7 @@ typedef enum as_kafka_status {
      * never left (no broker within timeout). error and message say why */
     AS_KAFKA_ERROR,
     /* written or not, nobody knows: it was sent, and the answer did not come
-     * (a connection lost, the timeout passed) */
+     * (a connection lost, the timeout passed, the producer released) */
     AS_KAFKA_UNKNOWN,
     /* the producer was released while it waited to be sent: not written */
     AS_KAFKA_SHUTDOWN,
@@ -241,7 +241,9 @@ void as_kafka_producer_release(as_kafka_producer *p);
  *                 partitions; the first ones come once it has joined, a few
  *                 seconds after the start (group.initial.rebalance.delay.ms
  *                 of the broker, 3 s by default): what is produced before is
- *                 not seen. acks do nothing
+ *                 not seen. for each that comes the first time the brokers
+ *                 are asked where it ends, which blocks the loop for a round
+ *                 trip (1 s at most). acks do nothing
  *
  * where a group goes on after a restart: the offsets are committed by
  * librdkafka now and then (auto.commit.interval.ms, 5 s), and at the
@@ -349,8 +351,10 @@ struct as_kafka_consumer {
     /* the rest is internal */
 
     /* a broadcast consumer: where its partitions were when a rebalance took
-     * them, to go on there when they come back */
+     * them, to go on there when they come back; and does it start at the end
+     * of a partition it never had (auto.offset.reset) */
     rd_kafka_topic_partition_list_t *positions;
+    bool from_end;
     struct ev_loop *loop;
     /* the consumer queue, where the main queue is forwarded to as well */
     struct as_kafka_wakeup wakeup;

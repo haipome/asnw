@@ -81,6 +81,79 @@ static void test_broadcast(void)
     as_kafka_producer_release(p);
 }
 
+/* two topics, the messages of the second fetched and waiting behind those of
+ * the first, when the consumer subscribes to a third: the rebalance drops
+ * what was fetched, and it comes again, all of it. regression (fixed): the
+ * consumer went on behind them, and none came */
+static struct {
+    int first;
+    int second;
+    int64_t next;
+} queued;
+
+static void on_queued(as_kafka_consumer *c, as_kafka_record *r)
+{
+    if (strcmp(r->topic, "t_q1") == 0) {
+        usleep(500);            /* the others wait */
+        if (++queued.first == 300) {
+            const char *three[] = { "t_q1", "t_q2", "t_q3" };
+            CHECK_EQ(as_kafka_subscribe(c, three, 3), 0);
+        }
+    } else {
+        CHECK_EQ(r->offset, queued.next);
+        queued.next++;
+        queued.second++;
+    }
+}
+
+static void test_queued_in_rebalance(bool earliest)
+{
+    done_count = errors = 0;
+    memset(&queued, 0, sizeof(queued));
+    as_kafka_producer *p = producer(5, 1, NULL);
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(p->rk);
+    const char *topics[] = { "t_q1", "t_q2", "t_q3" };
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(rd_kafka_mock_topic_create(mock, topics[i], 1, 1), 0);
+    enum { N = 1100 };
+    static seen sent;
+    for (int i = 0; earliest && i < N; ++i)
+        CHECK_EQ(produce(p, topics[i >= N - 100], NULL, "v1", NULL, &sent), 0);
+    if (earliest)
+        wait_for(&done_count, N, 10);
+    const char *config[16];
+    int n = 0;
+    for (const char **c = mock_group; *c; ++c)
+        config[n++] = *c;
+    if (earliest) {
+        config[n++] = "auto.offset.reset";
+        config[n++] = "earliest";
+    }
+    config[n] = NULL;
+    as_kafka_consumer_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.brokers = bootstraps(p);
+    cfg.config = config;
+    cfg.on_message = on_queued;
+    cfg.on_error = on_error;
+    as_kafka_consumer *c = as_kafka_consumer_create(&cfg, NULL);
+    CHECK(c != NULL);
+    CHECK_EQ(as_kafka_subscribe(c, topics, 2), 0);
+    if (!earliest) {
+        wait_assigned(c, 2, 20);
+        for (int i = 0; i < N; ++i)
+            CHECK_EQ(produce(p, topics[i >= N - 100], NULL, "v1", NULL, &sent), 0);
+    }
+    wait_for(&queued.second, 100, 25);
+    fprintf(stderr, "queued in a rebalance, from the %s: %d of 1000 and %d of 100\n",
+            earliest ? "beginning" : "end", queued.first, queued.second);
+    CHECK_EQ(queued.second, 100);
+    wait_for(&queued.first, 1000, 10);
+    CHECK_EQ(queued.first, 1000);
+    as_kafka_consumer_release(c);
+    as_kafka_producer_release(p);
+}
+
 /* on a real broker (ASNW_KAFKA_BROKERS): the same */
 static void test_real(void)
 {
@@ -127,6 +200,8 @@ int main(void)
 # endif
     kafka_test_start();
     test_broadcast();
+    test_queued_in_rebalance(false);
+    test_queued_in_rebalance(true);
     test_real();
     kafka_test_end();
     return 0;

@@ -146,6 +146,63 @@ static void test_release(void)
     }
 }
 
+static int read_back;
+
+static void on_read_back(as_kafka_consumer *c, as_kafka_record *r)
+{
+    read_back++;
+}
+
+/* released while a message that was written waits to be sent again, as its
+ * answer was lost with the connection: nobody knows, and not "not written".
+ * regression (fixed): a program that keeps those to send them again later
+ * wrote them twice */
+static void test_release_after_lost_answer(void)
+{
+    done_count = errors = 0;
+    as_kafka_producer *host = producer(5, 1, NULL);
+    rd_kafka_mock_cluster_t *mock = rd_kafka_handle_mock_cluster(host->rk);
+    CHECK_EQ(rd_kafka_mock_topic_create(mock, "t_lost", 1, 1), 0);
+    as_kafka_producer_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.brokers = bootstraps(host);
+    cfg.flush_timeout = 0.5;
+    as_kafka_producer *p = as_kafka_producer_create(&cfg);
+    CHECK(p != NULL);
+    seen first, second;
+    memset(&first, 0, sizeof(first));
+    memset(&second, 0, sizeof(second));
+    CHECK_EQ(produce(p, "t_lost", NULL, "v0", NULL, &first), 0);
+    wait_for(&first.count, 1, 5);
+    CHECK_EQ(first.ok, 1);
+    /* the answers take 2 s from now on, and the broker goes away before */
+    rd_kafka_mock_broker_set_rtt(mock, 1, 2000);
+    run_for(0.2);
+    CHECK_EQ(produce(p, "t_lost", NULL, "v1", NULL, &second), 0);
+    run_for(0.5);
+    rd_kafka_mock_broker_set_down(mock, 1);
+    run_for(0.5);
+    as_kafka_producer_release(p);
+    CHECK_EQ(second.count, 1);
+    rd_kafka_mock_broker_set_rtt(mock, 1, 0);
+    rd_kafka_mock_broker_set_up(mock, 1);
+    const char *config[] = { "auto.offset.reset", "earliest", NULL };
+    as_kafka_consumer_cfg ccfg;
+    memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.brokers = bootstraps(host);
+    ccfg.group = "t_lost";
+    ccfg.config = config;
+    ccfg.on_message = on_read_back;
+    as_kafka_consumer *c = as_kafka_consumer_create(&ccfg, NULL);
+    const char *topics[] = { "t_lost" };
+    CHECK_EQ(as_kafka_subscribe(c, topics, 1), 0);
+    wait_for(&read_back, 2, 15);
+    CHECK_EQ(read_back, 2);
+    CHECK_EQ(second.status, AS_KAFKA_UNKNOWN);
+    as_kafka_consumer_release(c);
+    as_kafka_producer_release(host);
+}
+
 static void test_bad_config(void)
 {
     as_kafka_producer_cfg cfg;
@@ -316,6 +373,7 @@ int main(void)
     test_produce();
     test_broker_down();
     test_release();
+    test_release_after_lost_answer();
     test_fatal();
     test_backpressure();
     test_bad_config();

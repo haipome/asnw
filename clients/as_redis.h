@@ -85,7 +85,9 @@ typedef enum as_redis_status {
     /* the server answered, and no answer is an error */
     AS_REDIS_OK,
     /* the server answered, and an answer is an error (-ERR, -WRONGTYPE
-     * ...): message says the first. the answers are there all the same */
+     * ...): message says the first. the answers are there all the same. in a
+     * transaction it may be one in the array of EXEC: redis undoes nothing,
+     * the other commands of it were done */
     AS_REDIS_ERROR,
     /* the connection broke while the command was on it: done or not,
      * nobody knows */

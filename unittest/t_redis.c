@@ -217,6 +217,25 @@ static void test_batches(void)
     CHECK_EQ(b.types[1], REDIS_REPLY_ERROR);
     CHECK(strcmp(b.str, "42") == 0);
 
+    /* an error inside a transaction, which EXEC gives as one of its array:
+     * told as well. regression (fixed): it was told as done */
+    memset(&b, 0, sizeof(b));
+    batch = as_redis_batch_new();
+    as_redis_batch_add(batch, "MULTI");
+    as_redis_batch_add(batch, "SET t_redis:s x");
+    as_redis_batch_add(batch, "INCR t_redis:s");
+    as_redis_batch_add(batch, "EXEC");
+    CHECK_EQ(as_redis_batch_send(pool, batch, on_reply, &b), 0);
+    wait_for(&b.count, 1, 5);
+    CHECK_EQ(b.status, AS_REDIS_ERROR);
+    CHECK_EQ(b.replies, 4);
+    CHECK_EQ(b.type, REDIS_REPLY_ARRAY);
+    /* an array of another command is what it is */
+    memset(&b, 0, sizeof(b));
+    CHECK_EQ(as_redis_command(pool, on_reply, &b, "EVAL %s 0", "return {1, redis.pcall('INCR', 't_redis:s')}"), 0);
+    wait_for(&b.count, 1, 5);
+    CHECK_EQ(b.status, AS_REDIS_OK);
+
     /* a MULTI that does not end in the batch, and the refused, are not sent */
     batch = as_redis_batch_new();
     as_redis_batch_add(batch, "MULTI");
@@ -606,8 +625,45 @@ static void test_two_addrs(void)
     close(fd);
 }
 
+/* a pool released by a timer, in the turn of the loop in which the kick of an
+ * earlier command is due as well, after one more command. no server is needed.
+ * regression (fixed): the kick was called on the pool that was gone, which
+ * asan sees */
+static void on_nobody(as_redis_reply *r, void *privdata)
+{
+    CHECK_EQ(r->status, AS_REDIS_SHUTDOWN);
+    (*(int *)privdata)++;
+}
+
+static int shut_down;
+
+static void on_release_now(nw_timer *timer, void *privdata)
+{
+    as_redis_pool *pool = privdata;
+    CHECK_EQ(as_redis_command(pool, on_nobody, &shut_down, "PING"), 0);
+    as_redis_release(pool);
+}
+
+static void test_release_with_kick_due(void)
+{
+    as_redis_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = ut_free_port(SOCK_STREAM);
+    cfg.size = 1;
+    as_redis_pool *pool = as_redis_create(&cfg);
+    CHECK(pool != NULL);
+    nw_timer timer;
+    nw_timer_set(&timer, 0, false, on_release_now, pool);
+    nw_timer_start(&timer);
+    CHECK_EQ(as_redis_command(pool, on_nobody, &shut_down, "PING"), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(shut_down, 2);
+}
+
 int main(void)
 {
+    test_release_with_kick_due();
     const char *where = getenv("ASNW_REDIS");
     if (where == NULL || where[0] == 0) {
         printf("skipped: ASNW_REDIS is not set\n");

@@ -194,6 +194,11 @@ static void *thread_main(void *arg)
     nw_exe *exe = arg;
     current = exe;
     nw_loop_init();
+    if (!nw_loop_can_wake()) {
+        nw_loop_release();
+        report(exe, EXE_FAILED);
+        return NULL;
+    }
     exe->loop = nw_default_loop;
     ev_async_init(&exe->wakeup, on_wakeup);
     exe->wakeup.data = exe;

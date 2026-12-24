@@ -6,6 +6,7 @@
 # define _NW_LOOP_H_
 
 # include <signal.h>
+# include <stdbool.h>
 
 # include "ev.h"
 
@@ -60,6 +61,12 @@ void nw_loop_break(void);
  * pthread_sigmask(SIG_SETMASK, old, NULL) after */
 void nw_loop_block_signals(sigset_t *old);
 
+/* internal: to be asked before an ev_async is started, on the loop of the
+ * calling thread: can it be woken up at all? that takes an fd, which every
+ * loop is given when it is made. false if there was none to be had then, and
+ * is none now */
+bool nw_loop_can_wake(void);
+
 /* internal: to be called before an ev_timer is started. a timer counts from
  * the time the loop knows, which nothing keeps up to date outside
  * nw_loop_run: one started after two seconds of loading would fire two
@@ -102,7 +109,8 @@ void nw_loop_break_later(double waittime);
  * once. calling it again on the same thread replaces fn and privdata.
  *
  * a signal is watched by one thread at a time: -1 if another thread
- * watches it, or if it cannot be caught (SIGKILL, SIGSTOP). an ev_signal
+ * watches it, if it cannot be caught (SIGKILL, SIGSTOP), or if the process
+ * was out of fds when the loop was made and still is. an ev_signal
  * of your own for the same signal on another loop makes libev abort.
  *
  * the threads of nw_hub, nw_exe and nw_job block the signals, they come

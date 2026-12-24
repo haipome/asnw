@@ -36,8 +36,9 @@
  * (mysql_store_result) and handed to the callback; the further results of a
  * CALL are read and dropped. a transaction goes on a connection that was
  * acquired: a query on the pool that leaves its connection inside one (a
- * BEGIN, or autocommit = 0) is answered, then the connection is closed and
- * on_error told, so that nobody else's query goes into it.
+ * BEGIN, autocommit = 0, or a CALL whose procedure began one and failed) is
+ * answered, then the connection is closed and on_error told, so that nobody
+ * else's query goes into it.
  *
  * the rest is as with as_pgsql: a connection that breaks is connected again by
  * itself, retry seconds later; a query that was on it, or that timed out,
@@ -159,6 +160,8 @@ struct as_mysql_conn {
     /* the rest is internal, grouped by what it is for */
 
     MYSQL *mysql;
+    /* the last statement failed, and may have left a transaction open */
+    bool unsure;
     /* the timeout of the query on it or of the connect, or when to connect
      * again */
     nw_timer timer;

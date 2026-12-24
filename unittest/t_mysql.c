@@ -569,8 +569,157 @@ static void test_two_addrs(void)
     close(fd);
 }
 
+/* the connection breaks while the rows of a result come: the query is told
+ * so, and the pool goes on. regression (fixed): taken for the end of a
+ * statement without a result, on a socket that was gone, which libev aborts
+ * for */
+static void test_lost_in_result(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 10, 0);
+    as_mysql_pool *other = pool_new(NULL, 1, 10, 0);
+    seen s, k;
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char kill_it[80];
+    snprintf(kill_it, sizeof(kill_it), "KILL %s", s.value);
+    CHECK_EQ(query(pool, "SELECT REPEAT('x', 1000), SLEEP(0.0005) FROM information_schema.COLUMNS a, "
+                "information_schema.COLUMNS b LIMIT 100000", &s), 0);
+    run_for(0.5);
+    CHECK_EQ(s.count, 0);
+    CHECK_EQ(query(other, kill_it, &k), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.count, 1);
+    CHECK_EQ(s.status, AS_MYSQL_CONN_LOST);
+    run_for(1.2);
+    CHECK_EQ(query(pool, "SELECT 'back'", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_MYSQL_OK);
+    CHECK(strcmp(s.value, "back") == 0);
+    as_mysql_release(other);
+    as_mysql_release(pool);
+}
+
+/* a CALL whose procedure fails inside a transaction of its own leaves the
+ * connection in it, and the error does not say so. regression (fixed): the
+ * next query, of anyone, went into that transaction, was told OK, and was
+ * rolled back with it */
+static void test_call_fails_in_transaction(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 10, 0);
+    seen s;
+    const char *setup[] = {
+        "DROP TABLE IF EXISTS t_mysql_call",
+        "CREATE TABLE t_mysql_call (id INT PRIMARY KEY, v INT) ENGINE=InnoDB",
+        "INSERT INTO t_mysql_call VALUES (1, 100)",
+        "DROP PROCEDURE IF EXISTS t_mysql_move",
+        "CREATE PROCEDURE t_mysql_move() BEGIN START TRANSACTION; UPDATE t_mysql_call SET v = v - 10 WHERE id = 1; "
+            "INSERT INTO t_mysql_call VALUES (1, 0); COMMIT; END",
+        "DROP PROCEDURE IF EXISTS t_mysql_refuse",
+        "CREATE PROCEDURE t_mysql_refuse() SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'",
+        NULL,
+    };
+    for (const char **q = setup; *q; ++q) {
+        CHECK_EQ(query(pool, *q, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+    }
+    /* given back to the pool, and from an acquired connection */
+    for (int held = 0; held < 2; ++held) {
+        errors = 0;
+        if (held) {
+            tx t;
+            memset(&t, 0, sizeof(t));
+            CHECK_EQ(as_mysql_acquire(pool, on_acquired, &t), 0);
+            wait_for(&t.acquired, 1, 5);
+            memset(&s, 0, sizeof(s));
+            CHECK_EQ(as_mysql_conn_query(t.conn, "CALL t_mysql_move()", 0, NULL, on_reply, &s), 0);
+            wait_for(&s.count, 1, 5);
+            as_mysql_conn_release(t.conn);
+        } else {
+            CHECK_EQ(query(pool, "CALL t_mysql_move()", &s), 0);
+            wait_for(&s.count, 1, 5);
+        }
+        CHECK_EQ(s.status, AS_MYSQL_SQL_ERROR);
+        CHECK_EQ(s.error, 1062);
+        CHECK_EQ(query(pool, held ? "INSERT INTO t_mysql_call VALUES (3, 50)" :
+                    "INSERT INTO t_mysql_call VALUES (2, 50)", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        CHECK_EQ(errors, 1);            /* closed, before anyone else got it */
+        CHECK_EQ(query(pool, "SELECT GROUP_CONCAT(id, '=', v ORDER BY id) FROM t_mysql_call", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK(strcmp(s.value, held ? "1=100,2=50,3=50" : "1=100,2=50") == 0);
+    }
+    /* one that fails outside a transaction costs nobody a connection, and
+     * neither does a plain statement */
+    errors = 0;
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char id[64];
+    snprintf(id, sizeof(id), "%s", s.value);
+    CHECK_EQ(query(pool, "CALL t_mysql_refuse()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_MYSQL_SQL_ERROR);
+    CHECK(strcmp(s.sqlstate, "45000") == 0);
+    CHECK_EQ(query(pool, "INSERT INTO t_mysql_call VALUES (1, 0)", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.error, 1062);
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK(strcmp(s.value, id) == 0);
+    CHECK_EQ(errors, 0);
+    const char *cleanup[] = { "DROP TABLE t_mysql_call", "DROP PROCEDURE t_mysql_move", "DROP PROCEDURE t_mysql_refuse",
+        NULL };
+    for (const char **q = cleanup; *q; ++q) {
+        CHECK_EQ(query(pool, *q, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+    }
+    as_mysql_release(pool);
+}
+
+/* a pool released by a timer, in the turn of the loop in which the kick of an
+ * earlier query is due as well, after one more query. no server is needed.
+ * regression (fixed): the kick was called on the pool that was gone, which
+ * asan sees */
+static void on_nobody(as_mysql_reply *r, void *privdata)
+{
+    CHECK_EQ(r->status, AS_MYSQL_SHUTDOWN);
+    (*(int *)privdata)++;
+}
+
+static int shut_down;
+
+static void on_release_now(nw_timer *timer, void *privdata)
+{
+    as_mysql_pool *pool = privdata;
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    as_mysql_release(pool);
+}
+
+static void test_release_with_kick_due(void)
+{
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = ut_free_port(SOCK_STREAM);
+    cfg.user = "nobody";
+    cfg.size = 1;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    nw_timer timer;
+    nw_timer_set(&timer, 0, false, on_release_now, pool);
+    nw_timer_start(&timer);
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(shut_down, 2);
+}
+
 int main(void)
 {
+    test_release_with_kick_due();
     const char *conn = getenv("ASNW_MYSQL_CONN");
     if (conn == NULL || conn[0] == 0) {
         printf("skipped: ASNW_MYSQL_CONN is not set\n");
@@ -587,6 +736,8 @@ int main(void)
     test_two_addrs();
     test_release_in_callback();
     test_transaction_on_pool();
+    test_lost_in_result();
+    test_call_fails_in_transaction();
     nw_loop_release();
     mysql_library_end();
     return 0;

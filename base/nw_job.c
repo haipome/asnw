@@ -138,6 +138,10 @@ nw_job *nw_job_create(uint32_t thread_count, nw_job_type *type, void *privdata)
         return NULL;
     memset(job, 0, sizeof(nw_job));
     nw_loop_init();
+    if (!nw_loop_can_wake()) {
+        free(job);
+        return NULL;
+    }
     job->privdata = privdata;
     job->type = *type;
     job->loop = nw_default_loop;

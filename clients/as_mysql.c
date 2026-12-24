@@ -5,6 +5,8 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <strings.h>
+# include <ctype.h>
 # include <stdbool.h>
 # include <arpa/inet.h>
 # include <sys/socket.h>
@@ -307,6 +309,7 @@ static void conn_close(as_mysql_conn *c, as_mysql_status status, const char *mes
         c->mysql = NULL;
     }
     c->query.op = OP_NONE;
+    c->unsure = false;
     c->state = reconnect > 0 ? DOWN : START;
     if (c->held)
         c->lost = true;
@@ -351,16 +354,62 @@ static void on_timeout(nw_timer *timer, void *privdata)
     conn_close(c, AS_MYSQL_TIMEOUT, "no answer in time", 0);
 }
 
+/* one statement and no more, by its first word: if it fails, it leaves no
+ * transaction open that it began. others may, as they run several: a CALL
+ * whose procedure fails after its START TRANSACTION, EXECUTE, BEGIN NOT
+ * ATOMIC */
+static bool is_single(const char *sql)
+{
+    static const char *const words[] = { "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE" };
+    sql += strspn(sql, " \t\r\n(");
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        size_t len = strlen(words[i]);
+        if (strncasecmp(sql, words[i], len) == 0 && !isalnum((unsigned char)sql[len]) && sql[len] != '_')
+            return true;
+    }
+    return false;
+}
+
+static void conn_step(as_mysql_conn *c, int ready);
+
+static void on_check(nw_timer *timer, void *privdata)
+{
+    as_mysql_conn *c = privdata;
+    nw_timer_set(&c->timer, c->pool->cfg.timeout, false, on_timeout, c);
+    nw_timer_start(&c->timer);
+    c->query.text = strdup("DO 0");
+    if (c->query.text == NULL) {
+        conn_fail(c, AS_MYSQL_CONN_LOST, "query", "out of memory");
+        return;
+    }
+    c->query.op = OP_QUERY;
+    conn_step(c, -1);
+}
+
+/* is it inside a transaction? the server says so with every OK, but not
+ * with an error. after one that leaves it open, a statement that does
+ * nothing, of nobody: conn_done looks at what comes back. from the loop, as
+ * this may be inside a call of the caller (as_mysql_conn_release) */
+static void conn_check(as_mysql_conn *c)
+{
+    c->state = BUSY;
+    nw_timer_stop(&c->timer);
+    nw_timer_set(&c->timer, 0, false, on_check, c);
+    nw_timer_start(&c->timer);
+}
+
 /* an error of the client library (2000 to 2999: the connection) or of the
  * server (the statement, the connection is fine) */
 static void conn_error(as_mysql_conn *c, const char *what)
 {
     unsigned int error = mysql_errno(c->mysql);
-    if (error >= CR_MIN_ERROR && error <= CR_MAX_ERROR) {
+    request *q = c->query.request;
+    if ((error >= CR_MIN_ERROR && error <= CR_MAX_ERROR) || q == NULL) {
         conn_fail(c, AS_MYSQL_CONN_LOST, what, NULL);
         return;
     }
-    request *q = c->query.request;
+    if (!is_single(q->sql))
+        c->unsure = true;
     char message[512];
     snprintf(message, sizeof(message), "%s", mysql_error(c->mysql));
     char sqlstate[8];
@@ -378,10 +427,13 @@ static void conn_error(as_mysql_conn *c, const char *what)
     }
     as_mysql_reply reply = { AS_MYSQL_SQL_ERROR, NULL, 0, 0, error, sqlstate, message };
     request_answer(c->pool, q, &reply);
+    if (!c->held && c->state == IDLE && c->unsure) {
+        conn_check(c);
+        return;
+    }
     conn_next(c);
 }
 
-/* the answer is all there */
 /* inside a transaction, or with autocommit off, so that the next statement
  * opens one: not for the next user as it is */
 static bool in_transaction(as_mysql_conn *c)
@@ -392,6 +444,7 @@ static bool in_transaction(as_mysql_conn *c)
     return (status & SERVER_STATUS_IN_TRANS) != 0 || (status & SERVER_STATUS_AUTOCOMMIT) == 0;
 }
 
+/* the answer is all there */
 static void conn_done(as_mysql_conn *c)
 {
     request *q = c->query.request;
@@ -404,8 +457,11 @@ static void conn_done(as_mysql_conn *c)
     watch(c, MYSQL_WAIT_READ);
     free(c->query.text);
     c->query.text = NULL;
-    as_mysql_reply reply = { AS_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
-    request_answer(c->pool, q, &reply);
+    c->unsure = false;
+    if (q) {
+        as_mysql_reply reply = { AS_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
+        request_answer(c->pool, q, &reply);
+    }
     if (res)
         mysql_free_result(res);
     if (!c->held && c->state == IDLE && in_transaction(c)) {
@@ -447,7 +503,9 @@ static void conn_step(as_mysql_conn *c, int ready)
             wait = ready < 0 ? mysql_store_result_start(&res, c->mysql) : mysql_store_result_cont(&res, c->mysql, ready);
             if (wait)
                 break;
-            if (res == NULL && mysql_field_count(c->mysql) != 0) {
+            /* the connection may break while the rows come: the library has
+             * forgotten then that there were to be any */
+            if (res == NULL && (mysql_errno(c->mysql) != 0 || mysql_field_count(c->mysql) != 0)) {
                 conn_error(c, "result");
                 return;
             }
@@ -470,7 +528,8 @@ static void conn_step(as_mysql_conn *c, int ready)
             wait = ready < 0 ? mysql_next_result_start(&ret, c->mysql) : mysql_next_result_cont(&ret, c->mysql, ready);
             if (wait)
                 break;
-            if (ret > 0) {
+            /* -1: there is none; or it broke off, with an error set */
+            if (ret > 0 || (ret < 0 && mysql_errno(c->mysql) != 0)) {
                 conn_error(c, "result");
                 return;
             }
@@ -688,6 +747,8 @@ static void kick(as_mysql_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
+    /* not active, it may have fired and wait to be called in this turn */
+    nw_timer_stop(&pool->timer.kick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     nw_timer_start(&pool->timer.kick);
 }
@@ -827,6 +888,10 @@ void as_mysql_conn_release(as_mysql_conn *c)
     }
     if (c->state == BUSY) {
         conn_close(c, AS_MYSQL_CONN_LOST, "given back with a query on it", 0);
+        return;
+    }
+    if (c->state == IDLE && c->unsure) {
+        conn_check(c);
         return;
     }
     if (c->state == IDLE && in_transaction(c)) {

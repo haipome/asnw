@@ -319,6 +319,11 @@ static void *worker_main(void *arg)
      * nw_svr in every respect. the price is one unused socket per bind.
      */
     nw_loop_init();
+    if (!nw_loop_can_wake()) {
+        nw_loop_release();
+        worker_report(worker, WORKER_FAILED);
+        return NULL;
+    }
     worker->loop = nw_default_loop;
     if (hub->type.on_svr_create) {
         worker->svr = hub->type.on_svr_create(hub, worker->index);
@@ -510,7 +515,7 @@ nw_hub *nw_hub_create(nw_hub_cfg *cfg, nw_hub_type *type, void *privdata)
     nw_svr_type acceptor_type = hub->type.svr;
     acceptor_type.on_accept = on_accept;
     hub->acceptor = nw_svr_create(&hub->svr_cfg, &acceptor_type, hub->privdata);
-    if (hub->acceptor == NULL) {
+    if (hub->acceptor == NULL || !nw_loop_can_wake()) {
         hub_free(hub);
         return NULL;
     }

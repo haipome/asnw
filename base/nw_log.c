@@ -802,6 +802,9 @@ void nw_log_release(nw_log *log)
         return;
     nw_log *expected = log;
     __atomic_compare_exchange_n(&nw_log_default, &expected, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    /* the stack of a crash from now on goes to stderr */
+    expected = log;
+    __atomic_compare_exchange_n(&crash_log, &expected, NULL, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 
     pthread_mutex_lock(&list_lock);
     for (nw_log **p = &log_list; *p; p = &(*p)->next) {
