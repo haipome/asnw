@@ -4,8 +4,8 @@
  * against */
 # include "common.h"
 # include <time.h>
-# include <netdb.h>
 # include <arpa/inet.h>
+# include "many_addrs.h"
 # include "as_mysql.h"
 
 static char host[128], user[64], password[64], database[64];
@@ -732,6 +732,87 @@ static void test_call_fails_in_transaction(void)
     as_mysql_release(pool);
 }
 
+/* a server that takes the login and hangs up at once, a proxy with nothing
+ * behind it say: connected again retry seconds later. regression (fixed): at
+ * once, thousands of times a second */
+static int logins;
+
+static int fake_decode(nw_ses *ses, void *data, size_t max)
+{
+    return max;
+}
+
+static void fake_new(nw_ses *ses)
+{
+    /* the greeting, version 10: the length of the packet and its number 0,
+     * then the version, the thread, 8 bytes of a salt, the capabilities
+     * (4.1, authentication by plugin), the charset, the status (autocommit),
+     * the length of the salt, 12 more bytes of it and the plugin */
+    static const char greeting[] = "\x49\0\0\0" "\x0a" "5.7.0\0" "\x01\0\0\0" "abcdefgh\0" "\x09\xa2" "\x21"
+        "\x02\0" "\x08\0" "\x15" "\0\0\0\0\0\0\0\0\0\0" "ijklmnopqrst\0" "mysql_native_password";
+    CHECK_EQ(sizeof(greeting), 4 + 0x49);
+    CHECK_EQ(nw_ses_send(ses, greeting, sizeof(greeting)), 0);
+}
+
+static void hang_up_recv(nw_ses *ses, void *data, size_t size)
+{
+    logins++;
+    /* OK */
+    CHECK_EQ(nw_ses_send(ses, "\x07\0\0\x02" "\0\0\0\x02\0\0\0", 11), 0);
+    nw_svr_close(ses->svr, ses);
+}
+
+static void test_login_and_hang_up(void)
+{
+    done_reset();
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = fake_decode;
+    type.on_open = fake_new;
+    type.on_recv_pkg = hang_up_recv;
+    nw_svr *svr = ut_svr("tcp@127.0.0.1:0", &type, 4096, NULL);
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = ut_svr_port(svr, 0);
+    cfg.user = "nobody";
+    cfg.size = 1;
+    cfg.retry = 0.3;
+    cfg.on_error = on_error;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    ut_run_for(1);
+    fprintf(stderr, "a server that hangs up after the login: %d logins in 1 s, on_error %d times\n", logins, errors);
+    CHECK(logins >= 2 && logins <= 4);
+    CHECK(errors >= logins - 1 && errors <= logins);
+    as_mysql_release(pool);
+    nw_svr_release(svr);
+}
+
+/* a name whose first two addresses fail at once: the third is tried right
+ * after them, and on_error is told of none */
+static void test_many_addrs(void)
+{
+    int port_third;
+    int fd = listen_on_third(&port_third);
+    done_reset();
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "many.test";
+    cfg.port = port_third;
+    cfg.user = "nobody";
+    cfg.size = 1;
+    cfg.timeout = 2;
+    cfg.retry = 3;
+    cfg.on_error = on_error;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    CHECK_EQ(errors, 0);
+    as_mysql_release(pool);
+    close(fd);
+}
+
 /* a pool released by a timer, in the turn of the loop in which the kick of an
  * earlier query is due as well, after one more query. no server is needed.
  * regression (fixed): the kick was called on the pool that was gone, which
@@ -771,14 +852,16 @@ static void test_release_with_kick_due(void)
 
 int main(void)
 {
+    nw_loop_init();
     test_release_with_kick_due();
+    test_login_and_hang_up();
+    test_many_addrs();
     const char *conn = getenv("ASNW_MYSQL_CONN");
     if (conn == NULL || conn[0] == 0) {
         printf("skipped: ASNW_MYSQL_CONN is not set\n");
         return 0;
     }
     CHECK(parse_conn(conn));
-    nw_loop_init();
     test_queries();
     test_timeouts();
     test_transactions();

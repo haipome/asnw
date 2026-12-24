@@ -535,6 +535,8 @@ static void conn_start(as_redis_conn *c, const char *addr)
         REDIS_OPTIONS_SET_TCP(&options, addr, pool->cfg.port);
     /* the answers of a batch are kept until all are there */
     options.options |= REDIS_OPT_NOAUTOFREEREPLIES;
+    /* before the call: an address may fail in it, and the next is tried */
+    c->state = CONNECTING;
     redisAsyncContext *ac = redisAsyncConnectWithOptions(&options);
     if (ac == NULL || ac->err) {
         char detail[256];
@@ -552,7 +554,6 @@ static void conn_start(as_redis_conn *c, const char *addr)
     redisAsyncSetConnectCallback(ac, on_connect);
     redisAsyncSetDisconnectCallback(ac, on_disconnect);
     c->ac = ac;
-    c->state = CONNECTING;
     c->life.why[0] = 0;
     nw_timer_stop(&c->timer);
     nw_timer_set(&c->timer, pool->cfg.timeout, false, on_connect_timeout, c);

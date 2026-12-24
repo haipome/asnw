@@ -2,7 +2,7 @@
  * ("127.0.0.1:6379"); without it, nothing is checked and the test passes,
  * as there is no server to check against */
 # include "common.h"
-# include <netdb.h>
+# include "many_addrs.h"
 # include <time.h>
 # include <sys/random.h>
 # include "as_redis.h"
@@ -625,6 +625,27 @@ static void test_two_addrs(void)
     close(fd);
 }
 
+/* a name whose first two addresses fail at once: the third is tried right
+ * after them, and on_error is told of none. regression (fixed): it was
+ * tried retry seconds later */
+static void test_many_addrs(void)
+{
+    int port_third;
+    int fd = listen_on_third(&port_third);
+    done_reset();
+    as_redis_cfg cfg;
+    cfg_init(&cfg, 1, 2);
+    cfg.host = "many.test";
+    cfg.port = port_third;
+    cfg.retry = 3;
+    as_redis_pool *pool = as_redis_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    CHECK_EQ(errors, 0);
+    as_redis_release(pool);
+    close(fd);
+}
+
 /* a pool released by a timer, in the turn of the loop in which the kick of an
  * earlier command is due as well, after one more command. no server is needed.
  * regression (fixed): the kick was called on the pool that was gone, which
@@ -664,6 +685,7 @@ static void test_release_with_kick_due(void)
 int main(void)
 {
     test_release_with_kick_due();
+    test_many_addrs();
     const char *where = getenv("ASNW_REDIS");
     if (where == NULL || where[0] == 0) {
         printf("skipped: ASNW_REDIS is not set\n");

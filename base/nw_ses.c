@@ -418,6 +418,7 @@ static void read_dgram(nw_ses *ses)
             /* a server replies to the sender of the current datagram */
             memcpy(&ses->peer_addr, &from, sizeof(nw_addr));
         }
+        ses->active_time = nw_loop_monotonic();
         if ((size_t)ret > ses->read_buf->size) {
             /* the beginning of a datagram is not a message */
             char errmsg[100];

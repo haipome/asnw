@@ -622,6 +622,7 @@ static void conn_connected(as_mysql_conn *c)
     c->addr.next = c->addr.count;
     c->query.op = OP_NONE;
     c->state = IDLE;
+    c->up_since = nw_loop_monotonic();
     nw_timer_stop(&c->timer);
     watch(c, MYSQL_WAIT_READ);
     conn_next(c);
@@ -663,8 +664,13 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
         break;
     case IDLE:
         /* nothing is waited for: the server closed it (wait_timeout), or
-         * broke it. connected again at once */
-        conn_close(c, AS_MYSQL_CONN_LOST, "closed by the server", 0);
+         * broke it. connected again at once; but not if it came up just now,
+         * or a server that takes logins and hangs up (a proxy with nothing
+         * behind it) would see nothing else */
+        if (nw_loop_monotonic() - c->up_since < c->pool->cfg.retry)
+            conn_fail(c, AS_MYSQL_CONN_LOST, "connection", "closed by the server");
+        else
+            conn_close(c, AS_MYSQL_CONN_LOST, "closed by the server", 0);
         break;
     }
 }

@@ -46,7 +46,8 @@
  * query that timed out closes its connection, the way to stop it that does
  * not block; the time waited for a connection counts. the server closes a
  * connection left idle for long (wait_timeout): that is seen on the idle
- * connection, which is connected again at once.
+ * connection, which is connected again at once, if it was up for retry
+ * seconds or more.
  *
  * a host given by name is looked up with nw_dns on each connect, as the
  * client library would block the loop to do it. "localhost" is not: for
@@ -160,6 +161,7 @@ struct as_mysql_conn {
     /* the rest is internal, grouped by what it is for */
 
     MYSQL *mysql;
+    double up_since;
     /* the last statement failed, and may have left a transaction open */
     bool unsure;
     /* the timeout of the query on it or of the connect, or when to connect
