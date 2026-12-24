@@ -404,7 +404,9 @@ int nw_http_clt_request(nw_http_clt *h, nw_http_clt_req *req, nw_http_clt_callba
             curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, method);
     }
     for (const char *const *p = req->headers; ok && p && *p; ++p) {
-        struct curl_slist *list = curl_slist_append(r->headers, *p);
+        /* libcurl sends a header as it is: a line break in it would let what
+         * follows pose as further headers, or as a second request */
+        struct curl_slist *list = strpbrk(*p, "\r\n") ? NULL : curl_slist_append(r->headers, *p);
         if (list == NULL)
             ok = false;
         else

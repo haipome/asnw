@@ -75,8 +75,8 @@ typedef struct nw_ws_clt_cfg {
     const char *protocol;
     /* offer permessage-deflate */
     bool deflate;
-    /* bytes of a message, sent or received, 0 for 1 MB. it is the size of the
-     * read buffer as well */
+    /* bytes of a message, sent or received, 0 for 1 MB, at most 1 GB. it is
+     * the size of the read buffer as well */
     uint32_t max_message_size;
     /* seconds between pings, 0 for 30 */
     double ping_interval;
@@ -146,7 +146,6 @@ struct nw_ws_clt {
         /* the handshake, a close to be answered, or when to connect again */
         nw_timer timer;
         nw_timer ping_timer;
-        double last_heard;
     } life;
     /* permessage-deflate */
     struct {
@@ -197,8 +196,9 @@ struct nw_ws_clt {
  * runs out. cfg, its strings and type are copied. nothing is connected yet */
 nw_ws_clt *nw_ws_clt_create(nw_ws_clt_cfg *cfg, nw_ws_clt_type *type, void *privdata);
 
-/* start connecting, or start again after nw_ws_clt_stop. no callback is called
- * from inside it. return 0, or -1 */
+/* start connecting, or start again after nw_ws_clt_stop. return 0, or -1.
+ * no callback is called from inside it, but for one: a connection that is
+ * open ends first, and on_close is called for it */
 int nw_ws_clt_start(nw_ws_clt *ws);
 
 /* close and stay closed: a close frame (1000) to an open connection, which is

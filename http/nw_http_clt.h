@@ -30,9 +30,16 @@
  *
  * a response with any status is a response: 404 and 500 come with
  * NW_HTTP_CLT_OK and their code. redirects are not followed, a 3xx is handed
- * back as it is. nothing is sent again: a request that failed or timed out
- * after it was sent may have been done (a POST ...), the caller knows
- * whether to try again.
+ * back as it is.
+ *
+ * a request that failed or timed out after it was sent may have been done (a
+ * POST ...): it is not sent again, the caller knows whether to try again.
+ * libcurl does send again by itself in one case: a kept connection that the
+ * server closes without a byte of an answer. it takes the request for one
+ * the server never read, and sends it on a new connection, a POST too. a
+ * server that did read it, and closed before it answered, then gets it
+ * twice, while the callback is called once. what must not be done twice (an
+ * order, a payment) carries an id of its own that the server knows it by.
  */
 
 typedef struct nw_http_clt nw_http_clt;
@@ -74,9 +81,10 @@ typedef struct nw_http_clt_req {
     const char *method;
     /* http:// or https:// */
     const char *url;
-    /* "Name: value", NULL at the end; may be NULL */
+    /* "Name: value", without a line break, NULL at the end; may be NULL */
     const char *const *headers;
-    /* may be NULL */
+    /* may be NULL. without a Content-Type of yours in headers, libcurl says
+     * application/x-www-form-urlencoded, which a JSON body is not */
     const void *body;
     size_t body_size;
     /* seconds for the whole request, 0 for the timeout of the cfg */
@@ -145,8 +153,8 @@ nw_http_clt *nw_http_clt_create(nw_http_clt_cfg *cfg);
 
 /* send a request; req and all it points to are copied. callback is called
  * once, on this thread, never inside this call. return 0, or -1 if url is
- * missing, too many are in flight, or libcurl refuses it: callback is then
- * not called */
+ * missing, a header holds a line break, too many are in flight, or libcurl
+ * refuses it: callback is then not called */
 int nw_http_clt_request(nw_http_clt *h, nw_http_clt_req *req, nw_http_clt_callback callback, void *privdata);
 
 /* the value of a header of the reply, by name, case insensitive; the first

@@ -420,6 +420,97 @@ static void test_close_and_reconnect(void)
     run_for(0.1);
 }
 
+/* a server that answers the handshake, then sends one message of 30000
+ * bytes over 1.5 s, and nothing more */
+static nw_timer drip_timer;
+static uint64_t drip_id;
+static int drip_left;
+
+static void on_drip(nw_timer *timer, void *privdata)
+{
+    char part[1000];
+    memset(part, 'd', sizeof(part));
+    if (drip_left > 0) {
+        drip_left--;
+        nw_svr_send(privdata, drip_id, part, sizeof(part));
+    }
+}
+
+static void drip_recv(nw_ses *ses, void *data, size_t size)
+{
+    char text[1024], head[256], accept[32];
+    const char *name = "Sec-WebSocket-Key: ";
+    snprintf(text, sizeof(text), "%.*s", (int)size, (char *)data);
+    const char *key = strstr(text, name);
+    if (key == NULL)
+        return;     /* a ping, not answered */
+    nw_ws_accept_key(key + strlen(name), accept);
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept);
+    CHECK_EQ(nw_ses_send(ses, head, n), 0);
+    uint8_t frame[4] = { NW_WS_FIN | NW_WS_OP_BINARY, 126, 30000 >> 8, 30000 & 0xff };
+    CHECK_EQ(nw_ses_send(ses, frame, 4), 0);
+    drip_id = ses->id;
+    drip_left = 30;
+    nw_timer_set(&drip_timer, 0.05, true, on_drip, ses->svr);
+    nw_timer_start(&drip_timer);
+}
+
+/* a message that takes longer to come than a silence may last: the bytes
+ * that come count, not the whole frame */
+static void test_slow_message(void)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
+    nw_svr_cfg svr_cfg;
+    memset(&svr_cfg, 0, sizeof(svr_cfg));
+    svr_cfg.bind_count = 1;
+    svr_cfg.binds = &bind;
+    svr_cfg.max_pkg_size = 4096;
+    nw_svr_type svr_type;
+    memset(&svr_type, 0, sizeof(svr_type));
+    svr_type.decode_pkg = mute_decode;
+    svr_type.on_recv_pkg = drip_recv;
+    nw_svr *drip = nw_svr_create(&svr_cfg, &svr_type, NULL);
+    CHECK(drip != NULL);
+    CHECK_EQ(nw_svr_start(drip), 0);
+
+    seen s;
+    char url[128];
+    snprintf(url, sizeof(url), "ws://127.0.0.1:%d/", ut_svr_port(drip, 0));
+    nw_ws_clt_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.ping_interval = 0.2;
+    cfg.timeout = 0.3;
+    /* more than there can be: made the most there can */
+    cfg.max_message_size = UINT32_MAX;
+    nw_ws_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
+    type.on_message = on_message;
+    type.on_close = on_close;
+    type.on_error = on_error;
+    memset(&s, 0, sizeof(s));
+    nw_ws_clt *ws = nw_ws_clt_create(&cfg, &type, &s);
+    CHECK(ws != NULL);
+    CHECK_EQ(ws->cfg.max_message_size, 1024 * 1024 * 1024);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
+    wait_for(&s.messages, 1, 5);
+    CHECK_EQ(s.messages, 1);
+    CHECK_EQ(s.last_size, 30000);
+    CHECK_EQ(s.closed, 0);
+    /* then nothing at all: lost */
+    wait_for(&s.closed, 1, 5);
+    CHECK_EQ(s.closed, 1);
+    CHECK(strstr(s.error, "said nothing") != NULL);
+    nw_ws_clt_release(ws);
+    free(s.last);
+    nw_timer_stop(&drip_timer);
+    nw_svr_release(drip);
+}
+
 static void test_ping_and_timeouts(void)
 {
     /* pings every 0.2 s, answered: the connection stays */
@@ -596,6 +687,7 @@ int main(void)
     test_deflate_and_protocol();
     test_close_and_reconnect();
     test_ping_and_timeouts();
+    test_slow_message();
     test_lifecycle();
     test_proxy();
 

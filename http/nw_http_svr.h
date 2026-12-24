@@ -32,7 +32,8 @@
  *   nw_http_svr_create -> nw_http_svr_start -> nw_loop_run
  *   in on_request, fill a nw_http_response and call nw_http_reply
  *
- * see example/http_server.c.
+ * the request, the response and what helps with them (nw_http_get_header,
+ * nw_http_add_header ...) are in nw_http.h. see example/http_server.c.
  *
  * reading is zero copy
  *

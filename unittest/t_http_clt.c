@@ -277,6 +277,21 @@ static void test_limits(void)
     CHECK_EQ(c.count, 0);
     nw_http_clt_release(h);
 
+    /* a header with a line break: refused, no callback */
+    h = client(0, 0, 0);
+    const char *split[][2] = { { "X-Name: a\r\nX-More: b", NULL }, { "X-Name: a\nX-More: b", NULL } };
+    for (int i = 0; i < 2; ++i) {
+        nw_http_clt_req req;
+        memset(&req, 0, sizeof(req));
+        req.url = "http://127.0.0.1:1/";
+        req.headers = split[i];
+        memset(&c, 0, sizeof(c));
+        CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &c), -1);
+        CHECK_EQ(c.count, 0);
+    }
+    CHECK_EQ(h->in_flight, 0);
+    nw_http_clt_release(h);
+
     /* a whole big one */
     h = client(0, 0, 0);
     CHECK_EQ(get(h, "/big", 0, &a), 0);

@@ -15,6 +15,7 @@
 # include "nw_ws_clt.h"
 
 # define DEFAULT_MESSAGE_SIZE   (1024 * 1024)
+# define MAX_MESSAGE_LIMIT      (1024 * 1024 * 1024)
 # define DEFAULT_PING_INTERVAL  30.0
 # define DEFAULT_TIMEOUT        10.0
 # define DEFAULT_RECONNECT      1.0
@@ -182,7 +183,9 @@ static void on_ping(nw_timer *timer, void *privdata)
     nw_ws_clt *ws = privdata;
     if (ws->state != OPEN)
         return;
-    if (nw_loop_monotonic() - ws->life.last_heard > ws->cfg.ping_interval + ws->cfg.timeout) {
+    /* by the bytes that came, not by whole frames: a big message may take
+     * longer than this */
+    if (nw_loop_monotonic() - ws->clt->ses.active_time > ws->cfg.ping_interval + ws->cfg.timeout) {
         fail(ws, "%s", "the server said nothing in time");
         return;
     }
@@ -372,7 +375,6 @@ static void on_handshake(nw_ws_clt *ws, char *head)
     ws->deflate.agreed = deflate;
     ws->state = OPEN;
     ws->life.opened = true;
-    ws->life.last_heard = nw_loop_monotonic();
     nw_timer_stop(&ws->life.timer);
     nw_timer_set(&ws->life.ping_timer, ws->cfg.ping_interval, true, on_ping, ws);
     nw_timer_start(&ws->life.ping_timer);
@@ -514,7 +516,6 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
     bool fin = (frame[0] & NW_WS_FIN) != 0;
     uint8_t *payload = frame + ws->recv.header_size;
     uint32_t size = ws->recv.payload_size;
-    ws->life.last_heard = nw_loop_monotonic();
 
     switch (opcode) {
     case NW_WS_OP_PING:
@@ -678,6 +679,8 @@ nw_ws_clt *nw_ws_clt_create(nw_ws_clt_cfg *cfg, nw_ws_clt_type *type, void *priv
     ws->privdata = privdata;
     if (ws->cfg.max_message_size == 0)
         ws->cfg.max_message_size = DEFAULT_MESSAGE_SIZE;
+    if (ws->cfg.max_message_size > MAX_MESSAGE_LIMIT)
+        ws->cfg.max_message_size = MAX_MESSAGE_LIMIT;
     if (ws->cfg.ping_interval <= 0)
         ws->cfg.ping_interval = DEFAULT_PING_INTERVAL;
     if (ws->cfg.timeout <= 0)
