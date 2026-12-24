@@ -1,7 +1,7 @@
 # Development build for asnw. The per-directory makefiles still work on
 # their own; this one adds out-of-tree builds, sanitizer variants and tests.
 #
-#   make                  library + rpc + examples + unit tests (debug)
+#   make                  library + http + rpc + examples + unit tests (debug)
 #   make clients          the library and every client (libas_*.a), whose
 #                         client libraries must all be installed
 #   make as_redis         the library and one client: as_pgsql, as_mysql,
@@ -26,7 +26,7 @@ VARIANT ?= debug
 CC      ?= gcc
 B       := build/$(VARIANT)
 
-CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Irpc -Iclients
+CFLAGS_COMMON  := -std=gnu11 -g -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -MMD -MP -Iasnw -Ihttp -Irpc -Iclients
 CFLAGS_debug   := -O0
 CFLAGS_release := -O2
 CFLAGS_asan    := -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -47,6 +47,11 @@ LDLIBS  := -lev -lpthread -lz
 LIB_SRC := $(wildcard asnw/*.c)
 LIB_OBJ := $(patsubst %.c,$(B)/%.o,$(LIB_SRC))
 LIB     := $(B)/libasnw.a
+
+# HTTP and WebSocket, on top of the library, which uses nothing of it
+HTTP_SRC := $(wildcard http/*.c)
+HTTP_OBJ := $(patsubst %.c,$(B)/%.o,$(HTTP_SRC))
+HTTP_LIB := $(B)/libnwhttp.a
 
 RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
@@ -77,7 +82,7 @@ UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
 .SECONDARY:
 
 all: lib examples tests
-lib: $(LIB) $(RPC_LIB)
+lib: $(LIB) $(HTTP_LIB) $(RPC_LIB)
 # a client, with the library it is used with: what a program that links it
 # needs, and no client library it does not use
 clients: $(LIB) $(CLIENT_LIBS)
@@ -95,6 +100,10 @@ $(B)/%.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 $(LIB): $(LIB_OBJ)
+	rm -f $@
+	ar rcs $@ $^
+
+$(HTTP_LIB): $(HTTP_OBJ)
 	rm -f $@
 	ar rcs $@ $^
 
@@ -126,7 +135,7 @@ $(KAFKA_LIB): $(B)/clients/as_kafka.o
 	rm -f $@
 	ar rcs $@ $^
 
-$(B)/%: $(B)/%.o $(RPC_LIB) $(LIB)
+$(B)/%: $(B)/%.o $(RPC_LIB) $(HTTP_LIB) $(LIB)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(B)/example/shortlink: LDLIBS += -lsqlite3
@@ -195,8 +204,8 @@ coverage:
 	@unittest/coverage.sh build/cov
 
 lint:
-	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -fsyntax-only $(LIB_SRC)
-	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw rpc
+	$(CC) -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Iasnw -fsyntax-only $(LIB_SRC) $(HTTP_SRC)
+	cppcheck --quiet --enable=warning,performance --std=c11 --inline-suppr asnw http rpc
 
 clean:
 	rm -rf build

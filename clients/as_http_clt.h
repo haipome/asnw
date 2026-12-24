@@ -26,7 +26,7 @@
  * it is not to be used from another thread; with a nw_hub, every worker
  * creates a client of its own in on_thread_start. nw_req, for comparison,
  * makes a request now and then on a thread of its own, plain http only,
- * with nothing to link but asnw.
+ * with nothing to link but asnw and its http/.
  *
  * a response with any status is a response: 404 and 500 come with
  * AS_HTTP_CLT_OK and their code. redirects are not followed, a 3xx is handed

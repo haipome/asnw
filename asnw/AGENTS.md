@@ -2,10 +2,15 @@
 
 asnw is an asynchronous network and threading library in C on top of libev
 (github.com/haipome/asnw), for Linux, built with gcc or clang. This
-directory is the whole library. The only dependencies are libev,
-pthread, and zlib for the compression of `nw_ws`. `make` in this
-directory builds `libasnw.a`: link with `-lasnw -lev -lpthread -lz`, or
-compile the `.c` files into the program.
+directory is the library itself: the loop, connections, threads. Its only
+dependencies are libev and pthread. `make` here builds `libasnw.a`: link
+with `-lasnw -lev -lpthread`, or compile the `.c` files into the program.
+
+HTTP and WebSocket (`nw_http`, `nw_ws`, `nw_req`) are in `http/`, next to
+this directory, a library on top of this one. `make` there builds
+`libnwhttp.a`: a program that uses one of the three adds `http/` to its
+include path and links with `-lnwhttp -lasnw -lev -lpthread -lz` (zlib is
+for the compression of `nw_ws`). These notes are for both.
 
 It is designed for servers that run as long-lived processes: daemons that
 are started once and stay up, not programs that start, do one thing and
@@ -23,12 +28,9 @@ it; do not guess a signature.
 | `nw_svr` | Server: tcp, udp, unix stream / dgram / seqpacket, same callbacks for all; the PROXY protocol behind a load balancer | You write a server with a protocol of your own |
 | `nw_clt` | Client: one connection to one of its servers (addresses or names), goes on to the next when one fails, reconnects by itself | A service keeps a long connection to another one |
 | `nw_hub` | A `nw_svr` on N worker threads, one thread accepts | One thread is not enough, and the connections reach each other or share data (a service without global state runs as several processes instead, see "Several workers" below) |
-| `nw_http` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
-| `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
 | `nw_cli` | A command line (telnet, nc): a line typed is a command of the program, with `argc` and `argv` | The people who run the program need to look inside it or change something while it runs |
 | `nw_exe` | One thread with a loop of its own and a queue: tasks from any thread, done one by one, nothing comes back | The work needs several cpus, but requests for the same thing must be done in order: divide the keys among several exes (the orders of one user in a matching engine, behind a hub) |
 | `nw_job` | Thread pool: work on worker threads, result back on the loop thread | Something blocks: a database query, a disk read |
-| `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 | `nw_dns` | Name lookup (getaddrinfo) off the loop thread | You resolve a name yourself; `nw_clt` already uses it |
 | `nw_state` | Pending requests by id, each with a timeout | You wait for the answer to something you sent |
 | `nw_timer` | One-shot and repeating timers | |
@@ -38,6 +40,14 @@ it; do not guess a signature.
 | `nw_sock` | Addresses: `nw_sock_addr_parse("tcp@127.0.0.1:80")`, socket options | |
 | `nw_buf` | Buffer pool and object cache | Internal; a program rarely needs it |
 | `nw_dict` | Hash table with uint64 keys | Internal, usable on its own |
+
+In `http/`:
+
+| Module | What it is | Reach for it when |
+|---|---|---|
+| `nw_http` | HTTP/1.0 and 1.1 server, behind a web server or a gateway, not facing browsers. `thread_count` runs it on a hub | You expose an HTTP interface to services and proxies |
+| `nw_ws` | WebSocket server (RFC 6455). `thread_count` runs it on a hub | You push to browsers or apps |
+| `nw_req` | HTTP GET and POST on a thread of its own, response back on the loop thread | The occasional request inside a trusted network: fetching a configuration, posting an alert |
 
 ## The shape of a program
 
@@ -336,8 +346,8 @@ them again without a new reason:
   timer that walks the connections.
 - **Plain C for Linux, kept simple.** GNU C11 (`void *` arithmetic, `%m`,
   `__thread`), no C++, no new dependency (zlib is the one taken, for
-  WebSocket compression), no configuration knob without a
-  user for it. A fixed constant beats an option.
+  WebSocket compression, and only by `http/`), no configuration knob
+  without a user for it. A fixed constant beats an option.
 
 ## Names
 
@@ -417,6 +427,8 @@ a paragraph in `README.md`.
 
 Things the code depends on that are easy to break:
 
+- `asnw/` includes nothing of `http/`, and builds without it and without
+  zlib. What a protocol needs goes into the protocol's own directory.
 - A callback may close its own connection, or release other ones, and the
   library goes on reading the session afterwards: see the note on pools
   above before touching anything that frees memory. `make check-shrink` is

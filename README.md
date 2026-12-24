@@ -10,7 +10,7 @@ No dependency other than libev, and zlib for WebSocket compression. One event lo
 
 There is no TLS anywhere in the library, by design. Put something that does it in front: a proxy or a load balancer (nginx ...) in front of a server, a local forwarder (stunnel, haproxy ...) between a client and a server that wants TLS.
 
-The headers in `asnw/` are the reference: every struct field, callback and function is documented there, and each header starts with an overview of its module.
+The headers in `asnw/` and `http/` are the reference: every struct field, callback and function is documented there, and each header starts with an overview of its module.
 
 ## Modules
 
@@ -26,6 +26,8 @@ To talk to others:
 | `nw_ws` | WebSocket server (RFC 6455): messages, broadcast, pings. On one thread, or on several with `thread_count`. | Pushing to browsers and apps. |
 | `nw_req` | A small HTTP client: GET or POST from a thread of its own, the response comes back on the loop thread. No https. | The occasional request inside a trusted network, such as fetching a configuration or posting an alert, for which a full HTTP client is too much. |
 | `nw_dns` | Name lookup without blocking the loop: the system resolver runs on worker threads, the answer comes back on the loop thread. | A server that is given by name. `nw_clt` uses it; call it yourself to resolve a name. |
+
+`nw_http`, `nw_ws` and `nw_req` are in `http/`, a library of its own on top of the others, which are in `asnw/` and use nothing of it.
 
 When one thread is not enough, which happens for different reasons that call for different answers (see [When one thread is not enough](#when-one-thread-is-not-enough)):
 
@@ -60,15 +62,17 @@ It needs Linux, gcc or clang (the code is GNU C11), libev and zlib. The memcache
 
 ```
 sudo apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev libsqlite3-dev libpq-dev libmariadb-dev libcurl4-openssl-dev libhiredis-dev librdkafka-dev
-make            # library, rpc, examples and tests into build/debug
+make            # library, http, rpc, examples and tests into build/debug
 make check      # run the tests
 ```
 
-A program that uses a client builds only that one, with the library: `make as_redis` (or `as_pgsql`, `as_mysql`, `as_http_clt`, `as_ws_clt`, `as_kafka`; `make clients` for all of them) gives `build/debug/libasnw.a` and `build/debug/libas_redis.a`. Add `asnw/` and `clients/` to the include path, and link the client before the library and its client library after them: `-las_redis -lasnw -lhiredis -lev -lpthread -lz`.
+A program that uses a client builds only that one, with the library: `make as_redis` (or `as_pgsql`, `as_mysql`, `as_http_clt`, `as_ws_clt`, `as_kafka`; `make clients` for all of them) gives `build/debug/libasnw.a` and `build/debug/libas_redis.a`. Add `asnw/` and `clients/` to the include path, and link the client before the library and its client library after them: `-las_redis -lasnw -lhiredis -lev -lpthread`.
 
-The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread -lz`, and for a server that runs for long `-ljemalloc` too: see [The allocator](#servers).
+The library is `build/debug/libasnw.a` (`make VARIANT=release` for an optimized one in `build/release`). To use it, add `asnw/` to the include path and link with `-lasnw -lev -lpthread`, and for a server that runs for long `-ljemalloc` too: see [The allocator](#servers).
 
-`asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project.
+A program that uses `nw_http`, `nw_ws` or `nw_req` needs `build/debug/libnwhttp.a` as well: add `http/` to the include path too, and link with `-lnwhttp -lasnw -lev -lpthread -lz`.
+
+`asnw/makefile` builds an optimized `asnw/libasnw.a` (`-O2`) by itself and needs nothing else of the repository: it is the one to use when the `asnw/` directory is copied into another project. `http/makefile` does the same for `http/libnwhttp.a`, with `asnw/` next to `http/`.
 
 ## A server in 40 lines
 
