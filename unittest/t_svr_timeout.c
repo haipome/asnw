@@ -13,6 +13,7 @@ static char *big;
 static int close_count, timeout_count, recv_count, error_count;
 static double last_silence;
 static bool keep_on_timeout;
+static uint64_t narrow_id;
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
@@ -28,6 +29,12 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
     } else if (strncmp(s, "big", 3) == 0) {
         CHECK_EQ(nw_ses_send(ses, big, BIG_SIZE), 0);
         nw_svr_shutdown(svr, ses);
+    } else if (strncmp(s, "narrow", 6) == 0) {
+        /* most of it stays with us, not in the socket */
+        CHECK_EQ(nw_sock_set_send_buf(ses->sockfd, 32 * 1024), 0);
+        CHECK_EQ(nw_ses_send(ses, big, BIG_SIZE), 0);
+        nw_svr_shutdown(svr, ses);
+        narrow_id = ses->id;
     } else if (strncmp(s, "slow", 4) == 0) {
         nw_svr_set_idle_timeout(svr, ses, 0);           /* this one may take its time */
     } else if (strncmp(s, "quick", 5) == 0) {
@@ -104,6 +111,16 @@ static size_t read_all(int fd, char *out, size_t max, double timeout, bool *clos
     return len;
 }
 
+/* a client that asks for the big one and has little room for it */
+static int connect_narrow(void)
+{
+    int fd = connect_to();
+    CHECK_EQ(nw_sock_set_recv_buf(fd, 32 * 1024), 0);
+    CHECK_EQ(write(fd, "narrow\n", 7), 7);
+    ut_run_for(0.05);
+    return fd;
+}
+
 static nw_svr *start(double idle_timeout, bool with_hook)
 {
     static nw_svr_bind bind;
@@ -134,7 +151,7 @@ int main(void)
     /* the test's own writes go to connections the server may have closed */
     signal(SIGPIPE, SIG_IGN);
 
-    char *buf = malloc(BIG_SIZE + 4096);
+    char *buf = malloc(BIG_SIZE + 8192);
     bool closed;
     size_t len;
     big = malloc(BIG_SIZE);
@@ -182,6 +199,38 @@ int main(void)
     ut_run_for(2.6);
     CHECK_EQ(svr->ses_count, 0);
     close(fd);
+
+    /* a slow client gets everything, however long it takes: it goes on
+     * taking. one that takes nothing is given up in the end */
+    int stuck = connect_narrow();
+    uint64_t stuck_id = narrow_id;
+    nw_ses *ses = nw_svr_get(svr, stuck_id);
+    CHECK(ses != NULL && nw_ses_pending(ses) > BIG_SIZE / 2);
+    fd = connect_narrow();
+    double begin = nw_loop_monotonic();
+    len = 0;
+    for (closed = false; !closed && nw_loop_monotonic() - begin < 20; ) {
+        ssize_t n = recv(fd, buf + len, 6 * 1024, MSG_DONTWAIT);
+        if (n > 0)
+            len += n;
+        else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+            closed = true;
+        ut_run_for(0.01);
+    }
+    fprintf(stderr, "a slow client got %zu of %d in %.1fs\n", len, BIG_SIZE, nw_loop_monotonic() - begin);
+    CHECK(nw_loop_monotonic() - begin > 3.2);           /* it was slow enough to tell */
+    CHECK_EQ(len, BIG_SIZE);
+    CHECK(memcmp(buf, big, BIG_SIZE) == 0);
+    close(fd);
+    ut_run_for(0.05);
+    CHECK_EQ(svr->ses_count, 1);
+    CHECK(nw_svr_get(svr, stuck_id) == ses);
+    double left = ses->close_deadline - nw_loop_monotonic();
+    CHECK(left > 2 && left < 10);
+    ses->close_deadline -= left;                        /* spare us the wait */
+    ut_run_for(1.2);
+    CHECK_EQ(svr->ses_count, 0);
+    close(stuck);
 
     /* a deadline on one connection, set, cancelled, and set again */
     fd = connect_to();

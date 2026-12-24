@@ -11,8 +11,11 @@
 
 # include "nw_svr.h"
 
-/* how long a connection that is shutting down is given to hang up */
+/* how long a connection that is shutting down is given to hang up, once
+ * everything is out */
 # define NW_SVR_LINGER_TIME     2.0
+/* and before that: how long it may take nothing of what is still queued */
+# define NW_SVR_STALL_TIME      10.0
 /* the timeout timer normally runs once a second, faster if a timeout is
  * shorter than that asks for, but not faster than this */
 # define NW_SVR_TIMER_INTERVAL  1.0
@@ -47,6 +50,14 @@ static void set_timer(nw_svr *svr, double interval)
     svr->timer_interval = interval;
 }
 
+/* a connection that is shutting down has until then to take some more of
+ * what is queued or, with all of it out, to hang up */
+static void set_close_deadline(nw_ses *ses)
+{
+    ses->close_pending = ses->write_pending;
+    ses->close_deadline = nw_loop_monotonic() + (ses->write_pending > 0 ? NW_SVR_STALL_TIME : NW_SVR_LINGER_TIME);
+}
+
 /* walk the connections: close the ones done shutting down, report the ones
  * whose idle timeout or deadline has passed. the shortest timeout still in
  * force decides when to look again, so the timer follows the connections of
@@ -77,6 +88,9 @@ static void on_timer(nw_timer *timer, void *privdata)
     nw_svr_iter_init(&iter, svr);
     while ((ses = nw_svr_next(&iter)) != NULL) {
         if (ses->closing) {
+            /* some more went out since the last look: it gets its time anew */
+            if (ses->write_pending != ses->close_pending)
+                set_close_deadline(ses);
             if (now >= ses->close_deadline) {
                 nw_svr_close(svr, ses);
             } else if (NW_SVR_LINGER_TIME < shortest) {
@@ -804,7 +818,7 @@ void nw_svr_shutdown(nw_svr *svr, nw_ses *ses)
 {
     if (!is_clt(ses) || ses->closing)
         return;
-    ses->close_deadline = nw_loop_monotonic() + NW_SVR_LINGER_TIME;
+    set_close_deadline(ses);
     nw_ses_shutdown(ses);
     need_timer(svr, NW_SVR_LINGER_TIME);
 }

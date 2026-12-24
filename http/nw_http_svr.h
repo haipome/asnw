@@ -146,7 +146,9 @@ typedef struct nw_http_svr_cfg {
      * opens once its header has come, with the address of the client in
      * ses->peer_addr. see "behind a load balancer" in nw_svr.h */
     bool proxy_protocol;
-    /* seconds an idle connection is kept open. 0 for the default, 60 */
+    /* seconds an idle connection is kept open. a client that is still taking
+     * a response is not idle, unless it takes nothing of it for that long.
+     * 0 for the default, 60 */
     double keep_alive_timeout;
     /* seconds a client may take to send a whole request, counted from its
      * first byte; 408 is sent after that. 0 for the default, 10 */

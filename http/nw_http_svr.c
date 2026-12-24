@@ -45,6 +45,9 @@ typedef struct nw_http_conn {
     bool continue_sent;
     /* a request is arriving and has until its deadline to be complete */
     bool receiving;
+    /* how much of the last response was still to be written, when it was
+     * sent and each time the keep-alive timeout passed since */
+    size_t unsent;
 } nw_http_conn;
 
 nw_http_svr *nw_http_svr_of(nw_ses *ses)
@@ -138,6 +141,7 @@ static int http_send(nw_http_svr *svr, nw_ses *ses, nw_http_conn *conn, nw_http_
 
     if (keep_alive) {
         /* idle again: the keep-alive timeout applies from here */
+        conn->unsent = nw_ses_pending(ses);
         nw_svr_set_idle_timeout(svr->raw_svr, ses, svr->keep_alive_timeout);
     } else {
         /* an orderly close, so that the response is not lost to a reset if
@@ -514,6 +518,10 @@ static void on_timeout(nw_ses *ses)
     if (conn->receiving) {
         /* a request that was started and not finished in time */
         http_refuse(svr, ses, conn, 408);
+    } else if (nw_ses_pending(ses) != conn->unsent) {
+        /* not idle: it was busy with the response, some more of which went
+         * out. it times out again one period later */
+        conn->unsent = nw_ses_pending(ses);
     } else {
         /* a keep-alive connection nobody uses any more */
         nw_svr_close(svr->raw_svr, ses);

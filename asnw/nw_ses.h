@@ -88,6 +88,7 @@ typedef struct nw_ses {
      * is closed when the rest is out or cannot be sent */
     bool peer_done;
     double close_deadline;
+    size_t close_pending;
     /* flow control, see nw_ses_pending and nw_ses_pause_read */
     size_t write_pending;
     bool read_paused;

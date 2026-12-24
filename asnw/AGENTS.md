@@ -149,8 +149,9 @@ HTTP server sets `on_request` in `nw_http_svr_type` and answers with
    queued, not delivered. A datagram that fails closes nothing.
 
 7. **`nw_svr_close` drops what was not sent yet.** To say something
-   last, send it and call `nw_svr_shutdown`. It waits 2 seconds at most:
-   with a lot still queued, wait for `on_drain` first.
+   last, send it and call `nw_svr_shutdown`. What is queued goes out for as
+   long as the peer takes it, however much it is; a peer that takes nothing
+   for 10 seconds is given up.
 
 8. **Sending is not limited by default.** `buf_limit` 0 queues without
    bound. A program that sends a lot to slow peers looks at

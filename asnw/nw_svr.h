@@ -374,9 +374,11 @@ void nw_svr_close(nw_svr *svr, nw_ses *ses);
  * from this call on nothing more can be sent on the connection
  * (nw_ses_send returns -1) and what it still receives is thrown away, its
  * callbacks are no longer called. what was already queued is written
- * out, then the peer is told that nothing more will come. the connection
- * is closed for good when the peer hangs up in turn, or after 2 seconds;
- * on_close is called then, as for any close.
+ * out, for as long as the peer goes on taking it: a peer that takes
+ * nothing for 10 seconds is given up, and the rest is dropped. then the
+ * peer is told that nothing more will come. the connection is closed for
+ * good when the peer hangs up in turn, or after 2 seconds; on_close is
+ * called then, as for any close.
  *
  * why not just nw_svr_close: closing a socket that still has unread
  * input makes the kernel reset the connection, and a reset can destroy
