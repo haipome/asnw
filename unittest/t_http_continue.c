@@ -9,7 +9,7 @@
  * answer to the first.
  */
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE 4096
 # include "http_client.h"

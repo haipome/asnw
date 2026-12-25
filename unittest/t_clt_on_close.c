@@ -18,6 +18,7 @@ static void on_connect(nw_ses *ses, bool result)
 {
     if (result) {
         connect_ok++;
+        ut_clt_lasted((nw_clt *)ses);
     } else {
         connect_fail++;
         fail_errno = errno;

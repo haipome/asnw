@@ -1,5 +1,5 @@
 /*
- * nw_http on several threads (thread_count in the cfg): requests handled
+ * nw_http_svr on several threads (thread_count in the cfg): requests handled
  * on the worker of their connection, answered there at once, later through
  * a nw_job of that thread, or from another thread by id. The main thread
  * accepts and runs the test clients. Run under ThreadSanitizer.
@@ -7,7 +7,7 @@
 # include <pthread.h>
 # include <sys/socket.h>
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE (256 * 1024)
 # define THREADS  3
@@ -314,9 +314,29 @@ int main(void)
     CHECK(strstr(rsp.head, "Connection: close\r\n") != NULL);
     CHECK(client_closed(clients[1], 5.0));
 
-    /* ids that are not, or no longer */
     memset(&answer, 0, sizeof(answer));
     answer.status = 200;
+    /* one that can't be sent is refused here, as on the thread of the
+     * connection, and the request can still be answered. regression (fixed):
+     * 0, and the client waited for ever */
+    get(clients[2], "/later", NULL);
+    id = take_later();
+    nw_http_response bad;
+    memset(&bad, 0, sizeof(bad));
+    bad.status = 302;
+    nw_http_add_header(&bad, "Location", "/a\r\nSet-Cookie: b=c");
+    CHECK_EQ(nw_http_reply_id(front, id, &bad), -1);
+    memset(&bad, 0, sizeof(bad));
+    bad.status = 20;
+    CHECK_EQ(nw_http_reply_id(front, id, &bad), -1);
+    bad.status = 200;
+    bad.reason = "O\nK";
+    CHECK_EQ(nw_http_reply_id(front, id, &bad), -1);
+    CHECK_EQ(nw_http_reply_id(front, id, &answer), 0);
+    CHECK(client_read(clients[2], &rsp, false, 10.0));
+    CHECK_EQ(rsp.status, 200);
+
+    /* ids that are not, or no longer */
     CHECK_EQ(nw_http_reply_id(front, 0, &answer), -1);
     CHECK_EQ(nw_http_reply_id(front, (uint64_t)THREADS << 48 | 1, &answer), -1);
     CHECK_EQ(nw_http_reply_id(front, ids[0] + 5000, &answer), 0);      /* queued, then dropped */

@@ -67,7 +67,8 @@ int main(int argc, char *argv[])
         exit(0);
     }
 
-    /* the servers have their turn in the order they are given */
+    /* the client connects to any of the servers, and goes on to the next one
+     * when that fails */
     nw_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.max_pkg_size = 10240;

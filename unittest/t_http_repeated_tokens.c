@@ -3,13 +3,13 @@
  * tokens of every Connection line decide keep-alive, and every Connection,
  * Upgrade and Sec-WebSocket-Protocol line counts in a websocket handshake.
  *
- * Regression (fixed): nw_http looked at the last Connection line only, so
- * "close" on an earlier one was missed. nw_ws looked at the first line of
+ * Regression (fixed): nw_http_svr looked at the last Connection line only, so
+ * "close" on an earlier one was missed. nw_ws_svr looked at the first line of
  * each, so "Connection: keep-alive" then "Connection: Upgrade" was refused.
  */
 # include "common.h"
-# include "nw_http.h"
-# include "nw_ws.h"
+# include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 
 # define BIG_SIZE 4096
 # include "http_client.h"

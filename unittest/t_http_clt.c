@@ -1,11 +1,14 @@
-/* clients/as_http_clt against a nw_http server on the same loop. with
+/* http/nw_http_clt against a nw_http_svr server on the same loop. with
  * ASNW_HTTPS_URL (and ASNW_HTTPS_CA, a CA file, if the system ones won't
  * do), one https request too */
 # include "common.h"
+# include <dlfcn.h>
+# include <netdb.h>
 # include <time.h>
 # include <unistd.h>
-# include "nw_http.h"
-# include "as_http_clt.h"
+# include "nw_http_svr.h"
+# include "nw_http_clt.h"
+# include <curl/curl.h>
 
 static nw_http_svr *svr;
 static char base[64];
@@ -27,11 +30,11 @@ static void done_reset(void)
     done_longest = 0;
 }
 
-static void on_done(as_http_clt_status status, int code, double seconds, const char *url, const char *message)
+static void on_done(nw_http_clt_status status, int code, double seconds, const char *url, const char *message)
 {
     CHECK(url != NULL && message != NULL && seconds >= 0);
-    CHECK((status == AS_HTTP_CLT_OK) == (message[0] == 0));
-    CHECK((status == AS_HTTP_CLT_OK) == (code != 0));
+    CHECK((status == NW_HTTP_CLT_OK) == (message[0] == 0));
+    CHECK((status == NW_HTTP_CLT_OK) == (code != 0));
     told[status]++;
     done_404 += code == 404;
     if (seconds > done_longest)
@@ -49,9 +52,7 @@ static double now(void)
  * with nothing else going on */
 static nw_timer beat;
 
-static void on_beat(nw_timer *timer, void *privdata)
-{
-}
+static void on_beat(nw_timer *timer, void *privdata);
 
 static void wait_for(int *count, int want, double max)
 {
@@ -59,6 +60,25 @@ static void wait_for(int *count, int want, double max)
     while (*count < want && now() < end)
         ev_run(nw_default_loop, EVRUN_ONCE);
 }
+
+/* a name server that takes its time for one name, on a thread of libcurl */
+static int slow_lookups, slow_lookups_done;
+
+int getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)
+{
+    if (node && strcmp(node, "slow.test") == 0) {
+        __atomic_fetch_add(&slow_lookups, 1, __ATOMIC_SEQ_CST);
+        usleep(1500 * 1000);
+        __atomic_fetch_add(&slow_lookups_done, 1, __ATOMIC_SEQ_CST);
+        return EAI_AGAIN;
+    }
+    int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **) =
+        dlsym(RTLD_NEXT, "getaddrinfo");
+    return real(node, service, hints, res);
+}
+
+/* the longest the loop stood still, by the beat of 10 ms */
+static double last_beat, longest_gap;
 
 static void on_slow(nw_timer *timer, void *privdata)
 {
@@ -121,7 +141,7 @@ static void on_open(nw_ses *ses)
 
 typedef struct seen {
     int count;
-    as_http_clt_status status;
+    nw_http_clt_status status;
     int code;
     char body[256];
     size_t body_size;
@@ -129,7 +149,7 @@ typedef struct seen {
     char message[256];
 } seen;
 
-static void on_reply(as_http_clt_reply *r, void *privdata)
+static void on_reply(nw_http_clt_reply *r, void *privdata)
 {
     seen *s = privdata;
     s->count++;
@@ -137,32 +157,32 @@ static void on_reply(as_http_clt_reply *r, void *privdata)
     s->code = r->code;
     s->body_size = r->body_size;
     snprintf(s->body, sizeof(s->body), "%.*s", (int)(r->body_size < 255 ? r->body_size : 255), r->body);
-    const char *x = as_http_clt_get_header(r, "x-test");
+    const char *x = nw_http_clt_get_header(r, "x-test");
     snprintf(s->header, sizeof(s->header), "%s", x ? x : "");
     snprintf(s->message, sizeof(s->message), "%s", r->message);
 }
 
-static int get(as_http_clt *h, const char *path, double timeout, seen *s)
+static int get(nw_http_clt *h, const char *path, double timeout, seen *s)
 {
     char url[128];
     snprintf(url, sizeof(url), "%s%s", base, path);
-    as_http_clt_req req;
+    nw_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.url = url;
     req.timeout = timeout;
     memset(s, 0, sizeof(*s));
-    return as_http_clt_request(h, &req, on_reply, s);
+    return nw_http_clt_request(h, &req, on_reply, s);
 }
 
-static as_http_clt *client(size_t max_body, uint32_t max_requests, uint32_t host_connections)
+static nw_http_clt *client(size_t max_body, uint32_t max_requests, uint32_t host_connections)
 {
-    as_http_clt_cfg cfg;
+    nw_http_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.max_body_size = max_body;
     cfg.max_requests = max_requests;
     cfg.max_host_connections = host_connections;
     cfg.on_done = on_done;
-    as_http_clt *h = as_http_clt_create(&cfg);
+    nw_http_clt *h = nw_http_clt_create(&cfg);
     CHECK(h != NULL);
     return h;
 }
@@ -170,14 +190,14 @@ static as_http_clt *client(size_t max_body, uint32_t max_requests, uint32_t host
 static void test_requests(void)
 {
     done_reset();
-    as_http_clt *h = client(0, 0, 0);
+    nw_http_clt *h = client(0, 0, 0);
     seen a, b, c;
 
     /* never from inside the call */
     CHECK_EQ(get(h, "/hello", 0, &a), 0);
     CHECK_EQ(a.count, 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(a.status, NW_HTTP_CLT_OK);
     CHECK_EQ(a.code, 200);
     CHECK(strcmp(a.body, "hello") == 0);
     CHECK(strcmp(a.header, "yes") == 0);
@@ -188,7 +208,7 @@ static void test_requests(void)
     snprintf(header, sizeof(header), "X-Echo: %s", "abc");
     snprintf(body, sizeof(body), "%s", "the body");
     const char *headers[] = { header, NULL };
-    as_http_clt_req req;
+    nw_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.method = "PUT";
     req.url = url;
@@ -196,7 +216,7 @@ static void test_requests(void)
     req.body = body;
     req.body_size = strlen(body);
     memset(&b, 0, sizeof(b));
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &b), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &b), 0);
     memset(url, 0, sizeof(url));
     memset(header, 0, sizeof(header));
     memset(body, 0, sizeof(body));
@@ -211,7 +231,7 @@ static void test_requests(void)
     req.url = url;
     req.body = "";
     req.body_size = 0;
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &b), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &b), 0);
     memset(&b, 0, sizeof(b));
     wait_for(&b.count, 1, 5);
     CHECK(strcmp(b.body, "POST\n\n") == 0);
@@ -219,54 +239,140 @@ static void test_requests(void)
     /* a 404 is a response */
     CHECK_EQ(get(h, "/missing", 0, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(c.status, NW_HTTP_CLT_OK);
     CHECK_EQ(c.code, 404);
 
     /* none came in time */
     double t0 = now();
     CHECK_EQ(get(h, "/slow", 0.3, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, AS_HTTP_CLT_TIMEOUT);
+    CHECK_EQ(c.status, NW_HTTP_CLT_TIMEOUT);
     CHECK(now() - t0 < 0.9);
 
     /* no server there */
     memset(&req, 0, sizeof(req));
     req.url = "http://127.0.0.1:1/";
     memset(&c, 0, sizeof(c));
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &c), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, AS_HTTP_CLT_ERROR);
+    CHECK_EQ(c.status, NW_HTTP_CLT_ERROR);
     CHECK(c.message[0] != 0);
 
     /* not http */
     req.url = "file:///etc/passwd";
     memset(&c, 0, sizeof(c));
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &c), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &c), 0);
     wait_for(&c.count, 1, 5);
-    CHECK_EQ(c.status, AS_HTTP_CLT_ERROR);
+    CHECK_EQ(c.status, NW_HTTP_CLT_ERROR);
     req.url = NULL;
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &c), -1);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &c), -1);
 
-    as_http_clt_stats st;
-    as_http_clt_get_stats(h, &st);
+    nw_http_clt_stats st;
+    nw_http_clt_get_stats(h, &st);
     CHECK_EQ(st.in_flight, 0u);
     /* each told once; the one refused by the call (no url) never */
-    CHECK_EQ(told[AS_HTTP_CLT_OK], 4);
+    CHECK_EQ(told[NW_HTTP_CLT_OK], 4);
     CHECK_EQ(done_404, 1);
-    CHECK_EQ(told[AS_HTTP_CLT_TIMEOUT], 1);
-    CHECK_EQ(told[AS_HTTP_CLT_ERROR], 2);
+    CHECK_EQ(told[NW_HTTP_CLT_TIMEOUT], 1);
+    CHECK_EQ(told[NW_HTTP_CLT_ERROR], 2);
     CHECK(done_longest >= 0.25);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
+}
+
+static void on_beat(nw_timer *timer, void *privdata)
+{
+    double t = now();
+    if (t - last_beat > longest_gap)
+        longest_gap = t - last_beat;
+    last_beat = t;
+}
+
+/* a request that times out, and a client released, while a name is still
+ * looked up. regression (fixed): libcurl waited for the lookup to end, on the
+ * loop, which stood still for as long */
+static void test_slow_lookup(void)
+{
+    nw_http_clt *h = client(0, 0, 0);
+    nw_http_clt_req req;
+    memset(&req, 0, sizeof(req));
+    req.url = "http://slow.test/";
+    req.timeout = 0.3;
+    seen a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &a), 0);
+    double t0 = now();
+    last_beat = t0;
+    longest_gap = 0;
+    wait_for(&a.count, 1, 5);
+    double took = now() - t0;
+    CHECK_EQ(a.count, 1);
+    CHECK_EQ(a.status, NW_HTTP_CLT_TIMEOUT);
+    int never = 0;
+    wait_for(&never, 1, 0.1);
+    fprintf(stderr, "a lookup of 1.5 s, timeout 0.3 s: told after %.2f s, the loop stood still for %.2f s at most\n",
+            took, longest_gap);
+# if LIBCURL_VERSION_NUM >= 0x075700
+    CHECK(took >= 0.25 && took < 0.8);
+    CHECK(longest_gap < 0.3);
+# endif
+    req.timeout = 5;
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &b), 0);
+    wait_for(&never, 1, 0.1);
+    t0 = now();
+    nw_http_clt_release(h);
+    CHECK_EQ(b.status, NW_HTTP_CLT_SHUTDOWN);
+# if LIBCURL_VERSION_NUM >= 0x075700
+    CHECK(now() - t0 < 0.3);
+# endif
+    /* the threads of the lookups end by themselves */
+    for (int i = 0; i < 400 && __atomic_load_n(&slow_lookups_done, __ATOMIC_SEQ_CST) < 2; ++i)
+        usleep(10 * 1000);
+    CHECK_EQ(slow_lookups, 2);
+    CHECK_EQ(slow_lookups_done, 2);
+    usleep(50 * 1000);
+}
+
+/* one connection to the server, taken by a request that is not answered:
+ * those that wait for it time out in their own time. regression (fixed):
+ * libcurl looked at their timeouts only when the connection was free again */
+static void test_timeout_while_waiting(void)
+{
+    done_reset();
+    nw_http_clt *h = client(0, 0, 1);
+    seen first, waiting[3], after;
+    CHECK_EQ(get(h, "/slow", 5, &first), 0);
+    double t0 = now();
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(get(h, "/hello", 0.2 + i * 0.1, &waiting[i]), 0);
+    for (int i = 0; i < 3; ++i) {
+        wait_for(&waiting[i].count, 1, 5);
+        double took = now() - t0;
+        CHECK_EQ(waiting[i].status, NW_HTTP_CLT_TIMEOUT);
+        CHECK(waiting[i].message[0] != 0);
+        CHECK(took >= 0.15 + i * 0.1 && took < 0.4 + i * 0.1);
+    }
+    CHECK_EQ(first.count, 0);
+    CHECK_EQ(told[NW_HTTP_CLT_TIMEOUT], 3);
+    /* the first is answered, and the connection goes on */
+    wait_for(&first.count, 1, 5);
+    CHECK_EQ(first.status, NW_HTTP_CLT_OK);
+    CHECK_EQ(get(h, "/hello", 0, &after), 0);
+    wait_for(&after.count, 1, 5);
+    CHECK_EQ(after.status, NW_HTTP_CLT_OK);
+    for (int i = 0; i < 3; ++i)
+        CHECK_EQ(waiting[i].count, 1);
+    nw_http_clt_release(h);
 }
 
 static void test_limits(void)
 {
     /* a body over the limit */
-    as_http_clt *h = client(1000, 2, 0);
+    nw_http_clt *h = client(1000, 2, 0);
     seen a, b, c;
     CHECK_EQ(get(h, "/big", 0, &a), 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, AS_HTTP_CLT_TOO_BIG);
+    CHECK_EQ(a.status, NW_HTTP_CLT_TOO_BIG);
 
     /* two in flight at most */
     CHECK_EQ(get(h, "/hello", 0, &a), 0);
@@ -275,22 +381,37 @@ static void test_limits(void)
     wait_for(&b.count, 1, 5);
     wait_for(&a.count, 1, 5);
     CHECK_EQ(c.count, 0);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
+
+    /* a header with a line break: refused, no callback */
+    h = client(0, 0, 0);
+    const char *split[][2] = { { "X-Name: a\r\nX-More: b", NULL }, { "X-Name: a\nX-More: b", NULL } };
+    for (int i = 0; i < 2; ++i) {
+        nw_http_clt_req req;
+        memset(&req, 0, sizeof(req));
+        req.url = "http://127.0.0.1:1/";
+        req.headers = split[i];
+        memset(&c, 0, sizeof(c));
+        CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &c), -1);
+        CHECK_EQ(c.count, 0);
+    }
+    CHECK_EQ(h->in_flight, 0);
+    nw_http_clt_release(h);
 
     /* a whole big one */
     h = client(0, 0, 0);
     CHECK_EQ(get(h, "/big", 0, &a), 0);
     wait_for(&a.count, 1, 5);
-    CHECK_EQ(a.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(a.status, NW_HTTP_CLT_OK);
     CHECK_EQ(a.body_size, 100000u);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
 }
 
 static void test_many(void)
 {
     /* 300 at once on 4 connections: all answered, and the connections
      * reused */
-    as_http_clt *h = client(0, 0, 4);
+    nw_http_clt *h = client(0, 0, 4);
     static seen s[300];
     int before = opened;
     for (int i = 0; i < 300; ++i)
@@ -307,23 +428,23 @@ static void test_many(void)
     for (int i = 0; i < 300; ++i)
         CHECK_EQ(s[i].code, 200);
     CHECK(opened - before <= 4);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
 }
 
 static void test_release(void)
 {
     done_reset();
-    as_http_clt *h = client(0, 0, 0);
+    nw_http_clt *h = client(0, 0, 0);
     seen a, b;
     CHECK_EQ(get(h, "/slow", 5, &a), 0);
     CHECK_EQ(get(h, "/slow", 5, &b), 0);
     int never = 0;
     wait_for(&never, 1, 0.2);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
     CHECK_EQ(a.count, 1);
-    CHECK_EQ(a.status, AS_HTTP_CLT_SHUTDOWN);
-    CHECK_EQ(b.status, AS_HTTP_CLT_SHUTDOWN);
-    CHECK_EQ(told[AS_HTTP_CLT_SHUTDOWN], 2);
+    CHECK_EQ(a.status, NW_HTTP_CLT_SHUTDOWN);
+    CHECK_EQ(b.status, NW_HTTP_CLT_SHUTDOWN);
+    CHECK_EQ(told[NW_HTTP_CLT_SHUTDOWN], 2);
     /* the server answers them later, to nobody */
     wait_for(&never, 1, 1.2);
 }
@@ -335,31 +456,31 @@ static void test_https(void)
         printf("https not checked: ASNW_HTTPS_URL is not set\n");
         return;
     }
-    as_http_clt_cfg cfg;
+    nw_http_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.ca_file = getenv("ASNW_HTTPS_CA");
-    as_http_clt *h = as_http_clt_create(&cfg);
+    nw_http_clt *h = nw_http_clt_create(&cfg);
     CHECK(h != NULL);
-    as_http_clt_req req;
+    nw_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.url = url;
     seen s;
     memset(&s, 0, sizeof(s));
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, &s), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, &s), 0);
     wait_for(&s.count, 1, 20);
-    if (s.status != AS_HTTP_CLT_OK)
+    if (s.status != NW_HTTP_CLT_OK)
         printf("https: %s\n", s.message);
-    CHECK_EQ(s.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(s.status, NW_HTTP_CLT_OK);
     CHECK(s.code >= 200 && s.code < 400);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
 }
 
 /* one request of a method, with a body or not: what came back */
-static void method_request(as_http_clt *h, const char *method, const char *path, const char *body, seen *s)
+static void method_request(nw_http_clt *h, const char *method, const char *path, const char *body, seen *s)
 {
     char url[128];
     snprintf(url, sizeof(url), "%s%s", base, path);
-    as_http_clt_req req;
+    nw_http_clt_req req;
     memset(&req, 0, sizeof(req));
     req.method = method;
     req.url = url;
@@ -367,17 +488,17 @@ static void method_request(as_http_clt *h, const char *method, const char *path,
     req.body_size = body ? strlen(body) : 0;
     req.timeout = 2;
     memset(s, 0, sizeof(*s));
-    CHECK_EQ(as_http_clt_request(h, &req, on_reply, s), 0);
+    CHECK_EQ(nw_http_clt_request(h, &req, on_reply, s), 0);
     wait_for(&s->count, 1, 5);
 }
 
 static void test_methods(void)
 {
-    as_http_clt *h = client(0, 0, 0);
+    nw_http_clt *h = client(0, 0, 0);
     seen s;
     /* a POST or a PUT without a body says so: some servers want a length */
     method_request(h, "POST", "/length", NULL, &s);
-    CHECK_EQ(s.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(s.status, NW_HTTP_CLT_OK);
     CHECK(strcmp(s.body, "POST\n0") == 0);
     method_request(h, "PUT", "/length", NULL, &s);
     CHECK(strcmp(s.body, "PUT\n0") == 0);
@@ -388,11 +509,11 @@ static void test_methods(void)
     CHECK(strcmp(s.body, "POST\n1") == 0);
     double start = now();
     method_request(h, "head", "/hello", NULL, &s);
-    CHECK_EQ(s.status, AS_HTTP_CLT_OK);
+    CHECK_EQ(s.status, NW_HTTP_CLT_OK);
     CHECK_EQ(s.code, 200);
     CHECK_EQ(s.body_size, 0);
     CHECK(now() - start < 1);
-    as_http_clt_release(h);
+    nw_http_clt_release(h);
 }
 
 int main(void)
@@ -419,6 +540,8 @@ int main(void)
     nw_timer_start(&beat);
     test_requests();
     test_methods();
+    test_slow_lookup();
+    test_timeout_while_waiting();
     test_limits();
     test_many();
     test_release();

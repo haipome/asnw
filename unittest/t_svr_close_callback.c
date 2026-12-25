@@ -158,7 +158,7 @@ int main(void)
     close_all(fds, N);
 
     /* each callback tells all the others, some of which are broken: the
-     * failed sends close those, from inside the walk */
+     * failed sends have those closed, whose callbacks do the same */
     cascade = 0;
     tell_others = true;
     connect_many(fds, N);

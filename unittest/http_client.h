@@ -1,5 +1,5 @@
 /*
- * A http test client on a plain socket, shared by the nw_http tests.
+ * A http test client on a plain socket, shared by the nw_http_svr tests.
  * Before including this, define BIG_SIZE (the biggest response a test
  * receives). The client runs the loop of the calling thread while it
  * waits.

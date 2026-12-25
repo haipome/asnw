@@ -19,6 +19,10 @@ static void clt_on_connect(nw_ses *ses, bool result)
 {
     if (result) {
         connect_ok++;
+        /* a server just connected to has been silent for no time: regression
+         * (fixed), it was since the boot of the machine, or since the last
+         * message of the connection before */
+        CHECK(nw_loop_monotonic() - ses->active_time < 0.05);
         nw_loop_break();
     } else {
         connect_fail++;
@@ -69,6 +73,16 @@ int main(void)
     ut_run_for(0.05);
     CHECK_EQ(svr_new, 1);
     CHECK_EQ(svr->ses_count, 1);
+
+    /* the server says something, and is silent for a while */
+    nw_ses *peer;
+    nw_svr_iterator first;
+    nw_svr_iter_init(&first, svr);
+    CHECK((peer = nw_svr_next(&first)) != NULL);
+    CHECK_EQ(nw_ses_send(peer, "hello\n", 6), 0);
+    ut_run_for(0.3);
+    double silence = nw_loop_monotonic() - clt->ses.active_time;
+    CHECK(silence > 0.2 && silence < 0.4);
 
     /* server drops the connection, client notices and comes back */
     int closes = close_count;

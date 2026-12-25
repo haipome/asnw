@@ -36,14 +36,15 @@
  * nobody else's query goes into that transaction.
  *
  * a connection that the server closes while nothing is on it is connected
- * again at once; one that breaks otherwise, or does not come up within
- * timeout, retry seconds later, by itself. a query that was sent on it is told that the connection was lost,
- * and is not sent again: it may have been done or not, and to do an update
- * twice is worse than to say that it failed. the same holds for a query that
- * timed out, whose connection is closed, as the only way to stop it that does
- * not block: the server ends it when it sees that the client is gone. a query
- * that waits for a connection longer than timeout, and never was sent, times
- * out too.
+ * again at once, if it was up for retry seconds or more; one that breaks
+ * sooner, or otherwise, or does not come up within timeout, retry seconds
+ * later, by itself. a query that was sent on it is told that the connection
+ * was lost, and is not sent again: it may have been done or not, and to do
+ * an update twice is worse than to say that it failed. the same holds for a
+ * query that timed out, whose connection is closed, as the only way to stop
+ * it that does not block: the server ends it when it sees that the client is
+ * gone. a query that waits for a connection longer than timeout, and never
+ * was sent, times out too.
  *
  * a host given by name is looked up with nw_dns on each connect, as libpq
  * would block the loop to do it, and given to libpq as hostaddr (host stays,
@@ -63,8 +64,9 @@ typedef struct as_pgsql_conn as_pgsql_conn;
 typedef enum as_pgsql_status {
     /* res holds the result */
     AS_PGSQL_OK,
-    /* the server refused the statement: sqlstate says why ("23505" for a
-     * unique key that is taken ...), message in words. it was not done */
+    /* the server refused the statement, or its commit: sqlstate says why
+     * ("23505" for a unique key that is taken, "40001" for a serialization
+     * failure, to be tried again ...), message in words. it was not done */
     AS_PGSQL_SQL_ERROR,
     /* the connection broke while the query was on it: done or not, nobody
      * knows */
@@ -150,6 +152,7 @@ struct as_pgsql_conn {
     /* the rest is internal, grouped by what it is for */
 
     PGconn *conn;
+    double up_since;
     /* the timeout of the connect or of the query on it, or when to connect
      * again: one at a time */
     nw_timer timer;
@@ -217,8 +220,10 @@ as_pgsql_pool *as_pgsql_create(as_pgsql_cfg *cfg);
 
 /* send sql with its parameters ($1 ...; text, NULL for NULL; all copied) on
  * a free connection, or when one is free. callback is called once, on this
- * thread, never inside this call. return 0, or -1 if too many wait, or no
- * connection is up and none is coming up: callback is then not called */
+ * thread, never inside this call. return 0, or -1 if too many wait, no
+ * connection is up and none is coming up, or nparams is over 65535, the most
+ * that PostgreSQL takes (a big INSERT goes in several): callback is then not
+ * called */
 int as_pgsql_query(as_pgsql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_pgsql_callback callback, void *privdata);
 
@@ -228,8 +233,8 @@ int as_pgsql_query(as_pgsql_pool *pool, const char *sql, int nparams, const char
 int as_pgsql_acquire(as_pgsql_pool *pool, as_pgsql_acquire_callback callback, void *privdata);
 
 /* a query on an acquired connection, one at a time: return -1 while one is
- * on it, or once the connection broke (its transaction is gone: release
- * it). the callback as with as_pgsql_query */
+ * on it, with nparams over 65535, or once the connection broke (its
+ * transaction is gone: release it). the callback as with as_pgsql_query */
 int as_pgsql_conn_query(as_pgsql_conn *conn, const char *sql, int nparams, const char *const *params,
         as_pgsql_callback callback, void *privdata);
 

@@ -130,23 +130,19 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {
     struct link *link = ses->privdata;
     nw_ses *up = &link->up->ses;
-    /* a send that fails has closed the upstream connection: up_on_close
-     * was called and has seen to this one */
+    /* a send that fails closes the upstream connection: up_on_close is
+     * called next and sees to this one */
     if (nw_ses_send(up, data, size) < 0)
         return;
     if (nw_ses_pending(up) > HIGH_WATER)
         nw_ses_pause_read(ses);
 }
 
-/* the client has taken everything: the server may send more, or, if it
- * is gone, this was the last of it */
+/* the client has taken everything: the server may send more */
 static void on_drain(nw_ses *ses)
 {
     struct link *link = ses->privdata;
-    if (link->up_gone)
-        nw_svr_shutdown(svr, ses);
-    else
-        nw_ses_resume_read(&link->up->ses);
+    nw_ses_resume_read(&link->up->ses);
 }
 
 static void on_close(nw_ses *ses)
@@ -229,12 +225,9 @@ static void up_on_close(nw_ses *ses)
         bury(link);
         return;
     }
-    /* what is queued for the client goes out first, however long the
-     * client takes: on_drain closes the connection then. nw_svr_shutdown
-     * right away would give it 2 seconds */
-    nw_ses *down = nw_svr_get(svr, link->id);
-    if (down && nw_ses_pending(down) == 0)
-        nw_svr_shutdown(svr, down);
+    /* what is queued for the client goes out first, for as long as the
+     * client goes on taking it */
+    nw_svr_shutdown_id(svr, link->id);
 }
 
 static void up_on_error_msg(nw_ses *ses, const char *msg)

@@ -67,7 +67,7 @@ typedef enum as_kafka_status {
      * never left (no broker within timeout). error and message say why */
     AS_KAFKA_ERROR,
     /* written or not, nobody knows: it was sent, and the answer did not come
-     * (a connection lost, the timeout passed) */
+     * (a connection lost, the timeout passed, the producer released) */
     AS_KAFKA_UNKNOWN,
     /* the producer was released while it waited to be sent: not written */
     AS_KAFKA_SHUTDOWN,
@@ -241,7 +241,9 @@ void as_kafka_producer_release(as_kafka_producer *p);
  *                 partitions; the first ones come once it has joined, a few
  *                 seconds after the start (group.initial.rebalance.delay.ms
  *                 of the broker, 3 s by default): what is produced before is
- *                 not seen. acks do nothing
+ *                 not seen. for each that comes the first time the brokers
+ *                 are asked where it ends, which blocks the loop for a round
+ *                 trip (1 s at most). acks do nothing
  *
  * where a group goes on after a restart: the offsets are committed by
  * librdkafka now and then (auto.commit.interval.ms, 5 s), and at the
@@ -349,14 +351,20 @@ struct as_kafka_consumer {
     /* the rest is internal */
 
     /* a broadcast consumer: where its partitions were when a rebalance took
-     * them, to go on there when they come back */
+     * them, to go on there when they come back; and does it start at the end
+     * of a partition it never had (auto.offset.reset) */
     rd_kafka_topic_partition_list_t *positions;
+    bool from_end;
     struct ev_loop *loop;
     /* the consumer queue, where the main queue is forwarded to as well */
     struct as_kafka_wakeup wakeup;
     /* the poll of every second; and the rest of a batch, next turn */
     nw_timer tick;
     nw_timer more;
+    /* paused, for less than a second yet: not polled, librdkafka not told */
+    bool held;
+    /* inside rd_kafka_consumer_poll */
+    bool polling;
     bool releasing;
 };
 
@@ -384,12 +392,14 @@ int as_kafka_ack(as_kafka_consumer *c, const char *topic, int32_t partition, int
 
 /* stop handing over messages, for an application that can't take more now
  * (as many as it can deal with at a time are not done yet, say), and go on.
- * librdkafka stops fetching; what it fetched and did not hand over yet is
- * fetched again after the resume, from the one after the last handed over:
- * nothing is lost. no on_message comes after the pause, also when it is
- * called from inside one. the consumer stays in the group meanwhile (it
- * still polls every second), and partitions that come to it in a rebalance
- * are paused too. acks go on as before. calling either again does nothing */
+ * no on_message comes after the pause, also when it is called from inside
+ * one, and none from inside the resume. nothing is lost. a pause of less than
+ * a second costs nothing: what was fetched waits, and comes right after the
+ * resume. with a longer one librdkafka stops fetching, and fetches again what
+ * it had not handed over yet: the next message may take a second or so to
+ * come. the consumer stays in the group meanwhile (it still polls every
+ * second), and partitions that come to it in a rebalance are paused too. acks
+ * go on as before. calling either again does nothing */
 void as_kafka_consumer_pause(as_kafka_consumer *c);
 void as_kafka_consumer_resume(as_kafka_consumer *c);
 

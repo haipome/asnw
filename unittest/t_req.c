@@ -1,5 +1,5 @@
 /*
- * nw_req: GET and POST with a real http server (nw_http, in this loop) and
+ * nw_req: GET and POST with a real http server (nw_http_svr, in this loop) and
  * from a server that answers with whatever a test needs: chunked bodies,
  * bodies that end with the connection, broken and missing responses.
  * Then what can go wrong on the way: urls that are refused, a port
@@ -13,7 +13,7 @@
 # include <arpa/inet.h>
 # include "common.h"
 # include "nw_req.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE (3 * 1024 * 1024)
 # define CHUNKS 400

@@ -9,7 +9,7 @@
 # include <netinet/in.h>
 # include "common.h"
 # include "nw_req.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define IP(n) (0x7f000000u + (n))
 

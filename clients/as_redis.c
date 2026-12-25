@@ -208,15 +208,36 @@ static void request_free(request *q)
     free(q);
 }
 
+/* the error among the answer of a command, NULL if there is none: the answer
+ * itself; or, for an EXEC, that of a command of the transaction, which went
+ * on after it */
+static const char *reply_error(redisReply *r, const char *cmd, size_t len)
+{
+    if (r->type == REDIS_REPLY_ERROR)
+        return r->str;
+    if (r->type != REDIS_REPLY_ARRAY)
+        return NULL;
+    char name[16];
+    cmd_word(cmd, len, 0, name, sizeof(name));
+    if (strcmp(name, "EXEC") != 0)
+        return NULL;
+    for (size_t i = 0; i < r->elements; ++i) {
+        if (r->element[i]->type == REDIS_REPLY_ERROR)
+            return r->element[i]->str;
+    }
+    return NULL;
+}
+
 /* the callback of a request, and the request is gone */
 static void request_answer(as_redis_pool *pool, request *q, as_redis_status status, const char *message)
 {
     pool->queue.pending--;
     if (status == AS_REDIS_OK) {
         for (uint32_t i = 0; i < q->count; ++i) {
-            if (q->replies[i]->type == REDIS_REPLY_ERROR) {
+            const char *error = reply_error(q->replies[i], q->cmds[i], q->lens[i]);
+            if (error) {
                 status = AS_REDIS_ERROR;
-                message = q->replies[i]->str;
+                message = error;
                 break;
             }
         }
@@ -339,6 +360,8 @@ static void kick(as_redis_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
+    /* not active, it may have fired and wait to be called in this turn */
+    nw_timer_stop(&pool->timer.kick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     nw_timer_start(&pool->timer.kick);
 }
@@ -512,6 +535,8 @@ static void conn_start(as_redis_conn *c, const char *addr)
         REDIS_OPTIONS_SET_TCP(&options, addr, pool->cfg.port);
     /* the answers of a batch are kept until all are there */
     options.options |= REDIS_OPT_NOAUTOFREEREPLIES;
+    /* before the call: an address may fail in it, and the next is tried */
+    c->state = CONNECTING;
     redisAsyncContext *ac = redisAsyncConnectWithOptions(&options);
     if (ac == NULL || ac->err) {
         char detail[256];
@@ -529,7 +554,6 @@ static void conn_start(as_redis_conn *c, const char *addr)
     redisAsyncSetConnectCallback(ac, on_connect);
     redisAsyncSetDisconnectCallback(ac, on_disconnect);
     c->ac = ac;
-    c->state = CONNECTING;
     c->life.why[0] = 0;
     nw_timer_stop(&c->timer);
     nw_timer_set(&c->timer, pool->cfg.timeout, false, on_connect_timeout, c);

@@ -6,7 +6,7 @@
  * and timeouts.
  */
 # include "common.h"
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 # define BIG_SIZE (300 * 1024)
 

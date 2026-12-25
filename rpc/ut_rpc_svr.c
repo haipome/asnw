@@ -211,9 +211,8 @@ int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg)
     uint64_t size = (uint64_t)RPC_PKG_HEAD_SIZE + pkg->ext_size + pkg->body_size;
     if (size > UINT32_MAX)
         return -1;
-    /* in memory of its own, not in the buffer of rpc_pack: a send that
-     * fails closes its connection on the spot, and on_close may send or
-     * broadcast before the others had their copy */
+    /* in memory of its own, not in the buffer of rpc_pack: what the
+     * program has packed there stays good through a broadcast */
     char small[4096];
     char *data = small;
     if (size > sizeof(small)) {

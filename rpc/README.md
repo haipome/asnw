@@ -6,7 +6,7 @@ It is not a part of the library but built on it, and an example of wrapping `nw_
 
 - **A packet format** with a magic number, size limits and a CRC-32, so a broken or foreign stream is detected instead of misread.
 - **Heartbeats**, so both ends notice a dead or too slow connection, each within a timeout of its own (3 seconds by default).
-- **Failover**: the client takes a list of equivalent servers and moves to the next one when a connection fails or is lost.
+- **Failover**: the client takes a list of equivalent servers, connects to any of them, and moves to the next one when a connection fails or is lost.
 
 The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, `ut_rpc_clt.h`.
 
@@ -21,9 +21,9 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 
 ## Build
 
-From the top of the repository, `make` builds `build/debug/librpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lrpc -lasnw -lev -lpthread -lz` and add `asnw/` and `rpc/` to the include path.
+From the top of the repository, `make` builds `build/debug/librpc.a`, and with the other examples `build/debug/example/rpc_server` and `rpc_clt`, from `example/rpc_server.c` and `example/rpc_clt.c`. Link with `-lrpc -lasnw -lev -lpthread` and add `base/` and `rpc/` to the include path.
 
-To take `rpc/` into a project of your own, the `makefile` in this directory builds `librpc.a` on its own, as the one in `asnw/` builds `libasnw.a`.
+To take `rpc/` into a project of your own, the `makefile` in this directory builds `librpc.a` on its own, as the one in `base/` builds `libasnw.a`.
 
 Try it, an echo server on two ports and a client that pings it once a second:
 
@@ -33,7 +33,7 @@ build/debug/example/rpc_server 'tcp@127.0.0.1:4001' &
 build/debug/example/rpc_clt demo 'tcp@127.0.0.1:4000' 'tcp@127.0.0.1:4001'
 ```
 
-Kill the first server and the client moves to the second.
+Kill the server it is connected to and the client moves to the other.
 
 ## The packet
 
@@ -190,7 +190,7 @@ int main(void)
 
 **Sending.** Set the `rpc_pkg` to 0, fill in `command`, `pkg_type`, `sequence` and whatever else you use, point `ext` and `body` at your data, and call `rpc_clt_send` (or `rpc_send` with a session). The data is copied, and the magic and the checksum are filled in. Sending returns -1 while there is no connection, so check `rpc_clt_connected` first, or send from `on_connect`.
 
-**Several servers.** The list of the cfg is handed to the `nw_clt` underneath, which does the rest: all entries must be of the same type, each is an address or the name of a host (`tcp@rpc.internal:7000`), and they have their turn one after the other, round and round. A server that can't be reached is passed over without a wait; when none of them answers the client waits `reconnect_timeout` and goes on. A connection that is lost sends it on to the next server at once, and so does a server that stops answering heartbeats. `on_connect` is called with `true` when the client is connected, `ses->peer_addr` telling to which server, and with `false` when all of them have failed; the optional `on_close` when a connection that was established is over. Requests that were waiting for a reply when the connection went away are not sent again: that is for the application to decide, and `on_close` is the place to do it.
+**Several servers.** The list of the cfg is handed to the `nw_clt` underneath, which does the rest: all entries must be of the same type, each is an address or the name of a host (`tcp@rpc.internal:7000`), and they have their turn one after the other, round and round, in an order that is random for each client, so that many clients spread over the servers. A server that can't be reached is passed over without a wait; when none of them answers the client waits `reconnect_timeout` and goes on. A connection that is lost sends it on to the next server at once (one that ends within a second counts as a server that can't be reached), and so does a server that stops answering heartbeats. `on_connect` is called with `true` when the client is connected, `ses->peer_addr` telling to which server, and with `false` when all of them have failed; the optional `on_close` when a connection that was established is over. Requests that were waiting for a reply when the connection went away are not sent again: that is for the application to decide, and `on_close` is the place to do it.
 
 **Matching replies to requests** is not done by `ut_rpc`; `nw_state` is made for it. Add an entry when sending and use its id as the sequence; when the reply arrives, look the entry up and delete it; if none arrives, `on_timeout` of the state table is called:
 
@@ -210,7 +210,7 @@ if (entry) {
 
 ## Several threads
 
-`cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http` and `nw_ws`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
+`cfg.thread_count = 4` runs the server on a `nw_hub` with 4 worker threads, as it does for `nw_http_svr` and `nw_ws_svr`: the thread that created it accepts, every connection lives on one worker, and `on_recv_pkg`, `on_open` and `on_close` run there, for different connections at the same time. The callbacks themselves need no change (`rpc_send(ses, &pkg)` still answers from the thread of the connection, heartbeats are answered by the workers), but what they share is now used by several threads.
 
 `rpc_svr_broadcast` may be called from any thread too and goes to the connections of all of them, copied once.
 

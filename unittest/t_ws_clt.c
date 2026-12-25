@@ -1,9 +1,9 @@
-/* clients/as_ws_clt against a nw_ws server on the same loop */
+/* http/nw_ws_clt against a nw_ws_svr server on the same loop */
 # include "common.h"
 # include <time.h>
 # include <unistd.h>
-# include "nw_ws.h"
-# include "as_ws_clt.h"
+# include "nw_ws_svr.h"
+# include "nw_ws_clt.h"
 
 static int port;
 static int mute_port;
@@ -206,14 +206,14 @@ typedef struct seen {
     char error[256];
 } seen;
 
-static void on_open(as_ws_clt *ws, const char *protocol)
+static void on_open(nw_ws_clt *ws, const char *protocol)
 {
     seen *s = ws->privdata;
     s->opened++;
     snprintf(s->protocol, sizeof(s->protocol), "%s", protocol ? protocol : "(none)");
 }
 
-static void on_message(as_ws_clt *ws, bool binary, const void *data, size_t size)
+static void on_message(nw_ws_clt *ws, bool binary, const void *data, size_t size)
 {
     seen *s = ws->privdata;
     s->messages++;
@@ -228,7 +228,7 @@ static void on_message(as_ws_clt *ws, bool binary, const void *data, size_t size
         CHECK(((const char *)data)[size] == 0);
 }
 
-static void on_close(as_ws_clt *ws, int code, const char *reason)
+static void on_close(nw_ws_clt *ws, int code, const char *reason)
 {
     seen *s = ws->privdata;
     s->closed++;
@@ -236,18 +236,18 @@ static void on_close(as_ws_clt *ws, int code, const char *reason)
     snprintf(s->reason, sizeof(s->reason), "%s", reason);
 }
 
-static void on_error(as_ws_clt *ws, const char *message)
+static void on_error(nw_ws_clt *ws, const char *message)
 {
     seen *s = ws->privdata;
     s->errors++;
     snprintf(s->error, sizeof(s->error), "%s", message);
 }
 
-static as_ws_clt *client(seen *s, int to, const char *protocol, bool deflate, uint32_t max)
+static nw_ws_clt *client(seen *s, int to, const char *protocol, bool deflate, uint32_t max)
 {
     char url[128];
     snprintf(url, sizeof(url), "ws://127.0.0.1:%d/path?x=1", to);
-    as_ws_clt_cfg cfg;
+    nw_ws_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.url = url;
     cfg.protocol = protocol;
@@ -255,42 +255,42 @@ static as_ws_clt *client(seen *s, int to, const char *protocol, bool deflate, ui
     cfg.max_message_size = max;
     cfg.reconnect = 0.2;
     cfg.timeout = 0.5;
-    as_ws_clt_type type;
+    nw_ws_clt_type type;
     memset(&type, 0, sizeof(type));
     type.on_open = on_open;
     type.on_message = on_message;
     type.on_close = on_close;
     type.on_error = on_error;
     memset(s, 0, sizeof(*s));
-    as_ws_clt *ws = as_ws_clt_create(&cfg, &type, s);
+    nw_ws_clt *ws = nw_ws_clt_create(&cfg, &type, s);
     CHECK(ws != NULL);
-    CHECK_EQ(as_ws_clt_start(ws), 0);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
     /* nothing from inside the call */
     CHECK_EQ(s->opened + s->errors, 0);
     return ws;
 }
 
-static void send_and_wait(as_ws_clt *ws, seen *s, const char *text)
+static void send_and_wait(nw_ws_clt *ws, seen *s, const char *text)
 {
     int before = s->messages;
-    CHECK_EQ(as_ws_clt_send_text(ws, text), 0);
+    CHECK_EQ(nw_ws_clt_send_text(ws, text), 0);
     wait_for(&s->messages, before + 1, 5);
     CHECK_EQ(s->messages, before + 1);
 }
 
 /* a message the server does not answer */
-static void send_and_wait_none(as_ws_clt *ws, const char *text)
+static void send_and_wait_none(nw_ws_clt *ws, const char *text)
 {
-    CHECK_EQ(as_ws_clt_send_text(ws, text), 0);
+    CHECK_EQ(nw_ws_clt_send_text(ws, text), 0);
     run_for(0.05);
 }
 
 static void test_messages(void)
 {
     seen s;
-    as_ws_clt *ws = client(&s, port, NULL, false, 0);
+    nw_ws_clt *ws = client(&s, port, NULL, false, 0);
     /* not open before on_open */
-    CHECK_EQ(as_ws_clt_send_text(ws, "early"), -1);
+    CHECK_EQ(nw_ws_clt_send_text(ws, "early"), -1);
     wait_for(&s.opened, 1, 5);
     CHECK(strcmp(s.protocol, "(none)") == 0);
 
@@ -302,7 +302,7 @@ static void test_messages(void)
     for (int i = 0; i < 256; ++i)
         bytes[i] = (uint8_t)i;
     int before = s.messages;
-    CHECK_EQ(as_ws_clt_send_binary(ws, bytes, sizeof(bytes)), 0);
+    CHECK_EQ(nw_ws_clt_send_binary(ws, bytes, sizeof(bytes)), 0);
     wait_for(&s.messages, before + 1, 5);
     CHECK(s.binary && s.last_size == 256 && memcmp(s.last, bytes, 256) == 0);
 
@@ -321,11 +321,11 @@ static void test_messages(void)
     char *huge = malloc(1024 * 1024 + 2);
     memset(huge, 'h', 1024 * 1024 + 1);
     huge[1024 * 1024 + 1] = 0;
-    CHECK_EQ(as_ws_clt_send_text(ws, huge), -1);
+    CHECK_EQ(nw_ws_clt_send_text(ws, huge), -1);
     free(huge);
     free(big);
     CHECK_EQ(s.closed, 0);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
     /* released at once, without on_close */
     CHECK_EQ(s.closed, 0);
@@ -335,7 +335,7 @@ static void test_messages(void)
 static void test_deflate_and_protocol(void)
 {
     seen s;
-    as_ws_clt *ws = client(&s, port, "chat", true, 0);
+    nw_ws_clt *ws = client(&s, port, "chat", true, 0);
     wait_for(&s.opened, 1, 5);
     CHECK(strcmp(s.protocol, "chat") == 0);
     send_and_wait(ws, &s, "deflated?");
@@ -353,7 +353,7 @@ static void test_deflate_and_protocol(void)
         CHECK(strcmp(s.last, "short one") == 0);
     }
     free(text);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
 
     /* a subprotocol the server does not speak: refused, never open */
@@ -362,23 +362,23 @@ static void test_deflate_and_protocol(void)
     run_for(0.3);
     CHECK_EQ(s.opened, 0);
     CHECK(strstr(s.error, "handshake") != NULL);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     run_for(0.1);
 }
 
 static void test_close_and_reconnect(void)
 {
     seen s;
-    as_ws_clt *ws = client(&s, port, NULL, false, 0);
+    nw_ws_clt *ws = client(&s, port, NULL, false, 0);
     wait_for(&s.opened, 1, 5);
 
     /* the server closes: told, connected again */
-    CHECK_EQ(as_ws_clt_send_text(ws, "close:4001"), 0);
+    CHECK_EQ(nw_ws_clt_send_text(ws, "close:4001"), 0);
     wait_for(&s.closed, 1, 5);
     CHECK_EQ(s.code, 4001);
     CHECK(strcmp(s.reason, "bye") == 0);
     /* not open after on_close */
-    CHECK_EQ(as_ws_clt_send_text(ws, "late"), -1);
+    CHECK_EQ(nw_ws_clt_send_text(ws, "late"), -1);
     wait_for(&s.opened, 2, 5);
     send_and_wait(ws, &s, "again");
 
@@ -394,11 +394,11 @@ static void test_close_and_reconnect(void)
     send_and_wait(ws, &s, "back");
 
     /* a message over our max: dropped, said why, connected again */
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
     ws = client(&s, port, NULL, false, 64 * 1024);
     wait_for(&s.opened, 1, 5);
-    CHECK_EQ(as_ws_clt_send_text(ws, "big:100000"), 0);
+    CHECK_EQ(nw_ws_clt_send_text(ws, "big:100000"), 0);
     wait_for(&s.closed, 1, 5);
     CHECK(s.errors >= 1);
     CHECK(strstr(s.error, "over") != NULL);
@@ -406,18 +406,109 @@ static void test_close_and_reconnect(void)
 
     /* we close: the server is told, we stay closed */
     int before = server_closed;
-    as_ws_clt_stop(ws);
+    nw_ws_clt_stop(ws);
     wait_for(&s.closed, 2, 5);
     CHECK_EQ(s.code, 1000);
     wait_for(&server_closed, before + 1, 5);
     run_for(0.5);
     CHECK_EQ(s.opened, 2);
     /* and start again */
-    CHECK_EQ(as_ws_clt_start(ws), 0);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
     wait_for(&s.opened, 3, 5);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
     run_for(0.1);
+}
+
+/* a server that answers the handshake, then sends one message of 30000
+ * bytes over 1.5 s, and nothing more */
+static nw_timer drip_timer;
+static uint64_t drip_id;
+static int drip_left;
+
+static void on_drip(nw_timer *timer, void *privdata)
+{
+    char part[1000];
+    memset(part, 'd', sizeof(part));
+    if (drip_left > 0) {
+        drip_left--;
+        nw_svr_send(privdata, drip_id, part, sizeof(part));
+    }
+}
+
+static void drip_recv(nw_ses *ses, void *data, size_t size)
+{
+    char text[1024], head[256], accept[32];
+    const char *name = "Sec-WebSocket-Key: ";
+    snprintf(text, sizeof(text), "%.*s", (int)size, (char *)data);
+    const char *key = strstr(text, name);
+    if (key == NULL)
+        return;     /* a ping, not answered */
+    nw_ws_accept_key(key + strlen(name), accept);
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept);
+    CHECK_EQ(nw_ses_send(ses, head, n), 0);
+    uint8_t frame[4] = { NW_WS_FIN | NW_WS_OP_BINARY, 126, 30000 >> 8, 30000 & 0xff };
+    CHECK_EQ(nw_ses_send(ses, frame, 4), 0);
+    drip_id = ses->id;
+    drip_left = 30;
+    nw_timer_set(&drip_timer, 0.05, true, on_drip, ses->svr);
+    nw_timer_start(&drip_timer);
+}
+
+/* a message that takes longer to come than a silence may last: the bytes
+ * that come count, not the whole frame */
+static void test_slow_message(void)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
+    nw_svr_cfg svr_cfg;
+    memset(&svr_cfg, 0, sizeof(svr_cfg));
+    svr_cfg.bind_count = 1;
+    svr_cfg.binds = &bind;
+    svr_cfg.max_pkg_size = 4096;
+    nw_svr_type svr_type;
+    memset(&svr_type, 0, sizeof(svr_type));
+    svr_type.decode_pkg = mute_decode;
+    svr_type.on_recv_pkg = drip_recv;
+    nw_svr *drip = nw_svr_create(&svr_cfg, &svr_type, NULL);
+    CHECK(drip != NULL);
+    CHECK_EQ(nw_svr_start(drip), 0);
+
+    seen s;
+    char url[128];
+    snprintf(url, sizeof(url), "ws://127.0.0.1:%d/", ut_svr_port(drip, 0));
+    nw_ws_clt_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.url = url;
+    cfg.ping_interval = 0.2;
+    cfg.timeout = 0.3;
+    /* more than there can be: made the most there can */
+    cfg.max_message_size = UINT32_MAX;
+    nw_ws_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
+    type.on_message = on_message;
+    type.on_close = on_close;
+    type.on_error = on_error;
+    memset(&s, 0, sizeof(s));
+    nw_ws_clt *ws = nw_ws_clt_create(&cfg, &type, &s);
+    CHECK(ws != NULL);
+    CHECK_EQ(ws->cfg.max_message_size, 1024 * 1024 * 1024);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
+    wait_for(&s.messages, 1, 5);
+    CHECK_EQ(s.messages, 1);
+    CHECK_EQ(s.last_size, 30000);
+    CHECK_EQ(s.closed, 0);
+    /* then nothing at all: lost */
+    wait_for(&s.closed, 1, 5);
+    CHECK_EQ(s.closed, 1);
+    CHECK(strstr(s.error, "said nothing") != NULL);
+    nw_ws_clt_release(ws);
+    free(s.last);
+    nw_timer_stop(&drip_timer);
+    nw_svr_release(drip);
 }
 
 static void test_ping_and_timeouts(void)
@@ -426,26 +517,26 @@ static void test_ping_and_timeouts(void)
     seen s;
     char url[128];
     snprintf(url, sizeof(url), "ws://localhost:%d/", port);
-    as_ws_clt_cfg cfg;
+    nw_ws_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.url = url;
     cfg.ping_interval = 0.2;
     cfg.timeout = 0.3;
-    as_ws_clt_type type;
+    nw_ws_clt_type type;
     memset(&type, 0, sizeof(type));
     type.on_open = on_open;
     type.on_message = on_message;
     type.on_close = on_close;
     type.on_error = on_error;
     memset(&s, 0, sizeof(s));
-    as_ws_clt *ws = as_ws_clt_create(&cfg, &type, &s);
+    nw_ws_clt *ws = nw_ws_clt_create(&cfg, &type, &s);
     CHECK(ws != NULL);
-    CHECK_EQ(as_ws_clt_start(ws), 0);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
     wait_for(&s.opened, 1, 5);
     run_for(1.5);
     CHECK_EQ(s.closed, 0);
     CHECK_EQ(s.opened, 1);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
 
     /* a server that never answers the handshake */
     ws = client(&s, mute_port, NULL, false, 0);
@@ -454,14 +545,14 @@ static void test_ping_and_timeouts(void)
     CHECK_EQ(s.opened, 0);
     /* and tries again */
     wait_for(&s.errors, 2, 5);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
 
     /* urls it does not take */
     const char *bad[] = { "wss://127.0.0.1/", "http://127.0.0.1/", "ws://", "ws://[::1]:80/", "ws://h:0/", "ws://h:99999/",
         "ws://h/a b", NULL };
     for (const char **u = bad; *u; ++u) {
         cfg.url = *u;
-        CHECK(as_ws_clt_create(&cfg, &type, &s) == NULL);
+        CHECK(nw_ws_clt_create(&cfg, &type, &s) == NULL);
     }
     run_for(0.1);
 }
@@ -473,32 +564,32 @@ static void test_lifecycle(void)
 
     /* stopped, then the server drops the connection instead of answering
      * the close: closed it stays */
-    as_ws_clt *ws = client(&s, port, NULL, false, 0);
+    nw_ws_clt *ws = client(&s, port, NULL, false, 0);
     wait_for(&s.opened, 1, 5);
     send_and_wait_none(ws, "pause-and-drop");
-    as_ws_clt_stop(ws);
+    nw_ws_clt_stop(ws);
     wait_for(&s.closed, 1, 5);
     run_for(1.0);
     CHECK_EQ(s.closed, 1);
     CHECK_EQ(s.opened, 1);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
 
     /* started again while open: the connection there ends as any does,
      * with on_close, before the next one has its on_open */
     ws = client(&s, port, "chat", false, 0);
     wait_for(&s.opened, 1, 5);
-    CHECK_EQ(as_ws_clt_start(ws), 0);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
     CHECK_EQ(s.closed, 1);
     wait_for(&s.opened, 2, 5);
     send_and_wait(ws, &s, "after a start");
     /* stopped and started at once, the close not answered yet */
-    as_ws_clt_stop(ws);
-    CHECK_EQ(as_ws_clt_start(ws), 0);
+    nw_ws_clt_stop(ws);
+    CHECK_EQ(nw_ws_clt_start(ws), 0);
     CHECK_EQ(s.closed, 2);
     wait_for(&s.opened, 3, 5);
     send_and_wait(ws, &s, "and again");
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     free(s.last);
 
     /* a server that takes the connection and closes it at once: tried again
@@ -509,34 +600,34 @@ static void test_lifecycle(void)
     CHECK(slam_opened - before >= 2);
     CHECK(slam_opened - before <= 8);
     CHECK_EQ(s.opened, 0);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
 
     /* the connect has timeout, not reconnect, to take */
     ws = client(&s, port, NULL, false, 0);
     CHECK(ws->clt->reconnect_timeout >= ws->cfg.timeout);
-    as_ws_clt_release(ws);
+    nw_ws_clt_release(ws);
     run_for(0.1);
 }
 
 /* a client of this url, through proxy; NULL if it is refused */
-static as_ws_clt *proxied(seen *s, const char *url, const char *proxy)
+static nw_ws_clt *proxied(seen *s, const char *url, const char *proxy)
 {
-    as_ws_clt_cfg cfg;
+    nw_ws_clt_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.url = url;
     cfg.proxy = proxy;
     cfg.reconnect = 0.2;
     cfg.timeout = 0.5;
-    as_ws_clt_type type;
+    nw_ws_clt_type type;
     memset(&type, 0, sizeof(type));
     type.on_open = on_open;
     type.on_message = on_message;
     type.on_close = on_close;
     type.on_error = on_error;
     memset(s, 0, sizeof(*s));
-    as_ws_clt *ws = as_ws_clt_create(&cfg, &type, s);
+    nw_ws_clt *ws = nw_ws_clt_create(&cfg, &type, s);
     if (ws)
-        CHECK_EQ(as_ws_clt_start(ws), 0);
+        CHECK_EQ(nw_ws_clt_start(ws), 0);
     return ws;
 }
 
@@ -557,7 +648,7 @@ static void test_proxy(void)
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         seen s;
         last_host[0] = 0;
-        as_ws_clt *ws = proxied(&s, cases[i].url, proxy);
+        nw_ws_clt *ws = proxied(&s, cases[i].url, proxy);
         CHECK(ws != NULL);
         wait_for(&s.opened, 1, 2);
         CHECK_EQ(s.opened, 1);
@@ -565,11 +656,11 @@ static void test_proxy(void)
             fprintf(stderr, "%s: Host %s, not %s\n", cases[i].url, last_host, cases[i].host);
             CHECK(false);
         }
-        CHECK_EQ(as_ws_clt_send_text(ws, "via the proxy"), 0);
+        CHECK_EQ(nw_ws_clt_send_text(ws, "via the proxy"), 0);
         wait_for(&s.messages, 1, 2);
         CHECK(strcmp(s.last, "via the proxy") == 0);
         free(s.last);
-        as_ws_clt_release(ws);
+        nw_ws_clt_release(ws);
     }
 
     /* wss without a proxy would go out in the clear: refused. so is a proxy
@@ -596,6 +687,7 @@ int main(void)
     test_deflate_and_protocol();
     test_close_and_reconnect();
     test_ping_and_timeouts();
+    test_slow_message();
     test_lifecycle();
     test_proxy();
 

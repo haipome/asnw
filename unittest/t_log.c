@@ -1,4 +1,4 @@
-/* asnw/nw_log: lines, levels, many threads at once, a buffer that is full,
+/* base/nw_log: lines, levels, many threads at once, a buffer that is full,
  * long lines, rotation and expiry, release, exit, a crash, a child's exit */
 # include <pthread.h>
 # include <sys/stat.h>

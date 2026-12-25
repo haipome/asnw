@@ -1,13 +1,13 @@
 /*
- * read_mem and write_mem in the cfg of nw_http and nw_ws reach the
+ * read_mem and write_mem in the cfg of nw_http_svr and nw_ws_svr reach the
  * sockets of the connections, with and without threads; left at 0 the
  * sockets keep what the system gives them.
  */
 # include <sys/socket.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "nw_http.h"
-# include "nw_ws.h"
+# include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 
 /* the system doubles what is asked for, and reports the double */
 # define READ_MEM  40000

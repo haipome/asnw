@@ -5,6 +5,8 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <strings.h>
+# include <ctype.h>
 # include <stdbool.h>
 # include <arpa/inet.h>
 # include <sys/socket.h>
@@ -51,7 +53,24 @@ static void conn_next(as_mysql_conn *c);
  * the ? of a query
  */
 
-/* the next ? of sql that is not inside quotes or a comment, NULL if none */
+/* what the server sees of a comment like "!40001 SQL_NO_CACHE" (MariaDB has
+ * M! too) depends on its version: code, or a comment. with a quote in it or a
+ * comment even where it ends does: a parameter could be put where it is not
+ * quoted. and a ? in it could not be replaced: in a comment, a parameter
+ * that holds the end of one would end it */
+static bool is_plain_comment(const char *p, const char *end)
+{
+    if (p[2] != '!' && !(p[2] == 'M' && p[3] == '!'))
+        return true;
+    for (p += 3; p < end; ++p) {
+        if (strchr("'\"`?#", *p) || (p[0] == '-' && p[1] == '-') || (p[0] == '/' && p[1] == '*'))
+            return false;
+    }
+    return true;
+}
+
+/* the next ? of sql that is not inside quotes or a comment, NULL if none; or
+ * a comment (its '/') that leaves open what is quoted, see above */
 static const char *next_mark(const char *p)
 {
     while (*p) {
@@ -65,15 +84,18 @@ static const char *next_mark(const char *p)
             }
             if (*p)
                 ++p;
-        } else if (ch == '#' || (ch == '-' && p[1] == '-' && (p[2] == ' ' || p[2] == '\t' || p[2] == '\n'))) {
+        } else if (ch == '#' || (ch == '-' && p[1] == '-' && ((unsigned char)p[2] <= ' ' || p[2] == 127))) {
+            /* after the --, a blank, a control character or the end */
             p = strchr(p, '\n');
             if (p == NULL)
                 return NULL;
         } else if (ch == '/' && p[1] == '*') {
-            p = strstr(p + 2, "*/");
-            if (p == NULL)
+            const char *end = strstr(p + 2, "*/");
+            if (end == NULL)
                 return NULL;
-            p += 2;
+            if (!is_plain_comment(p, end))
+                return p;
+            p = end + 2;
         } else if (ch == '?') {
             return p;
         } else {
@@ -83,12 +105,17 @@ static const char *next_mark(const char *p)
     return NULL;
 }
 
-static int count_marks(const char *sql)
+/* has sql one ? for each parameter. where that is open, only a query without
+ * parameters is taken: it is sent as it is */
+static bool marks_fit(const char *sql, int nparams)
 {
     int count = 0;
-    for (const char *p = next_mark(sql); p; p = next_mark(p + 1))
+    for (const char *p = next_mark(sql); p; p = next_mark(p + 1)) {
+        if (*p != '?')
+            return nparams == 0 && count == 0;
         count++;
-    return count;
+    }
+    return count == nparams;
 }
 
 /* the query with its parameters escaped for this connection, NULL if out of
@@ -272,17 +299,49 @@ static void watch(as_mysql_conn *c, int wait)
 
 static void on_retry(nw_timer *timer, void *privdata);
 
+/* the client library in the middle of a query is a call of it that waits:
+ * what it has read so far is in there, and mysql_close does not free it. so
+ * the call goes on, on a socket that is shut down, and ends with an error
+ * and nothing left behind */
+static void end_step(as_mysql_conn *c)
+{
+    int ready = MYSQL_WAIT_READ | MYSQL_WAIT_WRITE, wait, ret;
+    MYSQL_RES *res = NULL;
+    do {
+        switch (c->query.op) {
+        case OP_QUERY:
+            wait = mysql_real_query_cont(&ret, c->mysql, ready);
+            break;
+        case OP_STORE:
+        case OP_STORE_MORE:
+            wait = mysql_store_result_cont(&res, c->mysql, ready);
+            break;
+        case OP_NEXT:
+            wait = mysql_next_result_cont(&ret, c->mysql, ready);
+            break;
+        default:
+            wait = 0;
+            break;
+        }
+    } while (wait);
+    if (res)
+        mysql_free_result(res);
+}
+
 /* the socket is shut down first: in the middle of a query the protocol is
  * out of step, and mysql_close would say goodbye on it (COM_QUIT) and could
  * wait. gracefully only an idle connection, at the end of the pool */
-static void mysql_drop(MYSQL *mysql, bool graceful)
+static void conn_drop(as_mysql_conn *c, bool graceful)
 {
     if (!graceful) {
-        int fd = mysql_get_socket(mysql);
+        int fd = mysql_get_socket(c->mysql);
         if (fd >= 0)
             shutdown(fd, SHUT_RDWR);
+        end_step(c);
     }
-    mysql_close(mysql);
+    mysql_close(c->mysql);
+    c->mysql = NULL;
+    c->query.op = OP_NONE;
 }
 
 /* closed: the query on it, if any, is told with status. connected again
@@ -300,13 +359,12 @@ static void conn_close(as_mysql_conn *c, as_mysql_status status, const char *mes
         mysql_free_result(c->query.res);
         c->query.res = NULL;
     }
+    if (c->mysql)
+        conn_drop(c, false);
+    /* not before: the library may still have been sending it */
     free(c->query.text);
     c->query.text = NULL;
-    if (c->mysql) {
-        mysql_drop(c->mysql, false);
-        c->mysql = NULL;
-    }
-    c->query.op = OP_NONE;
+    c->unsure = false;
     c->state = reconnect > 0 ? DOWN : START;
     if (c->held)
         c->lost = true;
@@ -351,16 +409,62 @@ static void on_timeout(nw_timer *timer, void *privdata)
     conn_close(c, AS_MYSQL_TIMEOUT, "no answer in time", 0);
 }
 
+/* one statement and no more, by its first word: if it fails, it leaves no
+ * transaction open that it began. others may, as they run several: a CALL
+ * whose procedure fails after its START TRANSACTION, EXECUTE, BEGIN NOT
+ * ATOMIC */
+static bool is_single(const char *sql)
+{
+    static const char *const words[] = { "SELECT", "INSERT", "UPDATE", "DELETE", "REPLACE" };
+    sql += strspn(sql, " \t\r\n(");
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        size_t len = strlen(words[i]);
+        if (strncasecmp(sql, words[i], len) == 0 && !isalnum((unsigned char)sql[len]) && sql[len] != '_')
+            return true;
+    }
+    return false;
+}
+
+static void conn_step(as_mysql_conn *c, int ready);
+
+static void on_check(nw_timer *timer, void *privdata)
+{
+    as_mysql_conn *c = privdata;
+    nw_timer_set(&c->timer, c->pool->cfg.timeout, false, on_timeout, c);
+    nw_timer_start(&c->timer);
+    c->query.text = strdup("DO 0");
+    if (c->query.text == NULL) {
+        conn_fail(c, AS_MYSQL_CONN_LOST, "query", "out of memory");
+        return;
+    }
+    c->query.op = OP_QUERY;
+    conn_step(c, -1);
+}
+
+/* is it inside a transaction? the server says so with every OK, but not
+ * with an error. after one that leaves it open, a statement that does
+ * nothing, of nobody: conn_done looks at what comes back. from the loop, as
+ * this may be inside a call of the caller (as_mysql_conn_release) */
+static void conn_check(as_mysql_conn *c)
+{
+    c->state = BUSY;
+    nw_timer_stop(&c->timer);
+    nw_timer_set(&c->timer, 0, false, on_check, c);
+    nw_timer_start(&c->timer);
+}
+
 /* an error of the client library (2000 to 2999: the connection) or of the
  * server (the statement, the connection is fine) */
 static void conn_error(as_mysql_conn *c, const char *what)
 {
     unsigned int error = mysql_errno(c->mysql);
-    if (error >= CR_MIN_ERROR && error <= CR_MAX_ERROR) {
+    request *q = c->query.request;
+    if ((error >= CR_MIN_ERROR && error <= CR_MAX_ERROR) || q == NULL) {
         conn_fail(c, AS_MYSQL_CONN_LOST, what, NULL);
         return;
     }
-    request *q = c->query.request;
+    if (!is_single(q->sql))
+        c->unsure = true;
     char message[512];
     snprintf(message, sizeof(message), "%s", mysql_error(c->mysql));
     char sqlstate[8];
@@ -378,10 +482,13 @@ static void conn_error(as_mysql_conn *c, const char *what)
     }
     as_mysql_reply reply = { AS_MYSQL_SQL_ERROR, NULL, 0, 0, error, sqlstate, message };
     request_answer(c->pool, q, &reply);
+    if (!c->held && c->state == IDLE && c->unsure) {
+        conn_check(c);
+        return;
+    }
     conn_next(c);
 }
 
-/* the answer is all there */
 /* inside a transaction, or with autocommit off, so that the next statement
  * opens one: not for the next user as it is */
 static bool in_transaction(as_mysql_conn *c)
@@ -392,6 +499,7 @@ static bool in_transaction(as_mysql_conn *c)
     return (status & SERVER_STATUS_IN_TRANS) != 0 || (status & SERVER_STATUS_AUTOCOMMIT) == 0;
 }
 
+/* the answer is all there */
 static void conn_done(as_mysql_conn *c)
 {
     request *q = c->query.request;
@@ -404,8 +512,11 @@ static void conn_done(as_mysql_conn *c)
     watch(c, MYSQL_WAIT_READ);
     free(c->query.text);
     c->query.text = NULL;
-    as_mysql_reply reply = { AS_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
-    request_answer(c->pool, q, &reply);
+    c->unsure = false;
+    if (q) {
+        as_mysql_reply reply = { AS_MYSQL_OK, res, c->query.affected_rows, c->query.insert_id, 0, "", "" };
+        request_answer(c->pool, q, &reply);
+    }
     if (res)
         mysql_free_result(res);
     if (!c->held && c->state == IDLE && in_transaction(c)) {
@@ -447,7 +558,9 @@ static void conn_step(as_mysql_conn *c, int ready)
             wait = ready < 0 ? mysql_store_result_start(&res, c->mysql) : mysql_store_result_cont(&res, c->mysql, ready);
             if (wait)
                 break;
-            if (res == NULL && mysql_field_count(c->mysql) != 0) {
+            /* the connection may break while the rows come: the library has
+             * forgotten then that there were to be any */
+            if (res == NULL && (mysql_errno(c->mysql) != 0 || mysql_field_count(c->mysql) != 0)) {
                 conn_error(c, "result");
                 return;
             }
@@ -470,7 +583,8 @@ static void conn_step(as_mysql_conn *c, int ready)
             wait = ready < 0 ? mysql_next_result_start(&ret, c->mysql) : mysql_next_result_cont(&ret, c->mysql, ready);
             if (wait)
                 break;
-            if (ret > 0) {
+            /* -1: there is none; or it broke off, with an error set */
+            if (ret > 0 || (ret < 0 && mysql_errno(c->mysql) != 0)) {
                 conn_error(c, "result");
                 return;
             }
@@ -533,6 +647,7 @@ static void conn_connected(as_mysql_conn *c)
     c->addr.next = c->addr.count;
     c->query.op = OP_NONE;
     c->state = IDLE;
+    c->up_since = nw_loop_monotonic();
     nw_timer_stop(&c->timer);
     watch(c, MYSQL_WAIT_READ);
     conn_next(c);
@@ -574,8 +689,13 @@ static void on_io(struct ev_loop *loop, ev_io *io, int events)
         break;
     case IDLE:
         /* nothing is waited for: the server closed it (wait_timeout), or
-         * broke it. connected again at once */
-        conn_close(c, AS_MYSQL_CONN_LOST, "closed by the server", 0);
+         * broke it. connected again at once; but not if it came up just now,
+         * or a server that takes logins and hangs up (a proxy with nothing
+         * behind it) would see nothing else */
+        if (nw_loop_monotonic() - c->up_since < c->pool->cfg.retry)
+            conn_fail(c, AS_MYSQL_CONN_LOST, "connection", "closed by the server");
+        else
+            conn_close(c, AS_MYSQL_CONN_LOST, "closed by the server", 0);
         break;
     }
 }
@@ -688,6 +808,8 @@ static void kick(as_mysql_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
+    /* not active, it may have fired and wait to be called in this turn */
+    nw_timer_stop(&pool->timer.kick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     nw_timer_start(&pool->timer.kick);
 }
@@ -772,7 +894,7 @@ as_mysql_pool *as_mysql_create(as_mysql_cfg *cfg)
 int as_mysql_query(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_mysql_callback callback, void *privdata)
 {
-    if (pool->releasing || sql == NULL || nparams < 0 || count_marks(sql) != nparams ||
+    if (pool->releasing || sql == NULL || nparams < 0 || !marks_fit(sql, nparams) ||
             pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
     request *q = request_new(pool, sql, nparams, params);
@@ -804,7 +926,7 @@ int as_mysql_conn_query(as_mysql_conn *c, const char *sql, int nparams, const ch
         as_mysql_callback callback, void *privdata)
 {
     if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0 ||
-            count_marks(sql) != nparams)
+            !marks_fit(sql, nparams))
         return -1;
     request *q = request_new(c->pool, sql, nparams, params);
     if (q == NULL)
@@ -827,6 +949,10 @@ void as_mysql_conn_release(as_mysql_conn *c)
     }
     if (c->state == BUSY) {
         conn_close(c, AS_MYSQL_CONN_LOST, "given back with a query on it", 0);
+        return;
+    }
+    if (c->state == IDLE && c->unsure) {
+        conn_check(c);
         return;
     }
     if (c->state == IDLE && in_transaction(c)) {
@@ -864,13 +990,12 @@ void as_mysql_release(as_mysql_pool *pool)
             nw_dns_cancel(c->addr.dns);
         if (c->query.res)
             mysql_free_result(c->query.res);
-        free(c->query.text);
         if (c->mysql)
-            mysql_drop(c->mysql, c->state == IDLE);
+            conn_drop(c, c->state == IDLE);
+        free(c->query.text);
         /* cleared before any callback: one may give its connection back */
         c->query.res = NULL;
         c->query.text = NULL;
-        c->mysql = NULL;
         c->addr.dns = NULL;
         free(c->addr.list);
         c->addr.list = NULL;

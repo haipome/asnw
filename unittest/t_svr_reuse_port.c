@@ -6,12 +6,12 @@
  *
  * Without it a second server on the same port can't bind, and it only works
  * if every server on the port has set it. A unix bind is not affected. The
- * switch is passed on by nw_http and nw_ws.
+ * switch is passed on by nw_http_svr and nw_ws_svr.
  */
 # include <sys/socket.h>
 # include "common.h"
-# include "nw_http.h"
-# include "nw_ws.h"
+# include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 
 # define SERVERS 4
 
@@ -220,7 +220,7 @@ int main(void)
     CHECK_EQ(nw_svr_start(un), 0);
     nw_svr_release(un);
 
-    /* nw_http passes it on */
+    /* nw_http_svr passes it on */
     nw_http_svr *http1 = http_server(0, true);
     CHECK_EQ(nw_http_svr_start(http1), 0);
     port = ut_svr_port(http1->raw_svr, 0);
@@ -232,7 +232,7 @@ int main(void)
     nw_http_svr_release(http2);
     nw_http_svr_release(http3);
 
-    /* and so does nw_ws */
+    /* and so does nw_ws_svr */
     nw_ws_svr *ws1 = ws_server(0, true);
     CHECK_EQ(nw_ws_svr_start(ws1), 0);
     port = ut_svr_port(ws1->raw_svr, 0);

@@ -21,6 +21,8 @@
 # define DEFAULT_FLUSH_TIMEOUT  5.0
 /* after a purge: how long the callbacks of what was purged may take to come */
 # define PURGE_WAIT_MS          1000
+/* to be told where new partitions end, at most, see restore_positions */
+# define END_WAIT_MS            1000
 # define DEFAULT_BATCH          1000
 /* a consumer polls at least this often, messages or not, as librdkafka asks
  * for it within max.poll.interval.ms */
@@ -164,13 +166,15 @@ static void on_delivery(rd_kafka_t *rk, const rd_kafka_message_t *m, void *opaqu
     const char *message = "";
     if (m->err) {
         message = rd_kafka_err2str(m->err);
-        /* purged by the release, or by librdkafka after a fatal error */
-        if (m->err == RD_KAFKA_RESP_ERR__PURGE_QUEUE)
-            status = p->releasing ? AS_KAFKA_SHUTDOWN : AS_KAFKA_ERROR;
-        else if (rd_kafka_message_status(m) == RD_KAFKA_MSG_STATUS_NOT_PERSISTED)
-            status = AS_KAFKA_ERROR;
-        else
+        /* first: one that was sent, lost its answer and waits to be sent
+         * again is in the queue too when that is purged */
+        if (rd_kafka_message_status(m) != RD_KAFKA_MSG_STATUS_NOT_PERSISTED)
             status = AS_KAFKA_UNKNOWN;
+        /* purged by the release; or by librdkafka after a fatal error */
+        else if (m->err == RD_KAFKA_RESP_ERR__PURGE_QUEUE && p->releasing)
+            status = AS_KAFKA_SHUTDOWN;
+        else
+            status = AS_KAFKA_ERROR;
     }
     const char *topic = m->rkt ? rd_kafka_topic_name(m->rkt) : "";
     if (p->cfg.on_done)
@@ -474,18 +478,21 @@ static void deliver(as_kafka_consumer *c, rd_kafka_message_t *m)
 }
 
 /* the messages there are, a batch at most: the rest in the next turn of the
- * loop, as the pipe is written to again only once the queue was empty */
+ * loop, as the pipe is written to again only once the queue was empty. none
+ * while held: they stay in the queue */
 static void consume(as_kafka_consumer *c)
 {
-    for (uint32_t n = 0; n < c->cfg.batch && !c->releasing; ++n) {
+    for (uint32_t n = 0; n < c->cfg.batch && !c->releasing && !c->held; ++n) {
+        c->polling = true;
         rd_kafka_message_t *m = rd_kafka_consumer_poll(c->rk, 0);
+        c->polling = false;
         if (m == NULL)
             return;
         deliver(c, m);
         rd_kafka_message_destroy(m);
     }
     /* as in serve_producer: started again, not set again */
-    if (!c->releasing)
+    if (!c->releasing && !c->held)
         nw_timer_start(&c->more);
 }
 
@@ -497,12 +504,6 @@ static void on_consumer_wakeup(struct ev_loop *loop, ev_io *io, int events)
 }
 
 static void on_more(nw_timer *timer, void *privdata)
-{
-    consume(privdata);
-}
-
-/* messages or not: within max.poll.interval.ms, or out of the group */
-static void on_tick(nw_timer *timer, void *privdata)
 {
     consume(privdata);
 }
@@ -526,11 +527,25 @@ static void pause_resume(as_kafka_consumer *c, rd_kafka_topic_partition_list_t *
         rd_kafka_topic_partition_list_destroy(all);
 }
 
+/* messages or not: within max.poll.interval.ms, or out of the group. what is
+ * paused for that long has to be paused in librdkafka, for a poll that hands
+ * over nothing */
+static void on_tick(nw_timer *timer, void *privdata)
+{
+    as_kafka_consumer *c = privdata;
+    if (c->held) {
+        c->held = false;
+        pause_resume(c, NULL, true);
+    }
+    consume(c);
+}
+
 /* a broadcast consumer commits nothing: where its partitions are, kept when
  * they go in a rebalance (it subscribed again, a new topic matches, a topic
- * got partitions), for when they come back. the last handed over and the
- * one after it; or, with none yet, the end of the partition as the last
- * fetch saw it, cached, no request to the brokers */
+ * got partitions), for when they come back: the one after the last handed
+ * over. with none handed over since they came, what was kept before still
+ * holds: where they started. messages may have been fetched since, and are
+ * dropped by the rebalance: they come again */
 static void save_positions(as_kafka_consumer *c, const rd_kafka_topic_partition_list_t *partitions)
 {
     rd_kafka_topic_partition_list_t *at = rd_kafka_topic_partition_list_copy(partitions);
@@ -539,10 +554,6 @@ static void save_positions(as_kafka_consumer *c, const rd_kafka_topic_partition_
             c->positions = rd_kafka_topic_partition_list_new(at->cnt);
         for (int i = 0; i < at->cnt; ++i) {
             rd_kafka_topic_partition_t *a = &at->elems[i];
-            int64_t low, high;
-            if (a->offset < 0 && rd_kafka_get_watermark_offsets(c->rk, a->topic, a->partition, &low, &high) ==
-                    RD_KAFKA_RESP_ERR_NO_ERROR)
-                a->offset = high;
             if (a->offset < 0)
                 continue;
             rd_kafka_topic_partition_t *k = rd_kafka_topic_partition_list_find(c->positions, a->topic, a->partition);
@@ -554,18 +565,36 @@ static void save_positions(as_kafka_consumer *c, const rd_kafka_topic_partition_
     rd_kafka_topic_partition_list_destroy(at);
 }
 
-/* and where they come back: there; the others as auto.offset.reset says,
- * the newest by default */
+/* and where they come back: there. those that come for the first time start
+ * at their end (or at the beginning, with auto.offset.reset earliest, and
+ * then would again). where that end is, is asked for here, and kept: until
+ * the first message was handed over nothing else tells, and a rebalance
+ * before it would start them at the end of then. it blocks the loop for a
+ * round trip to the brokers. without an answer librdkafka looks for the end
+ * by itself, later */
 static void restore_positions(as_kafka_consumer *c, rd_kafka_topic_partition_list_t *partitions)
 {
     if (c->positions == NULL)
-        return;
+        c->positions = rd_kafka_topic_partition_list_new(partitions->cnt);
+    rd_kafka_topic_partition_list_t *fresh = rd_kafka_topic_partition_list_new(partitions->cnt);
     for (int i = 0; i < partitions->cnt; ++i) {
         rd_kafka_topic_partition_t *p = &partitions->elems[i];
         rd_kafka_topic_partition_t *k = rd_kafka_topic_partition_list_find(c->positions, p->topic, p->partition);
         if (k)
             p->offset = k->offset;
+        else if (c->from_end)
+            rd_kafka_topic_partition_list_add(fresh, p->topic, p->partition)->offset = RD_KAFKA_OFFSET_END;
     }
+    if (fresh->cnt > 0 && rd_kafka_offsets_for_times(c->rk, fresh, END_WAIT_MS) == RD_KAFKA_RESP_ERR_NO_ERROR) {
+        for (int i = 0; i < fresh->cnt; ++i) {
+            rd_kafka_topic_partition_t *f = &fresh->elems[i];
+            if (f->err || f->offset < 0)
+                continue;
+            rd_kafka_topic_partition_list_find(partitions, f->topic, f->partition)->offset = f->offset;
+            rd_kafka_topic_partition_list_add(c->positions, f->topic, f->partition)->offset = f->offset;
+        }
+    }
+    rd_kafka_topic_partition_list_destroy(fresh);
 }
 
 /* partitions come and go: served by rd_kafka_consumer_poll, on the loop
@@ -712,6 +741,11 @@ as_kafka_consumer *as_kafka_consumer_create(as_kafka_consumer_cfg *cfg, void *pr
         free(c);
         return NULL;
     }
+    /* does it start at the end: "latest", or a word of librdkafka for it */
+    char reset[32] = "";
+    size_t size = sizeof(reset);
+    rd_kafka_conf_get(rd_kafka_conf(c->rk), "auto.offset.reset", reset, &size);
+    c->from_end = strcmp(reset, "latest") == 0 || strcmp(reset, "largest") == 0 || strcmp(reset, "end") == 0;
     nw_timer_start(&c->tick);
     return c;
 }
@@ -784,7 +818,20 @@ void as_kafka_consumer_pause(as_kafka_consumer *c)
     if (c->releasing || c->paused)
         return;
     c->paused = true;
-    pause_resume(c, NULL, true);
+    /* called from inside the poll (by on_error): it may be about to hand over
+     * a message, which only librdkafka can still hold back */
+    if (c->polling) {
+        pause_resume(c, NULL, true);
+        return;
+    }
+    /* librdkafka goes on slowly after a pause: its thread that fetches sleeps
+     * for up to a second, and the resume does not wake it. so it is not told
+     * of a short one: the messages just stay in its queue. a second from now
+     * on_tick tells it */
+    c->held = true;
+    nw_timer_stop(&c->tick);
+    nw_timer_set(&c->tick, POLL_INTERVAL, true, on_tick, c);
+    nw_timer_start(&c->tick);
 }
 
 void as_kafka_consumer_resume(as_kafka_consumer *c)
@@ -792,7 +839,13 @@ void as_kafka_consumer_resume(as_kafka_consumer *c)
     if (c->releasing || !c->paused)
         return;
     c->paused = false;
-    pause_resume(c, NULL, false);
+    if (c->held) {
+        /* never from in here: in the next turn of the loop */
+        c->held = false;
+        nw_timer_start(&c->more);
+    } else {
+        pause_resume(c, NULL, false);
+    }
 }
 
 void as_kafka_consumer_release(as_kafka_consumer *c)

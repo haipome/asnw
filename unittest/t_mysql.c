@@ -4,8 +4,8 @@
  * against */
 # include "common.h"
 # include <time.h>
-# include <netdb.h>
 # include <arpa/inet.h>
+# include "many_addrs.h"
 # include "as_mysql.h"
 
 static char host[128], user[64], password[64], database[64];
@@ -230,6 +230,49 @@ static void test_queries(void)
     CHECK_EQ(told[AS_MYSQL_SQL_ERROR], 2);
     CHECK_EQ(told[AS_MYSQL_OK], 23);
     CHECK(done_longest >= 0.45);
+    as_mysql_release(pool);
+}
+
+/* one parameter, or none if param is NULL: the first value of the answer */
+static void expect_value(as_mysql_pool *pool, const char *sql, const char *param, const char *value)
+{
+    seen a;
+    memset(&a, 0, sizeof(a));
+    CHECK_EQ(as_mysql_query(pool, sql, param ? 1 : 0, &param, on_reply, &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, AS_MYSQL_OK);
+    CHECK(strcmp(a.value, value) == 0);
+}
+
+/* which ? are parameters, where the server and a quick look differ */
+static void test_marks(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen a;
+    const char *params[] = { "+ 1 +", "b" };
+    /* regression (fixed): the comment was over at the first end of one, the
+     * quote behind it began a string, and the ? in the string '?' was
+     * replaced: what is in the parameter was code */
+    CHECK_EQ(as_mysql_query(pool, "SELECT /*! '*/', '?' */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT /*M! '*/', '?' */", 1, params, on_reply, &a), -1);
+    /* a ? there is not replaced: for an older server it is in a comment, which
+     * a parameter could end */
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1 /*!99999 + ? */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT ? /*!50000 # */ , '?' */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT ? /*! /* */ , '?' */", 1, params, on_reply, &a), -1);
+    /* a plain one is fine, and any without parameters */
+    expect_value(pool, "SELECT /*!40001 SQL_NO_CACHE */ ?", "x", "x");
+    expect_value(pool, "SELECT /* it's, isn't it? */ ?", "x", "x");
+    expect_value(pool, "SELECT /*! '*/', '?' */", NULL, "*/");
+    /* regression (fixed): -- with a \r behind it was no comment, and the
+     * quote in it began a string */
+    memset(&a, 0, sizeof(a));
+    CHECK_EQ(as_mysql_query(pool, "SELECT CONCAT(? --\r it's\n, ?)", 2, params, on_reply, &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, AS_MYSQL_OK);
+    CHECK(strcmp(a.value, "+ 1 +b") == 0);
+    expect_value(pool, "SELECT 5--1 + ?", "1", "7");
     as_mysql_release(pool);
 }
 
@@ -569,16 +612,301 @@ static void test_two_addrs(void)
     close(fd);
 }
 
+/* the connection breaks while the rows of a result come: the query is told
+ * so, and the pool goes on. regression (fixed): taken for the end of a
+ * statement without a result, on a socket that was gone, which libev aborts
+ * for */
+static void test_lost_in_result(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 10, 0);
+    as_mysql_pool *other = pool_new(NULL, 1, 10, 0);
+    seen s, k;
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char kill_it[80];
+    snprintf(kill_it, sizeof(kill_it), "KILL %s", s.value);
+    CHECK_EQ(query(pool, "SELECT REPEAT('x', 1000), SLEEP(0.0005) FROM information_schema.COLUMNS a, "
+                "information_schema.COLUMNS b LIMIT 100000", &s), 0);
+    run_for(0.5);
+    CHECK_EQ(s.count, 0);
+    CHECK_EQ(query(other, kill_it, &k), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.count, 1);
+    CHECK_EQ(s.status, AS_MYSQL_CONN_LOST);
+    run_for(1.2);
+    CHECK_EQ(query(pool, "SELECT 'back'", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_MYSQL_OK);
+    CHECK(strcmp(s.value, "back") == 0);
+    as_mysql_release(other);
+    as_mysql_release(pool);
+}
+
+# if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+static long resident(void)
+{
+    long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    CHECK(f != NULL);
+    CHECK_EQ(fscanf(f, "%*s %ld", &pages), 1);
+    fclose(f);
+    return pages * sysconf(_SC_PAGESIZE);
+}
+# else
+/* a sanitizer keeps what was freed; asan tells of a leak itself */
+static long resident(void)
+{
+    return 0;
+}
+# endif
+
+/* a query that times out in the middle of a big result, and a pool released
+ * then: what was read so far is given back. regression (fixed): it stayed in
+ * the client library, some 40 MB each time here */
+static void test_timeout_in_big_result(void)
+{
+    done_reset();
+    long before = 0;
+    for (int i = 0; i < 5; ++i) {
+        as_mysql_pool *pool = pool_new(NULL, 1, 0.4, 0);
+        seen s;
+        CHECK_EQ(query(pool, "SELECT 1", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        const char *big = "SELECT REPEAT('x', 100000), SLEEP(0.0005) FROM information_schema.COLUMNS a, "
+            "information_schema.COLUMNS b LIMIT 100000";
+        CHECK_EQ(query(pool, big, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_TIMEOUT);
+        CHECK_EQ(query(pool, "SELECT 'back'", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        CHECK_EQ(query(pool, big, &s), 0);
+        run_for(0.2);
+        CHECK_EQ(s.count, 0);
+        as_mysql_release(pool);
+        CHECK_EQ(s.status, AS_MYSQL_SHUTDOWN);
+        if (i == 0)
+            before = resident();
+    }
+    long grown = resident() - before;
+    fprintf(stderr, "4 times a big result cut short, twice each: %ld KB more\n", grown / 1024);
+    CHECK(grown < 20 * 1024 * 1024);
+}
+
+/* a CALL whose procedure fails inside a transaction of its own leaves the
+ * connection in it, and the error does not say so. regression (fixed): the
+ * next query, of anyone, went into that transaction, was told OK, and was
+ * rolled back with it */
+static void test_call_fails_in_transaction(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 10, 0);
+    seen s;
+    const char *setup[] = {
+        "DROP TABLE IF EXISTS t_mysql_call",
+        "CREATE TABLE t_mysql_call (id INT PRIMARY KEY, v INT) ENGINE=InnoDB",
+        "INSERT INTO t_mysql_call VALUES (1, 100)",
+        "DROP PROCEDURE IF EXISTS t_mysql_move",
+        "CREATE PROCEDURE t_mysql_move() BEGIN START TRANSACTION; UPDATE t_mysql_call SET v = v - 10 WHERE id = 1; "
+            "INSERT INTO t_mysql_call VALUES (1, 0); COMMIT; END",
+        "DROP PROCEDURE IF EXISTS t_mysql_refuse",
+        "CREATE PROCEDURE t_mysql_refuse() SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'no'",
+        NULL,
+    };
+    for (const char **q = setup; *q; ++q) {
+        CHECK_EQ(query(pool, *q, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+    }
+    /* given back to the pool, and from an acquired connection */
+    for (int held = 0; held < 2; ++held) {
+        errors = 0;
+        if (held) {
+            tx t;
+            memset(&t, 0, sizeof(t));
+            CHECK_EQ(as_mysql_acquire(pool, on_acquired, &t), 0);
+            wait_for(&t.acquired, 1, 5);
+            memset(&s, 0, sizeof(s));
+            CHECK_EQ(as_mysql_conn_query(t.conn, "CALL t_mysql_move()", 0, NULL, on_reply, &s), 0);
+            wait_for(&s.count, 1, 5);
+            as_mysql_conn_release(t.conn);
+        } else {
+            CHECK_EQ(query(pool, "CALL t_mysql_move()", &s), 0);
+            wait_for(&s.count, 1, 5);
+        }
+        CHECK_EQ(s.status, AS_MYSQL_SQL_ERROR);
+        CHECK_EQ(s.error, 1062);
+        CHECK_EQ(query(pool, held ? "INSERT INTO t_mysql_call VALUES (3, 50)" :
+                    "INSERT INTO t_mysql_call VALUES (2, 50)", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+        CHECK_EQ(errors, 1);            /* closed, before anyone else got it */
+        CHECK_EQ(query(pool, "SELECT GROUP_CONCAT(id, '=', v ORDER BY id) FROM t_mysql_call", &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK(strcmp(s.value, held ? "1=100,2=50,3=50" : "1=100,2=50") == 0);
+    }
+    /* one that fails outside a transaction costs nobody a connection, and
+     * neither does a plain statement */
+    errors = 0;
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    char id[64];
+    snprintf(id, sizeof(id), "%s", s.value);
+    CHECK_EQ(query(pool, "CALL t_mysql_refuse()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.status, AS_MYSQL_SQL_ERROR);
+    CHECK(strcmp(s.sqlstate, "45000") == 0);
+    CHECK_EQ(query(pool, "INSERT INTO t_mysql_call VALUES (1, 0)", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK_EQ(s.error, 1062);
+    CHECK_EQ(query(pool, "SELECT CONNECTION_ID()", &s), 0);
+    wait_for(&s.count, 1, 5);
+    CHECK(strcmp(s.value, id) == 0);
+    CHECK_EQ(errors, 0);
+    const char *cleanup[] = { "DROP TABLE t_mysql_call", "DROP PROCEDURE t_mysql_move", "DROP PROCEDURE t_mysql_refuse",
+        NULL };
+    for (const char **q = cleanup; *q; ++q) {
+        CHECK_EQ(query(pool, *q, &s), 0);
+        wait_for(&s.count, 1, 5);
+        CHECK_EQ(s.status, AS_MYSQL_OK);
+    }
+    as_mysql_release(pool);
+}
+
+/* a server that takes the login and hangs up at once, a proxy with nothing
+ * behind it say: connected again retry seconds later. regression (fixed): at
+ * once, thousands of times a second */
+static int logins;
+
+static int fake_decode(nw_ses *ses, void *data, size_t max)
+{
+    return max;
+}
+
+static void fake_new(nw_ses *ses)
+{
+    /* the greeting, version 10: the length of the packet and its number 0,
+     * then the version, the thread, 8 bytes of a salt, the capabilities
+     * (4.1, authentication by plugin), the charset, the status (autocommit),
+     * the length of the salt, 12 more bytes of it and the plugin */
+    static const char greeting[] = "\x49\0\0\0" "\x0a" "5.7.0\0" "\x01\0\0\0" "abcdefgh\0" "\x09\xa2" "\x21"
+        "\x02\0" "\x08\0" "\x15" "\0\0\0\0\0\0\0\0\0\0" "ijklmnopqrst\0" "mysql_native_password";
+    CHECK_EQ(sizeof(greeting), 4 + 0x49);
+    CHECK_EQ(nw_ses_send(ses, greeting, sizeof(greeting)), 0);
+}
+
+static void hang_up_recv(nw_ses *ses, void *data, size_t size)
+{
+    logins++;
+    /* OK */
+    CHECK_EQ(nw_ses_send(ses, "\x07\0\0\x02" "\0\0\0\x02\0\0\0", 11), 0);
+    nw_svr_close(ses->svr, ses);
+}
+
+static void test_login_and_hang_up(void)
+{
+    done_reset();
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = fake_decode;
+    type.on_open = fake_new;
+    type.on_recv_pkg = hang_up_recv;
+    nw_svr *svr = ut_svr("tcp@127.0.0.1:0", &type, 4096, NULL);
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = ut_svr_port(svr, 0);
+    cfg.user = "nobody";
+    cfg.size = 1;
+    cfg.retry = 0.3;
+    cfg.on_error = on_error;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    ut_run_for(1);
+    fprintf(stderr, "a server that hangs up after the login: %d logins in 1 s, on_error %d times\n", logins, errors);
+    CHECK(logins >= 2 && logins <= 4);
+    CHECK(errors >= logins - 1 && errors <= logins);
+    as_mysql_release(pool);
+    nw_svr_release(svr);
+}
+
+/* a name whose first two addresses fail at once: the third is tried right
+ * after them, and on_error is told of none */
+static void test_many_addrs(void)
+{
+    int port_third;
+    int fd = listen_on_third(&port_third);
+    done_reset();
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "many.test";
+    cfg.port = port_third;
+    cfg.user = "nobody";
+    cfg.size = 1;
+    cfg.timeout = 2;
+    cfg.retry = 3;
+    cfg.on_error = on_error;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    CHECK(accepted(fd, 1));
+    CHECK_EQ(errors, 0);
+    as_mysql_release(pool);
+    close(fd);
+}
+
+/* a pool released by a timer, in the turn of the loop in which the kick of an
+ * earlier query is due as well, after one more query. no server is needed.
+ * regression (fixed): the kick was called on the pool that was gone, which
+ * asan sees */
+static void on_nobody(as_mysql_reply *r, void *privdata)
+{
+    CHECK_EQ(r->status, AS_MYSQL_SHUTDOWN);
+    (*(int *)privdata)++;
+}
+
+static int shut_down;
+
+static void on_release_now(nw_timer *timer, void *privdata)
+{
+    as_mysql_pool *pool = privdata;
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    as_mysql_release(pool);
+}
+
+static void test_release_with_kick_due(void)
+{
+    as_mysql_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.host = "127.0.0.1";
+    cfg.port = ut_free_port(SOCK_STREAM);
+    cfg.user = "nobody";
+    cfg.size = 1;
+    as_mysql_pool *pool = as_mysql_create(&cfg);
+    CHECK(pool != NULL);
+    nw_timer timer;
+    nw_timer_set(&timer, 0, false, on_release_now, pool);
+    nw_timer_start(&timer);
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1", 0, NULL, on_nobody, &shut_down), 0);
+    ut_run_for(0.1);
+    CHECK_EQ(shut_down, 2);
+}
+
 int main(void)
 {
+    nw_loop_init();
+    test_release_with_kick_due();
+    test_login_and_hang_up();
+    test_many_addrs();
     const char *conn = getenv("ASNW_MYSQL_CONN");
     if (conn == NULL || conn[0] == 0) {
         printf("skipped: ASNW_MYSQL_CONN is not set\n");
         return 0;
     }
     CHECK(parse_conn(conn));
-    nw_loop_init();
     test_queries();
+    test_marks();
     test_timeouts();
     test_transactions();
     test_name_and_release();
@@ -587,6 +915,9 @@ int main(void)
     test_two_addrs();
     test_release_in_callback();
     test_transaction_on_pool();
+    test_lost_in_result();
+    test_timeout_in_big_result();
+    test_call_fails_in_transaction();
     nw_loop_release();
     mysql_library_end();
     return 0;

@@ -1,5 +1,5 @@
 /*
- * nw_ws on several threads (thread_count in the cfg): connections spread
+ * nw_ws_svr on several threads (thread_count in the cfg): connections spread
  * over the workers, callbacks on the worker of the connection, and the
  * functions by id and the broadcasts working from any thread, and
  * nw_hub_post handed to on_hub_post once on every worker, which sends to
@@ -9,7 +9,7 @@
 # include <pthread.h>
 # include <sys/socket.h>
 # include "common.h"
-# include "nw_ws.h"
+# include "nw_ws_svr.h"
 
 # define BIG_SIZE (100 * 1024)
 # define THREADS  3

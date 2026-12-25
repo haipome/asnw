@@ -17,6 +17,9 @@
 # define DEFAULT_MAX_WAITING 10000
 # define DEFAULT_TIMEOUT     10.0
 # define DEFAULT_RETRY       1.0
+/* the protocol counts them in 16 bits. libpq refuses more, which would look
+ * like a connection that broke */
+# define MAX_PARAMS          65535
 
 /* DOWN: broken, tried again later. START: closed on purpose, connected again
  * in the next turn of the loop, so up as far as the pool goes */
@@ -334,6 +337,13 @@ static void conn_read(as_pgsql_conn *c)
     if (c->state == IDLE) {
         /* a notice, or the end of the connection: nothing is waited for */
         if (!ok || PQstatus(c->conn) == CONNECTION_BAD) {
+            if (nw_loop_monotonic() - c->up_since < c->pool->cfg.retry) {
+                /* soon after it came up: not at once again, or a server
+                 * that takes logins and hangs up (a proxy with nothing
+                 * behind it) would see nothing else */
+                conn_fail(c, AS_PGSQL_CONN_LOST, "connection", NULL);
+                return;
+            }
             /* the server closed it while nothing was on it (an idle
              * timeout, a restart, pg_terminate_backend): told, and
              * connected again at once. if the server is down, that connect
@@ -353,7 +363,12 @@ static void conn_read(as_pgsql_conn *c)
     while (!PQisBusy(c->conn)) {
         PGresult *res = PQgetResult(c->conn);
         if (res == NULL) {
-            conn_done(c);
+            /* libpq gave the connection up while it read: what came is no
+             * answer of a server, or there is no memory for it */
+            if (PQstatus(c->conn) == CONNECTION_BAD)
+                conn_fail(c, AS_PGSQL_CONN_LOST, "read", NULL);
+            else
+                conn_done(c);
             return;
         }
         ExecStatusType status = PQresultStatus(res);
@@ -363,10 +378,11 @@ static void conn_read(as_pgsql_conn *c)
             conn_close(c, AS_PGSQL_SQL_ERROR, "COPY is not supported", 0);
             return;
         }
-        if (c->query.result)
-            PQclear(res);
-        else
-            c->query.result = res;
+        /* the last one counts, as for PQexecParams: the server says that a
+         * statement is done before it commits it, and if that fails (a
+         * deferred constraint, a serialization failure) an error follows */
+        PQclear(c->query.result);
+        c->query.result = res;
     }
 }
 
@@ -388,6 +404,7 @@ static void conn_poll(as_pgsql_conn *c)
             return;
         }
         c->state = IDLE;
+        c->up_since = nw_loop_monotonic();
         watch(c, EV_READ);
         conn_next(c);
         break;
@@ -437,12 +454,13 @@ static void conn_start(as_pgsql_conn *c, const char *hostaddr)
     }
     pool->connect.keywords[n] = NULL;
     pool->connect.values[n] = NULL;
+    /* before the call: an address may fail in it, and the next is tried */
+    c->state = CONNECTING;
     c->conn = PQconnectStartParams(pool->connect.keywords, pool->connect.values, 0);
     if (c->conn == NULL || PQstatus(c->conn) == CONNECTION_BAD) {
         conn_fail(c, AS_PGSQL_CONN_LOST, "connect", NULL);
         return;
     }
-    c->state = CONNECTING;
     /* libpq's connect_timeout is for PQconnectdb alone: a server that
      * takes the connection and says nothing would hold it for ever */
     nw_timer_stop(&c->timer);
@@ -546,6 +564,8 @@ static void kick(as_pgsql_pool *pool)
 {
     if (nw_timer_active(&pool->timer.kick))
         return;
+    /* not active, it may have fired and wait to be called in this turn */
+    nw_timer_stop(&pool->timer.kick);
     nw_timer_set(&pool->timer.kick, 0, false, on_kick, pool);
     nw_timer_start(&pool->timer.kick);
 }
@@ -628,7 +648,7 @@ as_pgsql_pool *as_pgsql_create(as_pgsql_cfg *cfg)
 int as_pgsql_query(as_pgsql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_pgsql_callback callback, void *privdata)
 {
-    if (pool->releasing || sql == NULL || nparams < 0 || pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
+    if (pool->releasing || sql == NULL || nparams < 0 || nparams > MAX_PARAMS || pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
     request *q = request_new(pool, sql, nparams, params);
     if (q == NULL)
@@ -658,7 +678,8 @@ int as_pgsql_acquire(as_pgsql_pool *pool, as_pgsql_acquire_callback callback, vo
 int as_pgsql_conn_query(as_pgsql_conn *c, const char *sql, int nparams, const char *const *params,
         as_pgsql_callback callback, void *privdata)
 {
-    if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0)
+    if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0 ||
+            nparams > MAX_PARAMS)
         return -1;
     request *q = request_new(c->pool, sql, nparams, params);
     if (q == NULL)

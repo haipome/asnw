@@ -30,14 +30,17 @@
  * (not one inside quotes or a comment) is replaced, when it is sent, by its
  * parameter, escaped for the connection (mysql_real_escape_string) and
  * quoted, or by NULL. the server compares a quoted number with a number as
- * a number: WHERE id = ? works with "7".
+ * a number: WHERE id = ? works with "7". with parameters, a comment that the
+ * server may run must hold no quote, no ? and no comment: what is a string
+ * depends on the version of the server then, and the query is refused.
  *
  * a query string holds one statement. its result is read whole
  * (mysql_store_result) and handed to the callback; the further results of a
  * CALL are read and dropped. a transaction goes on a connection that was
  * acquired: a query on the pool that leaves its connection inside one (a
- * BEGIN, or autocommit = 0) is answered, then the connection is closed and
- * on_error told, so that nobody else's query goes into it.
+ * BEGIN, autocommit = 0, or a CALL whose procedure began one and failed) is
+ * answered, then the connection is closed and on_error told, so that nobody
+ * else's query goes into it.
  *
  * the rest is as with as_pgsql: a connection that breaks is connected again by
  * itself, retry seconds later; a query that was on it, or that timed out,
@@ -45,7 +48,8 @@
  * query that timed out closes its connection, the way to stop it that does
  * not block; the time waited for a connection counts. the server closes a
  * connection left idle for long (wait_timeout): that is seen on the idle
- * connection, which is connected again at once.
+ * connection, which is connected again at once, if it was up for retry
+ * seconds or more.
  *
  * a host given by name is looked up with nw_dns on each connect, as the
  * client library would block the loop to do it. "localhost" is not: for
@@ -159,6 +163,9 @@ struct as_mysql_conn {
     /* the rest is internal, grouped by what it is for */
 
     MYSQL *mysql;
+    double up_since;
+    /* the last statement failed, and may have left a transaction open */
+    bool unsure;
     /* the timeout of the query on it or of the connect, or when to connect
      * again */
     nw_timer timer;
@@ -227,8 +234,9 @@ as_mysql_pool *as_mysql_create(as_mysql_cfg *cfg);
 /* send sql, its ? replaced by params (text, NULL for NULL), on a free
  * connection, or when one is free. callback is called once, on this thread,
  * never inside this call. return 0, or -1 if the number of ? is not
- * nparams, too many wait, or no connection is up and none is coming up:
- * callback is then not called */
+ * nparams or can't be told (a comment that the server may run, see above),
+ * too many wait, or no connection is up and none is coming up: callback is
+ * then not called */
 int as_mysql_query(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_mysql_callback callback, void *privdata);
 

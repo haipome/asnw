@@ -14,6 +14,8 @@
  */
 # include "common.h"
 
+UT_FIXED_ORDER
+
 static int close_count;
 static int connect_fail;
 static int connect_ok;

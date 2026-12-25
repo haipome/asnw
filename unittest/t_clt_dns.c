@@ -14,6 +14,8 @@
 # include "common.h"
 # include "nw_dns.h"
 
+UT_FIXED_ORDER
+
 # define IP(n) (0x7f000000u + (n))
 
 /* what the names mean. read on the resolver threads */
@@ -108,6 +110,8 @@ static void on_connect(nw_ses *ses, bool result)
     struct client *c = ses->privdata;
     if (result) {
         c->connected++;
+        if (c->clt->ses.sock_type == SOCK_STREAM)
+            ut_clt_lasted(c->clt);
         c->peer_ip = ntohl(ses->peer_addr.in.sin_addr.s_addr);
         CHECK_EQ(ntohs(ses->peer_addr.in.sin_port), port);
     } else {

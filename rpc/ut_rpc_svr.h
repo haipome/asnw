@@ -189,8 +189,8 @@ int rpc_svr_send_raw(rpc_svr *svr, uint64_t id, const void *data, size_t size);
 int rpc_hub_send(rpc_svr *svr, uint64_t id, const void *data, size_t size);
 /* send a packet to every connection of the server, see rpc_send for pkg.
  * it is put together once, and the same bytes go to every connection. a
- * connection that can't take it is closed (on_error_msg and on_close are
- * called, and may send or broadcast in turn), the others still get it.
+ * connection that can't take it is closed, as after any failed send (see
+ * nw_ses_send), the others still get it.
  * datagram binds have no connections and get nothing. without threads it
  * is for the thread of the server; with threads it may be called from any
  * thread and goes to the connections of all of them. return 0, or -1 if

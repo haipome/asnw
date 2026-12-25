@@ -11,7 +11,10 @@
  *   the first: the process ends by the signal of the first, with its line
  *   and stack;
  * - the first stuck in its handler: the second ends the process, by its
- *   own signal, after NW_LOG_CRASH_WAIT_TIMEOUT seconds.
+ *   own signal, after NW_LOG_CRASH_WAIT_TIMEOUT seconds;
+ * - a fault after the log was released: the stack goes to stderr, and to
+ *   no file. regression (fixed): it went to the file whose name was in the
+ *   memory of the log, which may have been given to somebody else by then.
  *
  * Regression (fixed): with SA_RESETHAND, the default action of SIGSEGV
  * came back to the whole process as the first thread came into the
@@ -36,6 +39,7 @@ enum {
     TWO_FAULTS,
     TWO_ABORT,
     TWO_STUCK,
+    AFTER_RELEASE,
 };
 
 /* not known to be NULL, so the store is made */
@@ -130,6 +134,15 @@ static void child(int how, const char *name)
         exe_with('a');
         exe_with('f');
         break;
+    case AFTER_RELEASE:
+        nw_log_release(nw_log_default);
+        /* the memory of the log, for others */
+        for (int i = 0; i < 8; ++i) {
+            char *reused = malloc(strlen(path) + 32);
+            snprintf(reused, strlen(path) + 32, "%s/somebody_else", dir);
+        }
+        fault();
+        break;
     default:
         break;
     }
@@ -195,6 +208,10 @@ int main(void)
     check(TWO_FAULTS, "two_faults", SIGSEGV, 1, 0);
     check(TWO_ABORT, "two_abort", SIGSEGV, 1, 0);
     check(TWO_STUCK, "two_stuck", SIGABRT, 0, NW_LOG_CRASH_WAIT_TIMEOUT);
+    check(AFTER_RELEASE, "after_release", SIGSEGV, 0, 0);
+    char other[128];
+    snprintf(other, sizeof(other), "%s/somebody_else", dir);
+    CHECK_EQ(access(other, F_OK), -1);
     char cmd[128];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
     CHECK_EQ(system(cmd), 0);

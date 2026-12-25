@@ -5,7 +5,7 @@
  * timeouts and the ways a connection ends.
  */
 # include "common.h"
-# include "nw_http.h"
+# include "nw_http_svr.h"
 
 # define BIG_SIZE (2 * 1024 * 1024)
 
@@ -480,6 +480,77 @@ int main(void)
     client_free(waiting);
     ut_run_for(0.05);
     CHECK_EQ(svr->raw_svr->ses_count, 0);
+    nw_http_svr_release(svr);
+
+    /*
+     * a pause in a request, longer than a connection may be idle: it still
+     * has the time of request_timeout, which is then over. regression
+     * (fixed): 408 after keep_alive_timeout
+     */
+    cfg.keep_alive_timeout = 0.3;
+    cfg.request_timeout = 3.0;
+    svr = nw_http_svr_create(&cfg, &st, NULL);
+    CHECK(svr != NULL);
+    CHECK_EQ(nw_http_svr_start(svr), 0);
+    CHECK_EQ(nw_sock_local_addr(svr->raw_svr->binds[0].sockfd, &tcp_addr), 0);
+    struct client *pausing = client_new(&tcp_addr);
+    slow = client_new(&tcp_addr);
+    client_puts(pausing, "GET /hello HTTP/1.1\r\nHost: te");
+    client_puts(slow, "GET /hello HTTP/1.1\r\nHost: te");
+    client_pump(pausing, 1.8);
+    CHECK_EQ(pausing->len, 0);
+    client_puts(pausing, "st\r\n\r\n");
+    CHECK(client_read(pausing, &rsp, false, 1.0));
+    CHECK_EQ(rsp.status, 200);
+    /* answered: idle, and for that only so long */
+    CHECK(client_closed(pausing, 1.5));
+    CHECK(client_read(slow, &rsp, false, 4.0));
+    CHECK_EQ(rsp.status, 408);
+    client_free(pausing);
+    client_free(slow);
+    nw_http_svr_release(svr);
+    cfg.keep_alive_timeout = 0.5;
+    cfg.request_timeout = 0.3;
+
+    /*
+     * a response that takes several keep-alive timeouts to read: the
+     * client goes on taking it, so it is not idle. one that takes nothing
+     * is, with the response half out or not
+     */
+    cfg.write_mem = 32 * 1024;
+    svr = nw_http_svr_create(&cfg, &st, NULL);
+    CHECK(svr != NULL);
+    CHECK_EQ(nw_http_svr_start(svr), 0);
+    CHECK_EQ(nw_sock_local_addr(svr->raw_svr->binds[0].sockfd, &tcp_addr), 0);
+    slow = client_new(&tcp_addr);
+    CHECK_EQ(nw_sock_set_recv_buf(slow->fd, 32 * 1024), 0);
+    client_puts(slow, "GET /big HTTP/1.1\r\nHost: test\r\n\r\n");
+    double begin = nw_loop_monotonic();
+    while (slow->len < BIG_SIZE && nw_loop_monotonic() - begin < 20) {
+        ut_run_for(0.01);
+        ssize_t n = recv(slow->fd, slow->buf + slow->len, 10 * 1024, MSG_DONTWAIT);
+        if (n > 0)
+            slow->len += n;
+        else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
+            break;
+    }
+    CHECK(nw_loop_monotonic() - begin > 1.5);           /* it was slow enough to tell */
+    CHECK(client_read(slow, &rsp, false, 3.0));
+    CHECK_EQ(rsp.body_size, BIG_SIZE);
+    CHECK(memcmp(rsp.body, big_body, BIG_SIZE) == 0);
+    client_puts(slow, "GET /hello HTTP/1.1\r\nHost: test\r\n\r\n");
+    CHECK(client_read(slow, &rsp, false, 3.0));         /* and it can go on */
+    CHECK_EQ(rsp.status, 200);
+
+    struct client *stuck = client_new(&tcp_addr);
+    CHECK_EQ(nw_sock_set_recv_buf(stuck->fd, 32 * 1024), 0);
+    client_puts(stuck, "GET /big HTTP/1.1\r\nHost: test\r\n\r\n");
+    ut_run_for(0.1);
+    CHECK_EQ(svr->raw_svr->ses_count, 2);
+    ut_run_for(2.0);
+    CHECK_EQ(svr->raw_svr->ses_count, 0);
+    client_free(stuck);
+    client_free(slow);
     nw_http_svr_release(svr);
 
     free(big_body);

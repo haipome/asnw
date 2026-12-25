@@ -4,6 +4,9 @@
  * stray (or spoofed) packet redirected everything the client sent
  * afterwards. Now the client keeps its peer address and drops inet
  * datagrams that do not come from it.
+ *
+ * And active_time is when the last datagram came, on both sides, those of
+ * strangers not counted. Regression (fixed): it did not change with any.
  */
 # include "common.h"
 
@@ -13,6 +16,7 @@ static int clt_recv;
 
 static void svr_echo(nw_ses *ses, void *data, size_t size)
 {
+    CHECK(nw_loop_monotonic() - ses->active_time < 0.05);
     svr_recv++;
     nw_ses_send(ses, data, size);
 }
@@ -43,6 +47,7 @@ int main(void)
     CHECK_EQ(nw_ses_send(&clt->ses, "one\n", 4), 0);
     ut_run_for(0.1);
     CHECK_EQ(svr_recv, 1);
+    ut_run_for(0.3);
 
     /* a third party sends one datagram to the client's port */
     nw_addr clt_addr;
@@ -53,6 +58,9 @@ int main(void)
     CHECK_EQ(sendto(other, "hi\n", 3, 0, NW_SOCKADDR(&clt_addr), sizeof(clt_addr.in)), 3);
     ut_run_for(0.1);
 
+    double silence = nw_loop_monotonic() - clt->ses.active_time;
+    CHECK(silence > 0.3 && silence < 0.6);
+
     /* the client still believes it talks to the server */
     CHECK_EQ(nw_ses_send(&clt->ses, "two\n", 4), 0);
     ut_run_for(0.1);
@@ -60,6 +68,7 @@ int main(void)
     CHECK(strcmp(nw_sock_human_addr(&clt->ses.peer_addr), cfg + 4) == 0);
     CHECK_EQ(svr_recv, 2);
     CHECK_EQ(clt_recv, 2);
+    CHECK(nw_loop_monotonic() - clt->ses.active_time < 0.2);
     close(other);
     nw_clt_release(clt);
     nw_svr_release(svr);
