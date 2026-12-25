@@ -483,6 +483,36 @@ int main(void)
     nw_http_svr_release(svr);
 
     /*
+     * a pause in a request, longer than a connection may be idle: it still
+     * has the time of request_timeout, which is then over. regression
+     * (fixed): 408 after keep_alive_timeout
+     */
+    cfg.keep_alive_timeout = 0.3;
+    cfg.request_timeout = 3.0;
+    svr = nw_http_svr_create(&cfg, &st, NULL);
+    CHECK(svr != NULL);
+    CHECK_EQ(nw_http_svr_start(svr), 0);
+    CHECK_EQ(nw_sock_local_addr(svr->raw_svr->binds[0].sockfd, &tcp_addr), 0);
+    struct client *pausing = client_new(&tcp_addr);
+    slow = client_new(&tcp_addr);
+    client_puts(pausing, "GET /hello HTTP/1.1\r\nHost: te");
+    client_puts(slow, "GET /hello HTTP/1.1\r\nHost: te");
+    client_pump(pausing, 1.8);
+    CHECK_EQ(pausing->len, 0);
+    client_puts(pausing, "st\r\n\r\n");
+    CHECK(client_read(pausing, &rsp, false, 1.0));
+    CHECK_EQ(rsp.status, 200);
+    /* answered: idle, and for that only so long */
+    CHECK(client_closed(pausing, 1.5));
+    CHECK(client_read(slow, &rsp, false, 4.0));
+    CHECK_EQ(rsp.status, 408);
+    client_free(pausing);
+    client_free(slow);
+    nw_http_svr_release(svr);
+    cfg.keep_alive_timeout = 0.5;
+    cfg.request_timeout = 0.3;
+
+    /*
      * a response that takes several keep-alive timeouts to read: the
      * client goes on taking it, so it is not idle. one that takes nothing
      * is, with the response half out or not

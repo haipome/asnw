@@ -53,7 +53,24 @@ static void conn_next(as_mysql_conn *c);
  * the ? of a query
  */
 
-/* the next ? of sql that is not inside quotes or a comment, NULL if none */
+/* what the server sees of a comment like "!40001 SQL_NO_CACHE" (MariaDB has
+ * M! too) depends on its version: code, or a comment. with a quote in it or a
+ * comment even where it ends does: a parameter could be put where it is not
+ * quoted. and a ? in it could not be replaced: in a comment, a parameter
+ * that holds the end of one would end it */
+static bool is_plain_comment(const char *p, const char *end)
+{
+    if (p[2] != '!' && !(p[2] == 'M' && p[3] == '!'))
+        return true;
+    for (p += 3; p < end; ++p) {
+        if (strchr("'\"`?#", *p) || (p[0] == '-' && p[1] == '-') || (p[0] == '/' && p[1] == '*'))
+            return false;
+    }
+    return true;
+}
+
+/* the next ? of sql that is not inside quotes or a comment, NULL if none; or
+ * a comment (its '/') that leaves open what is quoted, see above */
 static const char *next_mark(const char *p)
 {
     while (*p) {
@@ -67,15 +84,18 @@ static const char *next_mark(const char *p)
             }
             if (*p)
                 ++p;
-        } else if (ch == '#' || (ch == '-' && p[1] == '-' && (p[2] == ' ' || p[2] == '\t' || p[2] == '\n'))) {
+        } else if (ch == '#' || (ch == '-' && p[1] == '-' && ((unsigned char)p[2] <= ' ' || p[2] == 127))) {
+            /* after the --, a blank, a control character or the end */
             p = strchr(p, '\n');
             if (p == NULL)
                 return NULL;
         } else if (ch == '/' && p[1] == '*') {
-            p = strstr(p + 2, "*/");
-            if (p == NULL)
+            const char *end = strstr(p + 2, "*/");
+            if (end == NULL)
                 return NULL;
-            p += 2;
+            if (!is_plain_comment(p, end))
+                return p;
+            p = end + 2;
         } else if (ch == '?') {
             return p;
         } else {
@@ -85,12 +105,17 @@ static const char *next_mark(const char *p)
     return NULL;
 }
 
-static int count_marks(const char *sql)
+/* has sql one ? for each parameter. where that is open, only a query without
+ * parameters is taken: it is sent as it is */
+static bool marks_fit(const char *sql, int nparams)
 {
     int count = 0;
-    for (const char *p = next_mark(sql); p; p = next_mark(p + 1))
+    for (const char *p = next_mark(sql); p; p = next_mark(p + 1)) {
+        if (*p != '?')
+            return nparams == 0 && count == 0;
         count++;
-    return count;
+    }
+    return count == nparams;
 }
 
 /* the query with its parameters escaped for this connection, NULL if out of
@@ -869,7 +894,7 @@ as_mysql_pool *as_mysql_create(as_mysql_cfg *cfg)
 int as_mysql_query(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_mysql_callback callback, void *privdata)
 {
-    if (pool->releasing || sql == NULL || nparams < 0 || count_marks(sql) != nparams ||
+    if (pool->releasing || sql == NULL || nparams < 0 || !marks_fit(sql, nparams) ||
             pool->queue.waiting >= pool->cfg.max_waiting || !pool_up(pool))
         return -1;
     request *q = request_new(pool, sql, nparams, params);
@@ -901,7 +926,7 @@ int as_mysql_conn_query(as_mysql_conn *c, const char *sql, int nparams, const ch
         as_mysql_callback callback, void *privdata)
 {
     if (!c->held || c->lost || c->state != IDLE || c->pool->releasing || sql == NULL || nparams < 0 ||
-            count_marks(sql) != nparams)
+            !marks_fit(sql, nparams))
         return -1;
     request *q = request_new(c->pool, sql, nparams, params);
     if (q == NULL)

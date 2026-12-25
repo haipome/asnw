@@ -30,7 +30,9 @@
  * (not one inside quotes or a comment) is replaced, when it is sent, by its
  * parameter, escaped for the connection (mysql_real_escape_string) and
  * quoted, or by NULL. the server compares a quoted number with a number as
- * a number: WHERE id = ? works with "7".
+ * a number: WHERE id = ? works with "7". with parameters, a comment that the
+ * server may run must hold no quote, no ? and no comment: what is a string
+ * depends on the version of the server then, and the query is refused.
  *
  * a query string holds one statement. its result is read whole
  * (mysql_store_result) and handed to the callback; the further results of a
@@ -232,8 +234,9 @@ as_mysql_pool *as_mysql_create(as_mysql_cfg *cfg);
 /* send sql, its ? replaced by params (text, NULL for NULL), on a free
  * connection, or when one is free. callback is called once, on this thread,
  * never inside this call. return 0, or -1 if the number of ? is not
- * nparams, too many wait, or no connection is up and none is coming up:
- * callback is then not called */
+ * nparams or can't be told (a comment that the server may run, see above),
+ * too many wait, or no connection is up and none is coming up: callback is
+ * then not called */
 int as_mysql_query(as_mysql_pool *pool, const char *sql, int nparams, const char *const *params,
         as_mysql_callback callback, void *privdata);
 

@@ -411,8 +411,10 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         }
         if (!conn->receiving) {
             /* the first bytes of a request: all of it has to be here in
-             * time, however slowly the rest trickles in */
+             * time, however slowly the rest trickles in. it is not idle any
+             * more: a pause in it is no end of a keep-alive */
             conn->receiving = true;
+            nw_svr_set_idle_timeout(svr->raw_svr, ses, 0);
             nw_svr_set_deadline(svr->raw_svr, ses, svr->request_timeout);
         }
     }

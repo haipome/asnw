@@ -233,6 +233,49 @@ static void test_queries(void)
     as_mysql_release(pool);
 }
 
+/* one parameter, or none if param is NULL: the first value of the answer */
+static void expect_value(as_mysql_pool *pool, const char *sql, const char *param, const char *value)
+{
+    seen a;
+    memset(&a, 0, sizeof(a));
+    CHECK_EQ(as_mysql_query(pool, sql, param ? 1 : 0, &param, on_reply, &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, AS_MYSQL_OK);
+    CHECK(strcmp(a.value, value) == 0);
+}
+
+/* which ? are parameters, where the server and a quick look differ */
+static void test_marks(void)
+{
+    done_reset();
+    as_mysql_pool *pool = pool_new(NULL, 1, 5, 0);
+    seen a;
+    const char *params[] = { "+ 1 +", "b" };
+    /* regression (fixed): the comment was over at the first end of one, the
+     * quote behind it began a string, and the ? in the string '?' was
+     * replaced: what is in the parameter was code */
+    CHECK_EQ(as_mysql_query(pool, "SELECT /*! '*/', '?' */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT /*M! '*/', '?' */", 1, params, on_reply, &a), -1);
+    /* a ? there is not replaced: for an older server it is in a comment, which
+     * a parameter could end */
+    CHECK_EQ(as_mysql_query(pool, "SELECT 1 /*!99999 + ? */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT ? /*!50000 # */ , '?' */", 1, params, on_reply, &a), -1);
+    CHECK_EQ(as_mysql_query(pool, "SELECT ? /*! /* */ , '?' */", 1, params, on_reply, &a), -1);
+    /* a plain one is fine, and any without parameters */
+    expect_value(pool, "SELECT /*!40001 SQL_NO_CACHE */ ?", "x", "x");
+    expect_value(pool, "SELECT /* it's, isn't it? */ ?", "x", "x");
+    expect_value(pool, "SELECT /*! '*/', '?' */", NULL, "*/");
+    /* regression (fixed): -- with a \r behind it was no comment, and the
+     * quote in it began a string */
+    memset(&a, 0, sizeof(a));
+    CHECK_EQ(as_mysql_query(pool, "SELECT CONCAT(? --\r it's\n, ?)", 2, params, on_reply, &a), 0);
+    wait_for(&a.count, 1, 5);
+    CHECK_EQ(a.status, AS_MYSQL_OK);
+    CHECK(strcmp(a.value, "+ 1 +b") == 0);
+    expect_value(pool, "SELECT 5--1 + ?", "1", "7");
+    as_mysql_release(pool);
+}
+
 static void test_timeouts(void)
 {
     /* margins wide enough for valgrind */
@@ -863,6 +906,7 @@ int main(void)
     }
     CHECK(parse_conn(conn));
     test_queries();
+    test_marks();
     test_timeouts();
     test_transactions();
     test_name_and_release();

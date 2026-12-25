@@ -162,6 +162,8 @@ static void write_message(message *m)
 
 static void on_retry(nw_timer *timer, void *privdata)
 {
+    /* it fired: a start alone would have it fire again at once */
+    nw_timer_set(timer, RETRY, false, on_retry, privdata);
     write_message(privdata);
 }
 
