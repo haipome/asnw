@@ -2,13 +2,14 @@
 
 A small binary RPC protocol on top of asnw: a server (`rpc_svr`, a `nw_svr`) and a client (`rpc_clt`, a `nw_clt`) that exchange packets with a fixed header, an optional ext block, a body and a checksum.
 
-It is not a part of the library but built on it, and an example of wrapping `nw_svr` and `nw_clt` into something higher level: use it as it is inside a trusted network, or take it as the starting point of a protocol of your own. What it does not have: versions of the protocol, anything that tells who the peer is (no TLS, as in the library), and the matching of replies to requests, for which there is `nw_state` (see below). What it adds to the core:
+It is not a part of the library but built on it, and an example of wrapping `nw_svr` and `nw_clt` into something higher level: use it as it is inside a trusted network, or take it as the starting point of a protocol of your own. What it does not have: versions of the protocol, and anything that tells who the peer is (no TLS, as in the library). What it adds to the core:
 
 - **A packet format** with a magic number, size limits and a CRC-32, so a broken or foreign stream is detected instead of misread.
 - **Heartbeats**, so both ends notice a dead or too slow connection, each within a timeout of its own (3 seconds by default).
 - **Failover**: the client takes a list of equivalent servers, connects to any of them, and moves to the next one when a connection fails or is lost.
+- **Requests with a callback**: a pool of clients that tells each request its reply, or that none came.
 
-The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, `ut_rpc_clt.h`.
+The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, `ut_rpc_clt.h`, `ut_rpc_pool.h`.
 
 ## Files
 
@@ -17,6 +18,7 @@ The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, 
 | `ut_rpc.h`, `ut_rpc.c` | The packet, `rpc_decode` and `rpc_send`, what a heartbeat is |
 | `ut_rpc_svr.h`, `ut_rpc_svr.c` | The server |
 | `ut_rpc_clt.h`, `ut_rpc_clt.c` | The client, with heartbeats and several servers |
+| `ut_rpc_pool.h`, `ut_rpc_pool.c` | A few clients to one service, for requests that are each told their reply |
 | `ut_crc32.h`, `ut_crc32.c` | The checksum: standard CRC-32, 8 bytes at a time |
 
 ## Build
@@ -192,21 +194,49 @@ int main(void)
 
 **Several servers.** The list of the cfg is handed to the `nw_clt` underneath, which does the rest: all entries must be of the same type, each is an address or the name of a host (`tcp@rpc.internal:7000`), and they have their turn one after the other, round and round, in an order that is random for each client, so that many clients spread over the servers. A server that can't be reached is passed over without a wait; when none of them answers the client waits `reconnect_timeout` and goes on. A connection that is lost sends it on to the next server at once (one that ends within a second counts as a server that can't be reached), and so does a server that stops answering heartbeats. `on_connect` is called with `true` when the client is connected, `ses->peer_addr` telling to which server, and with `false` when all of them have failed; the optional `on_close` when a connection that was established is over. Requests that were waiting for a reply when the connection went away are not sent again: that is for the application to decide, and `on_close` is the place to do it.
 
-**Matching replies to requests** is not done by `ut_rpc`; `nw_state` is made for it. Add an entry when sending and use its id as the sequence; when the reply arrives, look the entry up and delete it; if none arrives, `on_timeout` of the state table is called:
+**Requests and their replies** are not matched by a `rpc_clt`: it hands over packets. For that there is `rpc_pool`, see below.
+
+## Requests, each told its reply
+
+`rpc_pool` is a few `rpc_clt` to one service. A request has a callback, which is called once: with the reply, or with why there is none.
 
 ```c
-nw_state_entry *entry = nw_state_add(state, 5.0, 0);    /* 5 seconds to answer */
-/* put what you need to continue in entry->data */
-pkg.sequence = entry->id;
-rpc_clt_send(clt, &pkg);
+# include "ut_rpc_pool.h"
 
-/* in on_recv_pkg */
-nw_state_entry *entry = nw_state_get(state, pkg->sequence);
-if (entry) {
-    /* continue with entry->data */
-    nw_state_del(state, pkg->sequence);
+static void on_reply(rpc_pool_reply *reply, void *privdata)
+{
+    if (reply->status != RPC_POOL_OK) {
+        /* no reply (reply->message says why): done or not, nobody knows */
+        return;
+    }
+    /* reply->pkg: its result, ext and body, only valid during the call */
+}
+
+/* cfg.clt is a rpc_clt_cfg, as in the client above */
+rpc_pool_cfg cfg;
+memset(&cfg, 0, sizeof(cfg));
+cfg.clt = clt_cfg;
+cfg.size = 4;                               /* connections */
+cfg.timeout = 5;                            /* seconds for a reply */
+rpc_pool *pool = rpc_pool_create(&cfg);
+
+rpc_pkg pkg;
+memset(&pkg, 0, sizeof(pkg));
+pkg.command   = 100;
+pkg.body      = "ping";
+pkg.body_size = 4;
+if (rpc_pool_call(pool, user_id, &pkg, on_reply, privdata) < 0) {
+    /* not sent: no connection is up, say. it may be sent again */
 }
 ```
+
+- **Done or not.** After a -1 the server has not got the request. After any status but `RPC_POOL_OK` it may have done it. The pool never sends a request twice.
+- **The key**, `user_id` here, picks the connection: requests with the same key go on the same one and arrive in the order they were sent. 0 takes the connections in turn. When the connection of a key is down, the next one that is up is used.
+- **The timeout** ends the request, not the connection. A reply that comes later is dropped.
+- **A push** has no place in a pool, as every connection would get it: take a `rpc_clt` for those.
+- **One thread**, as everything: with a `nw_hub`, a pool on every worker.
+
+The server has nothing to do for it but what every server does: reply with `RPC_PKG_TYPE_REPLY` and the `sequence` of the request, on the connection it came on, in any order.
 
 ## Several threads
 
@@ -278,4 +308,4 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`), `t_rpc_pool.c` (replies in any order, timeouts, lost connections, keys, the limit, a release) and `t_crc32.c`, all run by `make check`.

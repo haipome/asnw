@@ -17,10 +17,10 @@
  *   - a packet format: fixed header, optional ext data, body, checksum
  *   - heartbeats, so that both ends notice a dead connection
  *   - a client that fails over between several server addresses
- * what it does not have: versions of the protocol, anything that tells
- * who the peer is (no TLS, as in the library), and the matching of
- * replies to requests, for which there is nw_state.
- * see ut_rpc_svr.h, ut_rpc_clt.h, and example/rpc_server.c and
+ *   - a pool of such clients, for requests that are each told their reply
+ * what it does not have: versions of the protocol, and anything that tells
+ * who the peer is (no TLS, as in the library).
+ * see ut_rpc_svr.h, ut_rpc_clt.h, ut_rpc_pool.h, and example/rpc_server.c and
  * example/rpc_clt.c.
  *
  * a packet on the wire, all integers little endian:

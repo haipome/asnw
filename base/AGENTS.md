@@ -404,6 +404,7 @@ Words that mean one thing each:
 | `post` | The HTTP method; on a hub, data handed to every worker | `nw_req_post`, `nw_hub_post` |
 | `run` | To have a function called on the worker threads | `nw_hub_run` |
 | `task` | What a `nw_exe` is given to do: bytes of the program, copied | `nw_exe_add`, `on_task` |
+| `call` | To send a request to a service, with a callback for its reply | `rpc_pool_call` |
 
 ## Changing the library
 

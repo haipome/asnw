@@ -51,7 +51,7 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 | `as_pgsql` | PostgreSQL | libpq |
 | `as_kafka` | Kafka, producer and consumer | librdkafka |
 
-`rpc/` is `ut_rpc`, a small binary RPC protocol for a trusted network, with heartbeats and failover between servers. See [rpc/README.md](rpc/README.md).
+`rpc/` is `ut_rpc`, a small binary RPC protocol for a trusted network, with heartbeats, failover between servers, and requests that are each told their reply. See [rpc/README.md](rpc/README.md).
 
 ## Build
 

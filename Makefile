@@ -55,7 +55,7 @@ HTTP_SRC := $(wildcard http/*.c)
 HTTP_OBJ := $(patsubst %.c,$(B)/%.o,$(HTTP_SRC))
 HTTP_LIB := $(B)/libnwhttp.a
 
-RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_svr.c
+RPC_SRC := rpc/ut_rpc.c rpc/ut_crc32.c rpc/ut_rpc_clt.c rpc/ut_rpc_pool.c rpc/ut_rpc_svr.c
 RPC_OBJ := $(patsubst %.c,$(B)/%.o,$(RPC_SRC))
 RPC_LIB := $(B)/librpc.a
 
