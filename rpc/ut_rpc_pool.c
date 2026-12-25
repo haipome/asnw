@@ -109,10 +109,19 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     request_end(r, RPC_POOL_OK, pkg, "", true);
 }
 
+static void on_connect(nw_ses *ses, bool result)
+{
+    conn *c = rpc_clt_of(ses)->privdata;
+    if (result && c->pool->cfg.on_connect && ses->sock_type != SOCK_DGRAM)
+        c->pool->cfg.on_connect(c->pool, ses);
+}
+
 static void on_close(nw_ses *ses)
 {
     conn *c = rpc_clt_of(ses)->privdata;
     c->closing = true;
+    if (c->pool->cfg.on_close && ses->sock_type != SOCK_DGRAM)
+        c->pool->cfg.on_close(c->pool, ses);
     conn_end_requests(c, RPC_POOL_CONN_LOST, "connection lost");
     c->closing = false;
 }
@@ -194,6 +203,7 @@ rpc_pool *rpc_pool_create(rpc_pool_cfg *cfg)
     rpc_clt_type type;
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
+    type.on_connect = on_connect;
     type.on_close = on_close;
     type.on_error_msg = on_error_msg;
     for (uint32_t i = 0; i < pool->cfg.size; ++i) {

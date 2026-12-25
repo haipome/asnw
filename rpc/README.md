@@ -234,6 +234,7 @@ if (rpc_pool_call(pool, user_id, &pkg, on_reply, privdata) < 0) {
 - **The key**, `user_id` here, picks the connection: requests with the same key go on the same one and arrive in the order they were sent. 0 takes the connections in turn. When the connection of a key is down, the next one that is up is used.
 - **The timeout** ends the request, not the connection. A reply that comes later is dropped.
 - **A push** has no place in a pool, as every connection would get it: take a `rpc_clt` for those.
+- **For the log**, all optional in the cfg: `on_connect` and `on_close` when a connection is up and when it is over, `on_error` for what went wrong, `on_done` for every request when it ends.
 - **One thread**, as everything: with a `nw_hub`, a pool on every worker.
 
 The server has nothing to do for it but what every server does: reply with `RPC_PKG_TYPE_REPLY` and the `sequence` of the request, on the connection it came on, in any order.

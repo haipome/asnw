@@ -3,7 +3,8 @@
  * in any order, a timeout and the late reply after it, a connection that
  * breaks with requests on it and beside it, the same key on the same
  * connection, no connection at all, too many requests, calls from inside a
- * callback, and a release with requests on their way.
+ * callback, and a release with requests on their way. And every connection is
+ * told when it is up and when it is over, idle or not.
  */
 # include "common.h"
 # include "ut_rpc_svr.h"
@@ -141,6 +142,28 @@ static void on_error(rpc_pool *pool, const char *message)
     errors++;
 }
 
+/* what on_connect and on_close were told */
+static int connects, closes, close_turn;
+static int turns;
+static uint32_t up(rpc_pool *pool);
+
+static void on_connect(rpc_pool *pool, nw_ses *ses)
+{
+    CHECK(strcmp(pool->name, "service") == 0);
+    CHECK(strcmp(nw_sock_human_addr(&ses->peer_addr), strchr(svr_addr, '@') + 1) == 0);
+    connects++;
+    /* it is one of those that are up */
+    CHECK_EQ(up(pool), (uint32_t)(connects - closes));
+}
+
+static void on_close(rpc_pool *pool, nw_ses *ses)
+{
+    CHECK(strcmp(nw_sock_human_addr(&ses->peer_addr), strchr(svr_addr, '@') + 1) == 0);
+    closes++;
+    close_turn = ++turns;
+    CHECK_EQ(up(pool), (uint32_t)(connects - closes));
+}
+
 static rpc_pool *pool_new(uint32_t size, double timeout, uint32_t max_pending)
 {
     nw_addr addr;
@@ -157,6 +180,9 @@ static rpc_pool *pool_new(uint32_t size, double timeout, uint32_t max_pending)
     cfg.max_pending = max_pending;
     cfg.on_done = on_done;
     cfg.on_error = on_error;
+    cfg.on_connect = on_connect;
+    cfg.on_close = on_close;
+    connects = closes = 0;
     memset(done, 0, sizeof(done));
     errors = 0;
     done_longest = 0;
@@ -204,7 +230,6 @@ typedef struct seen {
     struct seen *again;
 } seen;
 
-static int turns;
 static bool in_call;
 
 static int call(rpc_pool *pool, uint64_t key, uint32_t command, const char *body, seen *s);
@@ -401,6 +426,9 @@ static void test_connection_lost(void)
     CHECK_EQ(c.status, RPC_POOL_CONN_LOST);
     CHECK(a.count == 1 && b.count == 1);
     CHECK(a.turn < b.turn && b.turn < c.turn);
+    /* the connection first, then what was on it */
+    CHECK(connects == 2 && closes == 1);
+    CHECK(close_turn < a.turn);
     CHECK_EQ(a.ret, 0);
     WAIT(again.count == 1);
     CHECK_EQ(again.status, RPC_POOL_OK);
@@ -415,6 +443,7 @@ static void test_connection_lost(void)
     CHECK_EQ(done[RPC_POOL_CONN_LOST], 3);
     /* and it is connected again */
     WAIT(up(pool) == 2);
+    CHECK(connects == 3 && closes == 1);
 
     /* no server any more: refused at once, and said */
     memset(&a, 0, sizeof(a));
@@ -434,6 +463,33 @@ static void test_connection_lost(void)
     WAIT(errors > 0);
     CHECK_EQ(b.count, 0);
     CHECK_EQ(pending(pool), 0);
+    rpc_pool_release(pool);
+}
+
+static void test_connect_and_close_told(void)
+{
+    server_start();
+    rpc_pool *pool = pool_new(2, 5, 0);
+    CHECK_EQ(connects, 0);
+    WAIT(connects == 2);
+    CHECK_EQ(closes, 0);
+    /* closed with nothing on it: told all the same. it is no error */
+    ut_run_for(1.1);
+    CHECK_EQ(rpc_svr_close(svr, conn_ids[0]), 0);
+    WAIT(closes == 1);
+    WAIT(connects == 3);
+    CHECK_EQ(errors, 0);
+    CHECK_EQ(done[RPC_POOL_CONN_LOST], 0);
+    /* not for a release, which the program knows of */
+    rpc_pool_release(pool);
+    CHECK_EQ(closes, 1);
+    rpc_svr_release(svr);
+
+    /* no server: an error, and no connection */
+    pool = pool_new(1, 5, 0);
+    WAIT(errors > 0);
+    CHECK_EQ(connects, 0);
+    CHECK_EQ(closes, 0);
     rpc_pool_release(pool);
 }
 
@@ -484,6 +540,7 @@ int main(void)
     test_timeout();
     test_keys();
     test_connection_lost();
+    test_connect_and_close_told();
     test_limit_and_release();
     nw_loop_release();
     return 0;

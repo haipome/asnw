@@ -88,6 +88,16 @@ typedef struct rpc_pool_cfg {
     /* optional: what went wrong with a connection, see on_error_msg of
      * rpc_clt_type, for the log. nothing is reported otherwise */
     void (*on_error)(rpc_pool *pool, const char *message);
+    /* optional: a connection is up, or up again; ses->peer_addr is the
+     * server. for the log: one that could not be made is on_error's. it may
+     * call rpc_pool_call */
+    void (*on_connect)(rpc_pool *pool, nw_ses *ses);
+    /* optional: a connection is over, with requests on it or not: once for
+     * every on_connect, but not for what rpc_pool_release closes. it is
+     * called before the callbacks of the requests that were on it. it may
+     * call rpc_pool_call, for the other connections. neither is called for a
+     * service on udp or unix datagrams, which has no connections */
+    void (*on_close)(rpc_pool *pool, nw_ses *ses);
     /* optional: every request when it ends, with its command, how it ended
      * and the seconds it took: for the log of slow or failed requests, or for
      * counts of your own. called before the callback */
