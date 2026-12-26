@@ -320,6 +320,25 @@ The server keeps the time with the deadline of `nw_svr` (`nw_svr_set_deadline`),
 
 Datagram clients have no connection, so no heartbeat is sent and nothing tells whether the server is there.
 
+## A protocol of your own
+
+Copy the directory, give the files and functions names of your own, and change what depends on the packet:
+
+| File | What to change |
+|------|----------------|
+| `rpc_pkg` | Most of it is here: the struct of a packet, `rpc_decode`, `rpc_pack` and `rpc_pack_head` |
+| `rpc_svr` | `on_recv_pkg`, which takes the header apart and answers a heartbeat, and `rpc_svr_broadcast`, which puts a packet together |
+| `rpc_clt` | `on_recv_pkg`, and `on_timer`, which sends the heartbeat |
+| `rpc_pool` | Next to nothing, if a packet has a number to match a reply to its request, and says which of the two it is |
+
+Start with `rpc_decode`, the `decode_pkg` of the `nw_svr` and the `nw_clt`. It has one question to answer: is there a whole packet at the start of these bytes, and how long is it? It returns the size, 0 to wait for more, or less than 0 to close the connection. Packets that arrive in pieces or several at once, sending, reconnecting and threads are then dealt with underneath.
+
+What is easy to get wrong, and done here:
+
+- A size that the peer sends is looked at before it is used: added up in 64 bits, and refused when it is over `max_pkg_size`.
+- The header is read at any address, as a packet starts where the one before it ended, and every number has one byte order on the wire.
+- Heartbeats stay inside: the program sees none.
+
 ## Things to know
 
 - **Command 0 is reserved** for the heartbeat. Use other numbers for your own packets.
