@@ -29,6 +29,10 @@ void nw_timer_start(nw_timer *timer)
     if (ev_is_active(&timer->ev))
         return;
     nw_loop_update_now(timer->loop);
+    /* the whole interval: libev goes on with the time that was left, which
+     * is none for a one shot timer that fired. only the times are set, so one
+     * that waits in this turn of the loop to be called still is */
+    ev_timer_set(&timer->ev, timer->interval, timer->ev.repeat);
     ev_timer_start(timer->loop, &timer->ev);
 }
 
