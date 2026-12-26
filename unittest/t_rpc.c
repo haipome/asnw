@@ -1,8 +1,8 @@
-/* rpc/ut_rpc: request/reply round trip plus heartbeat keep-alive, with
+/* rpc/: request/reply round trip plus heartbeat keep-alive, with
  * a checksum and without */
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 
 /* the biggest packet either end takes */
 # define MAX_PKG 4096

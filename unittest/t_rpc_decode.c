@@ -1,5 +1,5 @@
 /*
- * Regression (rpc/ut_rpc.c, fixed): the rpc_decode() length check used
+ * Regression (rpc/rpc_pkg.c, fixed): the rpc_decode() length check used
  * to overflow. pkg_size = RPC_PKG_HEAD_SIZE + ext_size + body_size is a
  * uint32_t sum; with body_size close to 4G it wrapped to a small number,
  * passed the check of the size and - the sender controls the crc too -
@@ -8,8 +8,7 @@
  */
 # include <pthread.h>
 # include "common.h"
-# include "ut_rpc.h"
-# include "ut_crc32.h"
+# include "rpc_pkg.h"
 
 /* a well formed packet that does not start at a multiple of 8, as the
  * second packet in a read buffer does when the first has an odd size.
@@ -31,7 +30,7 @@ static void test_unaligned(void)
         head.body_size = 5;
         memcpy(buf, &head, RPC_PKG_HEAD_SIZE);
         memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
-        head.crc32 = ut_crc32(buf, RPC_PKG_HEAD_SIZE + 5);
+        head.crc32 = rpc_crc32(buf, RPC_PKG_HEAD_SIZE + 5);
         memcpy(buf, &head, RPC_PKG_HEAD_SIZE);
 
         CHECK_EQ(rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE + 5), RPC_PKG_HEAD_SIZE + 5);
@@ -91,7 +90,7 @@ static void test_pack_head(void)
         char flat[128];
         memcpy(flat, wire, total);
         memcpy(flat, &head, RPC_PKG_HEAD_SIZE);
-        CHECK_EQ(sent, with ? ut_crc32(flat, total) : 0);
+        CHECK_EQ(sent, with ? rpc_crc32(flat, total) : 0);
         CHECK_EQ(le32toh(head.resv), 0);
 
         CHECK_EQ(rpc_decode(NULL, wire, total), (int)total);
@@ -207,7 +206,7 @@ int main(void)
     pkg->body_size = 0xFFFFFFF0u;       /* head(40) + 0 + this wraps to 24 */
     pkg->crc32 = 0;
     uint32_t wrapped = (uint32_t)(RPC_PKG_HEAD_SIZE + pkg->body_size);
-    pkg->crc32 = ut_crc32(buf, wrapped);
+    pkg->crc32 = rpc_crc32(buf, wrapped);
 
     int ret = rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE);
     fprintf(stderr, "rpc_decode(body_size=%u) = %d\n", pkg->body_size, ret);
@@ -244,7 +243,7 @@ int main(void)
     pkg->ext_size = 2;
     pkg->body_size = 5;
     memcpy(buf + RPC_PKG_HEAD_SIZE, "exhello", 7);
-    pkg->crc32 = ut_crc32(buf, RPC_PKG_HEAD_SIZE + 7);
+    pkg->crc32 = rpc_crc32(buf, RPC_PKG_HEAD_SIZE + 7);
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), RPC_PKG_HEAD_SIZE + 7);
     buf[RPC_PKG_HEAD_SIZE + 3] ^= 1;
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), -3);

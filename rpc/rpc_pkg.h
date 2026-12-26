@@ -1,16 +1,16 @@
 /*
- * ut_rpc, a simple rpc protocol on top of asnw: packet format.
+ * a simple rpc protocol on top of asnw: packet format.
  */
 
-# ifndef _UT_RPC_H_
-# define _UT_RPC_H_
+# ifndef _RPC_PKG_H_
+# define _RPC_PKG_H_
 
 # include <stddef.h>
 # include <stdint.h>
 # include "nw_ses.h"
 
 /*
- * ut_rpc is a small rpc protocol on top of nw_svr and nw_clt, and an
+ * rpc/ is a small rpc protocol on top of nw_svr and nw_clt, and an
  * example of wrapping the two into something higher level: use it as it
  * is inside a trusted network, or take it as the starting point of a
  * protocol of your own. it adds:
@@ -20,7 +20,7 @@
  *   - a pool of such clients, for requests that are each told their reply
  * what it does not have: versions of the protocol, and anything that tells
  * who the peer is (no TLS, as in the library).
- * see ut_rpc_svr.h, ut_rpc_clt.h, ut_rpc_pool.h, and example/rpc_server.c and
+ * see rpc_svr.h, rpc_clt.h, rpc_pool.h, and example/rpc_server.c and
  * example/rpc_clt.c.
  *
  * a packet on the wire, all integers little endian:
@@ -109,7 +109,7 @@ int rpc_send(nw_ses *ses, rpc_pkg *pkg);
 /*
  * the bytes of a packet as they go over the wire, which is what rpc_send
  * and rpc_svr_send send. pkg is filled in as for rpc_send and not
- * modified. the packet is put together in a buffer that ut_rpc keeps for
+ * modified. the packet is put together in a buffer that is kept for
  * the calling thread, and that is what is returned: the bytes are good
  * until this thread calls rpc_pack, rpc_send or rpc_svr_send again, and
  * are not to be freed. the buffer grows to the biggest packet the thread
@@ -146,9 +146,20 @@ int rpc_pack_head(rpc_pkg *pkg, void *head);
  * a peer built before this option existed refuses a packet without a
  * checksum: update the receivers first.
  *
- * call it once at startup, before any other thread uses ut_rpc.
+ * call it once at startup, before any other thread sends.
  */
 void rpc_set_checksum(bool on);
+
+/*
+ * the checksum of a packet: of size bytes, the standard CRC-32 (IEEE 802.3,
+ * the one of zlib and zip), so a peer written in another language can use
+ * its ordinary crc32 function. not CRC-32C (Castagnoli). rpc_send and
+ * rpc_decode do it by themselves; it is here for other data that wants one.
+ */
+uint32_t rpc_crc32(const void *data, size_t size);
+/* the same for bytes that come in pieces: crc is the checksum of the pieces
+ * before, 0 for the first one. rpc_crc32(p, n) is rpc_crc32_update(0, p, n) */
+uint32_t rpc_crc32_update(uint32_t crc, const void *data, size_t size);
 
 
 /*
@@ -167,7 +178,7 @@ void rpc_set_checksum(bool on);
  * that carries a lot at once needs a longer timeout.
  *
  * both ends look about once a second, so it takes them up to a second
- * more than the timeout to notice. heartbeats are handled inside ut_rpc
+ * more than the timeout to notice. heartbeats are handled in here
  * and never reach the application callbacks.
  */
 # define RPC_HEARTBEAT_INTERVAL    1.0

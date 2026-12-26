@@ -216,7 +216,7 @@ void nw_hub_release(nw_hub *hub);
 int nw_hub_send(nw_hub *hub, uint64_t id, const void *data, size_t size);
 /* the same, but the bytes are sent as they are even in a hub with an
  * on_send: a layer that has messages of its own for on_send and packets
- * ready to go (ut_rpc) keeps the two apart this way */
+ * ready to go (rpc_svr) keeps the two apart this way */
 int nw_hub_send_raw(nw_hub *hub, uint64_t id, const void *data, size_t size);
 
 /* close a connection by id, see nw_svr_close. nothing happens if it is

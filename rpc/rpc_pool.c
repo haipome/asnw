@@ -1,11 +1,11 @@
 /*
- * ut_rpc pool, see ut_rpc_pool.h.
+ * rpc pool, see rpc_pool.h.
  */
 
 # include <stdlib.h>
 # include <string.h>
 
-# include "ut_rpc_pool.h"
+# include "rpc_pool.h"
 
 # define DEFAULT_SIZE        1
 # define DEFAULT_MAX_PENDING 100000

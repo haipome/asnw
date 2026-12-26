@@ -1,4 +1,4 @@
-# ut_rpc
+# rpc
 
 A small binary RPC protocol on top of asnw: a server (`rpc_svr`, a `nw_svr`) and a client (`rpc_clt`, a `nw_clt`) that exchange packets with a fixed header, an optional ext block, a body and a checksum.
 
@@ -9,17 +9,16 @@ It is not a part of the library but built on it, and an example of wrapping `nw_
 - **Failover**: the client takes a list of equivalent servers, connects to any of them, and moves to the next one when a connection fails or is lost.
 - **Requests with a callback**: a pool of clients that tells each request its reply, or that none came.
 
-The headers are the reference: `ut_rpc.h` (packet, `rpc_send`), `ut_rpc_svr.h`, `ut_rpc_clt.h`, `ut_rpc_pool.h`.
+The headers are the reference: `rpc_pkg.h` (packet, `rpc_send`), `rpc_svr.h`, `rpc_clt.h`, `rpc_pool.h`.
 
 ## Files
 
 | File | What it is |
 |------|------------|
-| `ut_rpc.h`, `ut_rpc.c` | The packet, `rpc_decode` and `rpc_send`, what a heartbeat is |
-| `ut_rpc_svr.h`, `ut_rpc_svr.c` | The server |
-| `ut_rpc_clt.h`, `ut_rpc_clt.c` | The client, with heartbeats and several servers |
-| `ut_rpc_pool.h`, `ut_rpc_pool.c` | A few clients to one service, for requests that are each told their reply |
-| `ut_crc32.h`, `ut_crc32.c` | The checksum: standard CRC-32, 8 bytes at a time |
+| `rpc_pkg.h`, `rpc_pkg.c` | The packet, `rpc_decode` and `rpc_send`, its checksum `rpc_crc32`, what a heartbeat is |
+| `rpc_svr.h`, `rpc_svr.c` | The server |
+| `rpc_clt.h`, `rpc_clt.c` | The client, with heartbeats and several servers |
+| `rpc_pool.h`, `rpc_pool.c` | A few clients to one service, for requests that are each told their reply |
 
 ## Build
 
@@ -70,7 +69,7 @@ A packet with a bad magic, a size over the limit or a wrong checksum closes the 
 
 ```c
 # include <string.h>
-# include "ut_rpc_svr.h"
+# include "rpc_svr.h"
 
 static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
@@ -113,7 +112,7 @@ The binds of a `rpc_svr_cfg` are those of a `nw_svr`, so a server can listen on 
 
 The last argument of `rpc_svr_create` is a pointer of yours. In a callback `rpc_svr_of(ses)` is the server of the connection and `rpc_svr_of(ses)->privdata` that pointer.
 
-`on_error_msg` is optional too, and the only way to learn what went wrong: a packet that was refused, a client that did not take what was sent to it, an error of a socket. `ut_rpc` writes no log of its own, so set it and write yours there:
+`on_error_msg` is optional too, and the only way to learn what went wrong: a packet that was refused, a client that did not take what was sent to it, an error of a socket. Nothing here writes a log of its own, so set it and write yours there:
 
 ```c
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -138,7 +137,7 @@ To push to all of them, `rpc_svr_broadcast(svr, &push)`: the packet is put toget
 
 ```c
 # include <string.h>
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 
 static void on_connect(nw_ses *ses, bool result)
 {
@@ -201,7 +200,7 @@ int main(void)
 `rpc_pool` is a few `rpc_clt` to one service. A request has a callback, which is called once: with the reply, or with why there is none.
 
 ```c
-# include "ut_rpc_pool.h"
+# include "rpc_pool.h"
 
 static void on_reply(rpc_pool_reply *reply, void *privdata)
 {
@@ -283,7 +282,7 @@ With threads `svr->hub` is the `nw_hub` and `svr->raw_svr` is NULL; the `nw_svr`
 
 ## Heartbeats
 
-On stream and seqpacket connections the client sends a heartbeat every second, a request with command 0, and the server answers with a reply of the same command and sequence, without ext and body. Heartbeats are handled inside `ut_rpc` and never reach `on_recv_pkg`.
+On stream and seqpacket connections the client sends a heartbeat every second, a request with command 0, and the server answers with a reply of the same command and sequence, without ext and body. The server and the client handle them by themselves: they never reach `on_recv_pkg`.
 
 - The client gives up a connection on which no heartbeat was answered for its `heartbeat_timeout` and goes on to its next server. `on_close` is called, and `rpc_clt_stop` from there keeps the client closed.
 - The server closes a connection that sent no heartbeat for its `heartbeat_timeout`.
@@ -302,11 +301,11 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 - **Command 0 is reserved** for the heartbeat. Use other numbers for your own packets.
 - **Received packets live in the read buffer.** `pkg`, `pkg->ext` and `pkg->body` are valid during `on_recv_pkg` only; copy what you keep. The header is already in host byte order.
 - **One thread, unless you ask for more.** Like the rest of asnw, a server or a client belongs to the thread whose loop runs it, and `rpc_send` must be called on the thread of the connection. To do slow work for a request, hand it to `nw_job` and reply from its finish callback with `rpc_svr_send`, by the id of the connection. A server with a thread count is the exception, see "Several threads".
-- **Errors are yours to log.** `ut_rpc` writes no log. A packet that fails to decode closes the connection and `on_error_msg` of the server or the client says why; without that callback nothing tells. A `max_pkg_size` that is too small for what the peer sends shows up there as `decode msg error: -2`.
+- **Errors are yours to log.** Nothing here writes one. A packet that fails to decode closes the connection and `on_error_msg` of the server or the client says why; without that callback nothing tells. A `max_pkg_size` that is too small for what the peer sends shows up there as `decode msg error: -2`.
 - **The sender is not held back.** `rpc_send` sends a packet of any size; whether it is too big is for the receiver to say, with its `max_pkg_size`, and its answer is to close the connection.
 - **Linux only**, like the library (`<endian.h>`).
 - `rpc_clt_release` must not be called from one of the client's callbacks.
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`), `t_rpc_pool.c` (replies in any order, timeouts, lost connections, keys, the limit, a release) and `t_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`), `t_rpc_pool.c` (replies in any order, timeouts, lost connections, keys, the limit, a release) and `t_rpc_crc32.c`, all run by `make check`.

@@ -1,5 +1,5 @@
 /*
- * rpc/ut_rpc on threads: a rpc_svr with thread_count in its cfg.
+ * rpc/ on threads: a rpc_svr with thread_count in its cfg.
  *
  * - the callbacks run on the worker threads, with the rpc_svr at hand as
  *   before, and rpc_send answers from there
@@ -12,8 +12,8 @@
  */
 # include <pthread.h>
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 # include "nw_exe.h"
 
 # define THREADS 3

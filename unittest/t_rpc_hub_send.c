@@ -8,8 +8,8 @@
  */
 # include <pthread.h>
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 # include "nw_exe.h"
 
 # define THREADS 2

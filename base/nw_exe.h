@@ -33,7 +33,7 @@
  *
  * what is sent may be the reply itself, or the plain result, which the
  * worker of the connection turns into a reply (on_send of the hub,
- * rpc_hub_send in ut_rpc): the exe then does only its own work.
+ * rpc_hub_send in rpc_svr.h): the exe then does only its own work.
  *
  * to spread work over several threads create several, and choose the one
  * to add to yourself: an exe knows nothing of the others.

@@ -1,5 +1,5 @@
 /*
- * Example: a ut_rpc client that pings one of its servers every second.
+ * Example: a rpc client that pings one of its servers every second.
  */
 
 # include <stdio.h>
@@ -9,7 +9,7 @@
 # include <error.h>
 # include <errno.h>
 
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 # include "nw_timer.h"
 
 void on_connect(nw_ses *ses, bool result)

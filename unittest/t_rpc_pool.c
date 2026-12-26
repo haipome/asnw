@@ -7,8 +7,8 @@
  * told when it is up and when it is over, idle or not.
  */
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_pool.h"
+# include "rpc_svr.h"
+# include "rpc_pool.h"
 
 /* what the server does with a request */
 enum {

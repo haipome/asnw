@@ -1,11 +1,11 @@
 /*
- * ut_rpc client, a nw_clt speaking rpc_pkg.
+ * rpc client, a nw_clt speaking rpc_pkg.
  */
 
-# ifndef _UT_RPC_CLT_H_
-# define _UT_RPC_CLT_H_
+# ifndef _RPC_CLT_H_
+# define _RPC_CLT_H_
 
-# include "ut_rpc.h"
+# include "rpc_pkg.h"
 # include "nw_clt.h"
 # include "nw_timer.h"
 
@@ -15,7 +15,7 @@
  * other, in a random order, each may be an address or the name of a host,
  * and the client waits reconnect_timeout only when all of them have failed.
  * many clients with the same list thus spread over the servers. heartbeats
- * are sent automatically (see ut_rpc.h), and a server that does not
+ * are sent automatically (see rpc_pkg.h), and a server that does not
  * answer them within heartbeat_timeout is left for the next one: other
  * packets from it don't count.
  *
@@ -53,7 +53,7 @@ typedef struct rpc_clt_cfg {
      * seconds without an answer to a heartbeat after which the client
      * gives up a connection and goes on to its next server: 0 for
      * RPC_HEARTBEAT_TIMEOUT, else at least RPC_HEARTBEAT_MIN_TIMEOUT.
-     * only answers to heartbeats count, see ut_rpc.h. set on its own, it
+     * only answers to heartbeats count, see rpc_pkg.h. set on its own, it
      * need not be the one of the server */
     double heartbeat_timeout;
 } rpc_clt_cfg;

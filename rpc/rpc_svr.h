@@ -1,18 +1,18 @@
 /*
- * ut_rpc server, a nw_svr speaking rpc_pkg.
+ * rpc server, a nw_svr speaking rpc_pkg.
  */
 
-# ifndef _UT_RPC_SVR_H_
-# define _UT_RPC_SVR_H_
+# ifndef _RPC_SVR_H_
+# define _RPC_SVR_H_
 
-# include "ut_rpc.h"
+# include "rpc_pkg.h"
 # include "nw_svr.h"
 # include "nw_hub.h"
 
 /*
  * rpc_svr is a nw_svr that receives and sends rpc_pkg. it answers the
  * heartbeats of its clients and closes a connection that sent no
- * heartbeat for heartbeat_timeout seconds (see ut_rpc.h): other packets
+ * heartbeat for heartbeat_timeout seconds (see rpc_pkg.h): other packets
  * don't count. it uses the deadline of nw_svr for that, so don't set a
  * deadline, an idle timeout or on_timeout of your own on its connections.
  *
@@ -63,7 +63,7 @@ typedef struct rpc_svr_cfg {
      *
      * seconds without a heartbeat after which a connection is closed: 0
      * for RPC_HEARTBEAT_TIMEOUT, else at least RPC_HEARTBEAT_MIN_TIMEOUT.
-     * only heartbeats count, see ut_rpc.h. set on its own, it need not be
+     * only heartbeats count, see rpc_pkg.h. set on its own, it need not be
      * the one of the clients */
     double heartbeat_timeout;
     /* optional

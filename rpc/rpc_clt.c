@@ -1,11 +1,11 @@
 /*
- * ut_rpc client, a nw_clt speaking rpc_pkg with failover.
+ * rpc client, a nw_clt speaking rpc_pkg with failover.
  */
 
 # include <stdlib.h>
 # include <string.h>
 
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 
 static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 {

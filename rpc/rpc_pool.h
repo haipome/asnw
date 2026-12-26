@@ -1,11 +1,11 @@
 /*
- * ut_rpc pool: requests to a service, each told its reply, on a few rpc_clt.
+ * rpc pool: requests to a service, each told its reply, on a few rpc_clt.
  */
 
-# ifndef _UT_RPC_POOL_H_
-# define _UT_RPC_POOL_H_
+# ifndef _RPC_POOL_H_
+# define _RPC_POOL_H_
 
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 # include "nw_state.h"
 
 /*

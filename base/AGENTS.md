@@ -224,13 +224,13 @@ Each worker keeps its own index of who wants what, filled in by its
 callbacks, and sends to them; work that is the same for all of them
 (compressing a WebSocket message) is done once, before posting or once per
 worker. `nw_hub_broadcast` is for what every connection gets.
-`nw_ws_svr`, `nw_http_svr` and `ut_rpc` pass it on as `on_hub_post` of
+`nw_ws_svr`, `nw_http_svr` and `rpc_svr` pass it on as `on_hub_post` of
 their types.
 
-A layer with a protocol of its own (`nw_ws_svr`, `nw_http_svr`, `ut_rpc`)
+A layer with a protocol of its own (`nw_ws_svr`, `nw_http_svr`, `rpc_svr`)
 sets `on_send` in the `nw_hub_type`: what `nw_hub_send` and `nw_hub_broadcast`
 bring is then given to it on the worker of the connection, in place of
-being sent as it is. `ut_rpc` hands it on as `on_hub_send`, for what
+being sent as it is. `rpc_svr` hands it on as `on_hub_send`, for what
 `rpc_hub_send` brings: a thread behind the hub (an exe) sends its plain
 results, and the worker puts the reply together. `nw_hub_send_raw` and
 `nw_hub_broadcast_raw` go past `on_send`, for bytes ready to go out.
@@ -366,6 +366,9 @@ them again without a new reason:
 
 New names follow the ones that exist:
 
+- **The prefix** says what a thing is: `nw_` for the library and for `http/`,
+  `as_` for a client of an outside service. `rpc/` is a protocol on top that
+  a program may replace by its own, and has a prefix of its own, `rpc_`.
 - **Functions** are `nw_<module>_<verb>`, types `nw_<module>`, its config
   `nw_<module>_cfg`, its callbacks `nw_<module>_type`, a single callback
   `nw_<module>_callback`. No `_t` suffix.
