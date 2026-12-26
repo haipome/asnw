@@ -16,8 +16,8 @@
 # include <sys/socket.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 
 # if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 

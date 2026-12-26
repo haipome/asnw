@@ -1,5 +1,5 @@
 /*
- * ut_rpc, a simple rpc protocol on top of asnw: packet format.
+ * a simple rpc protocol on top of asnw: packet format, see rpc_pkg.h.
  */
 
 # include <stdlib.h>
@@ -9,8 +9,7 @@
 # include <endian.h>
 # include <pthread.h>
 
-# include "ut_rpc.h"
-# include "ut_crc32.h"
+# include "rpc_pkg.h"
 
 /* htole16/32/64 and le16/32/64toh come from <endian.h> */
 
@@ -20,6 +19,53 @@ static bool checksum = true;
 void rpc_set_checksum(bool on)
 {
     checksum = on;
+}
+
+/* any odd number whose bits look random does */
+# define CHECKSUM_K 0xa0761d6478bd642full
+
+/* size bytes, 8 at most, as a little endian number */
+static inline uint64_t load(const unsigned char *p, size_t size)
+{
+    uint64_t v = 0;
+    memcpy(&v, p, size);
+    return le64toh(v);
+}
+
+/* the 128 bits of a product, folded into 64: every bit of a and b has a say
+ * in all of them */
+static inline uint64_t fold(uint64_t a, uint64_t b)
+{
+    unsigned __int128 m = (unsigned __int128)a * b;
+    return (uint64_t)m ^ (uint64_t)(m >> 64);
+}
+
+uint32_t rpc_checksum(uint32_t sum, const void *data, size_t size)
+{
+    const unsigned char *p = data;
+    uint64_t h = ((uint64_t)sum << 32 | (uint32_t)size) ^ CHECKSUM_K;
+    /* xored in, not put in its place: a product of 0 takes nothing away of
+     * what came before */
+    for (; size >= 16; size -= 16, p += 16)
+        h ^= fold(h ^ load(p, 8), load(p + 8, 8) ^ CHECKSUM_K);
+    if (size > 8)
+        h ^= fold(h ^ load(p, 8), load(p + 8, size - 8) ^ CHECKSUM_K);
+    else if (size > 0)
+        h ^= fold(h ^ load(p, size), CHECKSUM_K);
+    h = fold(h, CHECKSUM_K);
+    return (uint32_t)(h ^ h >> 32);
+}
+
+/* of a packet whose header has 0 in this field. never 0, which says that
+ * there is none */
+static uint32_t pkg_checksum(const void *head, const void *ext, uint32_t ext_size, const void *body, uint32_t body_size)
+{
+    uint32_t sum = rpc_checksum(0, head, RPC_PKG_HEAD_SIZE);
+    if (ext_size)
+        sum = rpc_checksum(sum, ext, ext_size);
+    if (body_size)
+        sum = rpc_checksum(sum, body, body_size);
+    return sum ? sum : 1;
 }
 
 int rpc_decode(nw_ses *ses, void *data, size_t max)
@@ -44,12 +90,14 @@ int rpc_decode(nw_ses *ses, void *data, size_t max)
         return 0;
 
     /* 0: the sender has computed none */
-    uint32_t crc32 = le32toh(pkg->crc32);
-    if (crc32 != 0) {
-        pkg->crc32 = 0;
-        if (crc32 != ut_crc32(data, pkg_size))
+    uint32_t sum = le32toh(pkg->checksum);
+    if (sum != 0) {
+        uint32_t ext_size = le16toh(pkg->ext_size);
+        void *ext = data + RPC_PKG_HEAD_SIZE;
+        pkg->checksum = 0;
+        if (sum != pkg_checksum(data, ext, ext_size, ext + ext_size, le32toh(pkg->body_size)))
             return -3;
-        pkg->crc32 = crc32;
+        pkg->checksum = sum;
     }
 
     pkg->magic     = le32toh(pkg->magic);
@@ -84,15 +132,9 @@ int rpc_pack_head(rpc_pkg *pkg, void *head)
 
     /* the checksum is of the whole packet with this field at 0: ext and
      * body are read where they are */
-    out->crc32 = 0;
-    if (checksum) {
-        uint32_t crc = ut_crc32_update(0, head, RPC_PKG_HEAD_SIZE);
-        if (pkg->ext_size)
-            crc = ut_crc32_update(crc, pkg->ext, pkg->ext_size);
-        if (pkg->body_size)
-            crc = ut_crc32_update(crc, pkg->body, pkg->body_size);
-        out->crc32 = htole32(crc);
-    }
+    out->checksum = 0;
+    if (checksum)
+        out->checksum = htole32(pkg_checksum(head, pkg->ext, pkg->ext_size, pkg->body, pkg->body_size));
     return 0;
 }
 

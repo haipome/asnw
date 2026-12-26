@@ -1,5 +1,5 @@
 /*
- * rpc/ut_rpc_clt with several servers. The list is handed to the
+ * rpc/rpc_clt with several servers. The list is handed to the
  * nw_clt underneath, which does the rest (see t_clt_list): a dead server
  * is passed over without a wait, on_connect(false) comes when all of them
  * have failed, and a server may be given by name.
@@ -15,9 +15,8 @@
 # include <sys/socket.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
-# include "ut_crc32.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 
 UT_FIXED_ORDER
 
@@ -299,9 +298,6 @@ static void test_chatty_server(void)
 
 int main(void)
 {
-    /* the checksum is the standard CRC-32 (check value of "123456789") */
-    CHECK_EQ(ut_crc32("123456789", 9), 0xCBF43926u);
-
     char dead[64], alive[64];
     rpc_svr *svr = server(alive, sizeof(alive));
     snprintf(dead, sizeof(dead), "tcp@127.0.0.1:%d", ut_free_port(SOCK_STREAM));

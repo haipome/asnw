@@ -7,8 +7,8 @@
 # include <pthread.h>
 # include "common.h"
 # include "nw_job.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 
 # define THREADS  4
 # define MESSAGES 200

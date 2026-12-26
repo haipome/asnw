@@ -1,5 +1,5 @@
 /*
- * rpc/ut_rpc over udp: a request and its reply are a datagram each. there
+ * rpc/ over udp: a request and its reply are a datagram each. there
  * is no connection, so no heartbeat is sent and none is missed, and the
  * client can send as soon as it is started. a datagram that is no packet
  * is dropped, the server is told, and goes on serving.
@@ -7,8 +7,8 @@
 # include <sys/socket.h>
 # include <netinet/in.h>
 # include "common.h"
-# include "ut_rpc_svr.h"
-# include "ut_rpc_clt.h"
+# include "rpc_svr.h"
+# include "rpc_clt.h"
 
 static int svr_recv;
 static int svr_errors;
@@ -130,7 +130,7 @@ int main(void)
     char answer[128];
     CHECK_EQ(recv(raw, answer, sizeof(answer), MSG_DONTWAIT), -1);
     CHECK_EQ(svr_errors, 0);
-    CHECK_EQ(send(raw, "this is not a packet of ut_rpc, whatever it is", 46, 0), 46);
+    CHECK_EQ(send(raw, "this is not a packet of the rpc, whatever it is", 47, 0), 47);
     ut_run_for(0.1);
     CHECK_EQ(svr_errors, 1);
     CHECK_EQ(svr_recv, 2);

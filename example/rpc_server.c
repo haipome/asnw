@@ -1,5 +1,5 @@
 /*
- * Example: a ut_rpc echo server on any number of addresses.
+ * Example: a rpc echo server on any number of addresses.
  */
 
 # include <stdio.h>
@@ -9,7 +9,7 @@
 # include <error.h>
 # include <errno.h>
 
-# include "ut_rpc_svr.h"
+# include "rpc_svr.h"
 
 void on_open(nw_ses *ses)
 {

@@ -51,7 +51,7 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 | `as_pgsql` | PostgreSQL | libpq |
 | `as_kafka` | Kafka, producer and consumer | librdkafka |
 
-`rpc/` is `ut_rpc`, a small binary RPC protocol for a trusted network, with heartbeats and failover between servers. See [rpc/README.md](rpc/README.md).
+`rpc/` is a small binary RPC protocol for a trusted network, on top of the library and not a part of it, with heartbeats, failover between servers, and requests that are each told their reply. See [rpc/README.md](rpc/README.md).
 
 ## Build
 
@@ -326,7 +326,7 @@ Built into `build/debug/example/`. How to run one is said at the start of its fi
 | `shortlink` | A link shortener on SQLite, with `nw_job` |
 | `pgsql_async` | PostgreSQL behind an HTTP server, with `as_pgsql` |
 | `kafka_pgsql` | From Kafka to PostgreSQL, each message written once |
-| `rpc_server`, `rpc_clt` | `ut_rpc`, a server and a client |
+| `rpc_server`, `rpc_clt` | The protocol of `rpc/`, a server and a client |
 | `timer`, `state` | Timers, and the table of pending requests |
 
 `c1000k/` has a server and a client for a test with one million connections.

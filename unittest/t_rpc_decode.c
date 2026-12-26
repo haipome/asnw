@@ -1,5 +1,5 @@
 /*
- * Regression (rpc/ut_rpc.c, fixed): the rpc_decode() length check used
+ * Regression (rpc/rpc_pkg.c, fixed): the rpc_decode() length check used
  * to overflow. pkg_size = RPC_PKG_HEAD_SIZE + ext_size + body_size is a
  * uint32_t sum; with body_size close to 4G it wrapped to a small number,
  * passed the check of the size and - the sender controls the crc too -
@@ -8,8 +8,7 @@
  */
 # include <pthread.h>
 # include "common.h"
-# include "ut_rpc.h"
-# include "ut_crc32.h"
+# include "rpc_pkg.h"
 
 /* a well formed packet that does not start at a multiple of 8, as the
  * second packet in a read buffer does when the first has an odd size.
@@ -31,7 +30,7 @@ static void test_unaligned(void)
         head.body_size = 5;
         memcpy(buf, &head, RPC_PKG_HEAD_SIZE);
         memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
-        head.crc32 = ut_crc32(buf, RPC_PKG_HEAD_SIZE + 5);
+        head.checksum = rpc_checksum(rpc_checksum(0, buf, RPC_PKG_HEAD_SIZE), "hello", 5);
         memcpy(buf, &head, RPC_PKG_HEAD_SIZE);
 
         CHECK_EQ(rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE + 5), RPC_PKG_HEAD_SIZE + 5);
@@ -41,14 +40,13 @@ static void test_unaligned(void)
         CHECK_EQ(got.sequence, 0x01020304);
         CHECK(got.req_id == 0x1122334455667788ull);
         CHECK_EQ(got.body_size, 5);
-        CHECK(got.crc32 == head.crc32);
+        CHECK(got.checksum == head.checksum);
     }
 }
 
 /* rpc_pack_head writes the header that rpc_pack puts in front, and the
  * three pieces one after the other are a packet rpc_decode accepts. the
- * checksum is compared with one computed over the whole, by the function
- * that takes all the bytes at once */
+ * checksum is that of the header without it, then of ext, then of body */
 static void test_pack_head(void)
 {
     char ext[3] = "xyz";
@@ -86,12 +84,13 @@ static void test_pack_head(void)
 
         rpc_pkg head;
         memcpy(&head, wire, RPC_PKG_HEAD_SIZE);
-        uint32_t sent = le32toh(head.crc32);
-        head.crc32 = 0;
-        char flat[128];
-        memcpy(flat, wire, total);
-        memcpy(flat, &head, RPC_PKG_HEAD_SIZE);
-        CHECK_EQ(sent, with ? ut_crc32(flat, total) : 0);
+        uint32_t sent = le32toh(head.checksum);
+        head.checksum = 0;
+        uint32_t sum = rpc_checksum(0, &head, RPC_PKG_HEAD_SIZE);
+        sum = rpc_checksum(sum, ext, sizeof(ext));
+        sum = rpc_checksum(sum, body, sizeof(body));
+        CHECK_EQ(sent, with ? sum : 0);
+        CHECK(memcmp(wire, "beep", 4) == 0);
         CHECK_EQ(le32toh(head.resv), 0);
 
         CHECK_EQ(rpc_decode(NULL, wire, total), (int)total);
@@ -205,9 +204,9 @@ int main(void)
     pkg->magic = RPC_PKG_MAGIC;
     pkg->command = 100;
     pkg->body_size = 0xFFFFFFF0u;       /* head(40) + 0 + this wraps to 24 */
-    pkg->crc32 = 0;
+    /* right for a packet of the size that this wraps to, 24 */
     uint32_t wrapped = (uint32_t)(RPC_PKG_HEAD_SIZE + pkg->body_size);
-    pkg->crc32 = ut_crc32(buf, wrapped);
+    pkg->checksum = rpc_checksum(0, buf, wrapped);
 
     int ret = rpc_decode(NULL, buf, RPC_PKG_HEAD_SIZE);
     fprintf(stderr, "rpc_decode(body_size=%u) = %d\n", pkg->body_size, ret);
@@ -244,12 +243,13 @@ int main(void)
     pkg->ext_size = 2;
     pkg->body_size = 5;
     memcpy(buf + RPC_PKG_HEAD_SIZE, "exhello", 7);
-    pkg->crc32 = ut_crc32(buf, RPC_PKG_HEAD_SIZE + 7);
+    uint32_t sum = rpc_checksum(0, buf, RPC_PKG_HEAD_SIZE);
+    pkg->checksum = rpc_checksum(rpc_checksum(sum, "ex", 2), "hello", 5);
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), RPC_PKG_HEAD_SIZE + 7);
     buf[RPC_PKG_HEAD_SIZE + 3] ^= 1;
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), -3);
 
-    /* a crc32 of 0: the sender has computed none, and nothing is verified.
+    /* a checksum of 0: the sender has computed none, and nothing is verified.
      * the header is converted as usual */
     memset(buf, 0, sizeof(buf));
     pkg->magic = htole32(RPC_PKG_MAGIC);
@@ -258,12 +258,12 @@ int main(void)
     memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), RPC_PKG_HEAD_SIZE + 5);
     CHECK_EQ(pkg->command, 7);
-    CHECK_EQ(pkg->crc32, 0);
+    CHECK_EQ(pkg->checksum, 0);
     /* any other value is a checksum, and has to be the right one */
     memset(buf, 0, sizeof(buf));
     pkg->magic = htole32(RPC_PKG_MAGIC);
     pkg->body_size = htole32(5);
-    pkg->crc32 = htole32(1);
+    pkg->checksum = htole32(1);
     memcpy(buf + RPC_PKG_HEAD_SIZE, "hello", 5);
     CHECK_EQ(rpc_decode(NULL, buf, sizeof(buf)), -3);
     return 0;

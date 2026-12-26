@@ -16,7 +16,7 @@
 # include "common.h"
 # include "nw_http_svr.h"
 # include "nw_ws_svr.h"
-# include "ut_rpc_svr.h"
+# include "rpc_svr.h"
 
 static nw_svr *svr;
 static int port;
