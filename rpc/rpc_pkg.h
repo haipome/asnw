@@ -30,8 +30,8 @@
  * the content of ext and body is up to the application.
  */
 
-/* first 4 bytes of every packet: "rpcm" on the wire, rpc message */
-# define RPC_PKG_MAGIC 0x6d637072
+/* first 4 bytes of every packet: "beep" on the wire */
+# define RPC_PKG_MAGIC 0x70656562
 
 /* pkg_type. the library does not interpret it, it is a convention between
  * the two ends: a request expects a reply carrying the same sequence, a
@@ -59,7 +59,7 @@ typedef struct rpc_pkg {
     uint32_t result;
     /* checksum of the whole packet, filled in by rpc_send and verified by
      * rpc_decode. 0 if the sender has computed none, see rpc_set_checksum */
-    uint32_t crc32;
+    uint32_t checksum;
     /* set by the requester and copied into the reply, to match the two */
     uint32_t sequence;
     /* an id for the application, e.g. to trace a request across services */
@@ -81,7 +81,7 @@ _Static_assert(RPC_PKG_HEAD_SIZE == 40, "the header of rpc_pkg is 40 bytes on th
 
 /*
  * the decode_pkg callback for nw_svr / nw_clt. checks magic, size and
- * checksum (if the packet has one: a crc32 of 0 says it has none) and
+ * checksum (if the packet has one: 0 there says it has none) and
  * converts the header to host byte order in place.
  * return the packet size, 0 if the packet is not complete yet, or
  *   -1: bad magic
@@ -94,7 +94,7 @@ int rpc_decode(nw_ses *ses, void *data, size_t max);
 /*
  * send a packet. set command, pkg_type, result, sequence, req_id, ext,
  * ext_size, body and body_size (memset the rpc_pkg to 0 first); magic,
- * crc32 and resv are filled in. pkg is not modified, ext and body are copied.
+ * checksum and resv are filled in. pkg is not modified, ext and body are copied.
  * return 0 on success, -1 if memory ran out or nw_ses_send failed (see
  * there). call it on the thread ses belongs to.
  *
@@ -136,30 +136,33 @@ int rpc_pack_head(rpc_pkg *pkg, void *head);
 
 /*
  * whether rpc_send computes the checksum of what it sends, for the whole
- * process. on by default. without it the crc32 of a packet is 0, which
+ * process. on by default. without it the checksum of a packet is 0, which
  * tells the receiver not to verify it: there is nothing to set on the
  * receiving side, and the two ends need not agree.
  *
- * the checksum finds what the one of TCP lets through. it costs little on
- * a small packet and about half a millisecond for every megabyte on each
- * side, so turn it off only for big packets whose content may be wrong.
- * a peer built before this option existed refuses a packet without a
- * checksum: update the receivers first.
+ * the checksum finds what the one of TCP lets through. it costs next to
+ * nothing on a small packet and about a tenth of a millisecond for every
+ * megabyte on each side, so turn it off only for big packets whose content
+ * may be wrong.
  *
  * call it once at startup, before any other thread sends.
  */
 void rpc_set_checksum(bool on);
 
 /*
- * the checksum of a packet: of size bytes, the standard CRC-32 (IEEE 802.3,
- * the one of zlib and zip), so a peer written in another language can use
- * its ordinary crc32 function. not CRC-32C (Castagnoli). rpc_send and
- * rpc_decode do it by themselves; it is here for other data that wants one.
+ * the checksum of size bytes; sum is that of the bytes before, 0 for the
+ * first ones. a packet has that of its header (with 0 in the field of the
+ * checksum), its ext and its body one after the other, a part of size 0 left
+ * out, and 1 where that gives 0. rpc_send and rpc_decode do it by themselves.
+ *
+ * it is an algorithm of our own, see README.md: 16 bytes at a time, with
+ * one multiplication, no table and no special instruction, which makes it
+ * short, and several times as fast as a CRC-32 in software. any damage goes
+ * unseen once in 2^32 times. it is no protection against somebody who
+ * changes packets on purpose. it needs a compiler with 128 bit integers, as
+ * gcc and clang have for 64 bit systems.
  */
-uint32_t rpc_crc32(const void *data, size_t size);
-/* the same for bytes that come in pieces: crc is the checksum of the pieces
- * before, 0 for the first one. rpc_crc32(p, n) is rpc_crc32_update(0, p, n) */
-uint32_t rpc_crc32_update(uint32_t crc, const void *data, size_t size);
+uint32_t rpc_checksum(uint32_t sum, const void *data, size_t size);
 
 
 /*

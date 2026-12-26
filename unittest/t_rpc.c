@@ -40,7 +40,7 @@ static void svr_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     svr_ses_id = ses->id;
     CHECK(rpc_svr_of(ses) == the_svr);
     CHECK(rpc_svr_of(ses)->privdata == &marker);
-    CHECK((pkg->crc32 != 0) == with_checksum);
+    CHECK((pkg->checksum != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REQUEST);
     CHECK_EQ(pkg->sequence, 7);
@@ -72,7 +72,7 @@ static void clt_on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     clt_recv++;
     CHECK(rpc_clt_of(ses) == clt);
     CHECK(clt->privdata == &marker);
-    CHECK((pkg->crc32 != 0) == with_checksum);
+    CHECK((pkg->checksum != 0) == with_checksum);
     CHECK_EQ(pkg->command, 100);
     CHECK_EQ(pkg->pkg_type, RPC_PKG_TYPE_REPLY);
     CHECK_EQ(pkg->result, 42);
@@ -238,7 +238,7 @@ int main(void)
     CHECK_EQ(svr_errors, errors);
 
     /* without a checksum: request, reply and the heartbeats in between
-     * are sent with a crc32 of 0 and taken as they are */
+     * are sent with a checksum of 0 and taken as they are */
     rpc_set_checksum(false);
     with_checksum = false;
     send_request();
@@ -284,7 +284,7 @@ int main(void)
     CHECK_EQ(back.sequence, 99);
     CHECK_EQ(back.ext_size, 0);
     CHECK_EQ(back.body_size, 0);
-    CHECK(back.crc32 != 0);
+    CHECK(back.checksum != 0);
     close(raw);
     ut_run_for(0.05);
     CHECK_EQ(svr->raw_svr->ses_count, 1);

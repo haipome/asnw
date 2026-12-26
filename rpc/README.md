@@ -4,7 +4,7 @@ A small binary RPC protocol on top of asnw: a server (`rpc_svr`, a `nw_svr`) and
 
 It is not a part of the library but built on it, and an example of wrapping `nw_svr` and `nw_clt` into something higher level: use it as it is inside a trusted network, or take it as the starting point of a protocol of your own. What it does not have: versions of the protocol, and anything that tells who the peer is (no TLS, as in the library). What it adds to the core:
 
-- **A packet format** with a magic number, size limits and a CRC-32, so a broken or foreign stream is detected instead of misread.
+- **A packet format** with a magic number, size limits and a checksum, so a broken or foreign stream is detected instead of misread.
 - **Heartbeats**, so both ends notice a dead or too slow connection, each within a timeout of its own (3 seconds by default).
 - **Failover**: the client takes a list of equivalent servers, connects to any of them, and moves to the next one when a connection fails or is lost.
 - **Requests with a callback**: a pool of clients that tells each request its reply, or that none came.
@@ -15,7 +15,7 @@ The headers are the reference: `rpc_pkg.h` (packet, `rpc_send`), `rpc_svr.h`, `r
 
 | File | What it is |
 |------|------------|
-| `rpc_pkg.h`, `rpc_pkg.c` | The packet, `rpc_decode` and `rpc_send`, its checksum `rpc_crc32`, what a heartbeat is |
+| `rpc_pkg.h`, `rpc_pkg.c` | The packet, `rpc_decode` and `rpc_send`, its checksum, what a heartbeat is |
 | `rpc_svr.h`, `rpc_svr.c` | The server |
 | `rpc_clt.h`, `rpc_clt.c` | The client, with heartbeats and several servers |
 | `rpc_pool.h`, `rpc_pool.c` | A few clients to one service, for requests that are each told their reply |
@@ -46,12 +46,12 @@ All integers are little endian, and every field of the header sits at a multiple
 
 | Offset | Size | Field | Meaning |
 |-------:|-----:|-------|---------|
-| 0 | 4 | `magic` | `0x6d637072`, the bytes `rpcm` on the wire, filled in by `rpc_send` |
+| 0 | 4 | `magic` | `0x70656562`, the bytes `beep` on the wire, filled in by `rpc_send` |
 | 4 | 4 | `command` | What to do, defined by the application. 0 is the heartbeat |
 | 8 | 2 | `pkg_type` | 0 request, 1 reply, 2 push |
 | 10 | 2 | `ext_size` | Size of the ext block |
 | 12 | 4 | `result` | Result code of a reply, defined by the application |
-| 16 | 4 | `crc32` | Checksum of the whole packet, filled in by `rpc_send`. 0: none |
+| 16 | 4 | `checksum` | Checksum of the whole packet, filled in by `rpc_send`. 0: none |
 | 20 | 4 | `sequence` | Set by the requester and copied into the reply, to match the two |
 | 24 | 8 | `req_id` | An id for the application, e.g. to trace a request across services |
 | 32 | 4 | `body_size` | Size of the body |
@@ -59,11 +59,35 @@ All integers are little endian, and every field of the header sits at a multiple
 
 - How big a whole packet may be is for each end to say for what it receives: `max_pkg_size` in the cfg of the server and of the client. A packet that announces more makes its receiver close the connection. The ext block is at most 65535 bytes.
 - The content of ext and body is up to the application. ext is meant for what travels with a request but is not part of it, such as routing or tracing data.
-- The checksum is the standard CRC-32 (IEEE 802.3, the one of zlib and zip, not CRC-32C), computed over the whole packet with the `crc32` field set to 0. A peer written in another language can use its ordinary crc32 function.
-- A `crc32` of 0 means that the sender has computed none, and the receiver does not verify. `rpc_set_checksum(false)` makes `rpc_send` send such packets, for the whole process; it is on by default. It saves about half a millisecond for every megabyte on each side and next to nothing on a small packet. A peer built before this option existed refuses a packet without a checksum, so update the receivers first.
+- The checksum is of the whole packet with the `checksum` field at 0, by an algorithm of its own: see below.
+- A `checksum` of 0 means that the sender has computed none, and the receiver does not verify. `rpc_set_checksum(false)` makes `rpc_send` send such packets, for the whole process; it is on by default. It saves about a tenth of a millisecond for every megabyte on each side and next to nothing on a small packet. A peer in another language may do the same and leave it at 0.
 - `pkg_type` is a convention between the two ends, the library does not act on it: a request expects a reply with the same `sequence`, a push expects nothing back.
 
 A packet with a bad magic, a size over the limit or a wrong checksum closes the connection, and `on_error_msg` is told which: `decode msg error: -1`, `-2` or `-3`.
+
+### The checksum
+
+It takes 16 bytes at a time, multiplies one half by the other and folds the 128 bits of the product into 64. That is short, needs no table and no special instruction, and is several times as fast as a CRC-32 in software. Any damage goes unseen once in 2^32 times. It is no protection against somebody who changes packets on purpose. In Python:
+
+```python
+K = 0xa0761d6478bd642f
+M = 2**64 - 1
+
+def fold(a, b):
+    m = a * b
+    return (m ^ m >> 64) & M
+
+def checksum(total, data):
+    h = (total << 32 | len(data)) ^ K
+    for i in range(0, len(data), 16):
+        a = int.from_bytes(data[i:i + 8], "little")
+        b = int.from_bytes(data[i + 8:i + 16], "little")
+        h ^= fold(h ^ a, b ^ K)
+    h = fold(h, K)
+    return (h ^ h >> 32) & 0xffffffff
+```
+
+A packet has `checksum(0, header)`, then `checksum(that, ext)` if there is an ext, then `checksum(that, body)` if there is a body, and 1 if this comes to 0.
 
 ## A server
 
@@ -308,4 +332,4 @@ Datagram clients have no connection, so no heartbeat is sent and nothing tells w
 
 ## Tests
 
-`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`), `t_rpc_pool.c` (replies in any order, timeouts, lost connections, keys, the limit, a release) and `t_rpc_crc32.c`, all run by `make check`.
+`unittest/t_rpc.c` (request and reply, heartbeats, a connection that sends no heartbeat, the size limit, errors), `t_rpc_hub.c` (a server on threads, answers from another thread, the thread callbacks, a post), `t_rpc_hub_send.c` (results handed to the worker of a connection, `on_hub_send`), `t_rpc_broadcast.c` (to everybody, on one thread and on several, a client that does not read), `t_rpc_dgram.c` (over udp), `t_rpc_decode.c` (sizes, checksum, the buffer of `rpc_pack`), `t_rpc_failover.c` (dead servers, a server that does not answer heartbeats, a server by name, a client stopped from `on_close`), `t_rpc_pool.c` (replies in any order, timeouts, lost connections, keys, the limit, a release) and `t_rpc_checksum.c`, all run by `make check`.
