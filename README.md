@@ -9,7 +9,7 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 - **No dependency but libev.** WebSocket also needs zlib, and the HTTP client libcurl, each a library of its own.
 - **No TLS, by design.** Only the HTTP client has it, from libcurl. For the rest put something in front that does it (nginx, haproxy, stunnel ...).
 
-**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [base/AGENTS.md](base/AGENTS.md) has the rules that are easy to get wrong and the design decisions, written for AI agents and useful to people too.
+**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [base/AGENTS.md](base/AGENTS.md) has the rules that are easy to get wrong, [AGENTS.md](AGENTS.md) the design decisions and how to change the library, both written for AI agents and useful to people too.
 
 ## What is in it
 
