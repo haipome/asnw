@@ -237,8 +237,8 @@ typedef struct nw_ws_svr_type {
      * called once when a connection is closed, whatever the reason, if
      * on_open was called for it (or would have been, when it is not set):
      * a connection whose 101 could not be sent gets neither.
-     * nw_ws_privdata is still valid. the connection itself is already out
-     * of the server: sending to it
+     * nw_ws_privdata is still valid, and nw_ws_close_code says why. the
+     * connection itself is already out of the server: sending to it
      * returns -1 and a broadcast does not include it, so "tell the others
      * that this one left" is simply a broadcast from here */
     void (*on_close)(nw_ses *ses);
@@ -448,6 +448,21 @@ void nw_ws_close(nw_ses *ses, uint16_t code, const char *reason);
 /* the same by id. nothing happens if the connection is gone. return 0, or
  * -1 if, with threads, the request could not be queued */
 int nw_ws_close_id(nw_ws_svr *svr, uint64_t id, uint16_t code, const char *reason);
+
+/*
+ * why a connection is closed, for on_close: the code of the close frame that
+ * came first, the client's or ours.
+ *
+ *   NW_WS_CLOSE_NO_STATUS   the client sent one without a code
+ *   NW_WS_CLOSE_ABNORMAL    the connection ended without one: the client or
+ *                           the network is gone, a proxy cut it, or it was
+ *                           closed here because it takes too little of what
+ *                           is sent to it
+ *
+ * what this end closes by itself is told to on_error_msg too, with the
+ * reason. 0 before on_close, unless a close frame has gone or come.
+ */
+int nw_ws_close_code(nw_ses *ses);
 
 # ifdef __cplusplus
 }

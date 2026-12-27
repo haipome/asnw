@@ -75,6 +75,8 @@ typedef struct nw_ws_conn {
     char *message;
     size_t message_size;
     size_t message_total;
+    /* of the first close frame, theirs or ours, see nw_ws_close_code */
+    uint16_t close_code;
     nw_ws_ping ping;
     void *privdata;
 } nw_ws_conn;
@@ -693,6 +695,8 @@ static void ws_close(nw_ses *ses, nw_ws_conn *conn, uint16_t code, const char *r
 
     if (send_frame(ses, NW_WS_OP_CLOSE, payload, payload_size) < 0)
         return;
+    if (conn->close_code == 0)
+        conn->close_code = code;
     /* nothing is sent after the close frame, what the client still sends
      * is ignored, and the connection ends when it hangs up */
     nw_svr_shutdown(ses->svr, ses);
@@ -1161,6 +1165,7 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
                     return;
                 }
             }
+            conn->close_code = size >= 2 ? code : NW_WS_CLOSE_NO_STATUS;
             ws_close(ses, conn, code, NULL);
         }
         return;
@@ -1278,6 +1283,8 @@ static void on_close(nw_ses *ses)
 {
     nw_ws_svr *svr = nw_ws_svr_of(ses);
     nw_ws_conn *conn = ses->privdata;
+    if (conn->close_code == 0)
+        conn->close_code = NW_WS_CLOSE_ABNORMAL;
     if (conn->opened && svr->type.on_close)
         svr->type.on_close(ses);
     if (conn->privdata) {
@@ -1286,6 +1293,12 @@ static void on_close(nw_ses *ses)
     }
     free(conn->message);
     conn->message = NULL;
+}
+
+int nw_ws_close_code(nw_ses *ses)
+{
+    nw_ws_conn *conn = ses->privdata;
+    return conn->close_code;
 }
 
 int nw_ws_close_id(nw_ws_svr *svr, uint64_t id, uint16_t code, const char *reason)

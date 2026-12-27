@@ -174,7 +174,7 @@ static void on_close(nw_ses *ses)
     char text[128];
     snprintf(text, sizeof(text), "* %s left", user->name);
     nw_ws_broadcast_text(nw_ws_svr_of(ses), text);
-    printf("close: %s\n", user->name);
+    printf("close: %s, code %d\n", user->name, nw_ws_close_code(ses));
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
