@@ -39,14 +39,6 @@
  * what the server keeps per connection, it is the privdata of the session
  */
 
-/* the codes a close frame may carry (RFC 6455 7.4): 1005, 1006 and 1015
- * are for reporting only and never sent, 3000..4999 are for libraries
- * and applications */
-static bool close_code_valid(uint16_t code)
-{
-    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
-}
-
 typedef struct nw_ws_conn {
     /* the handshake is done, frames from here on */
     bool upgraded;
@@ -1160,7 +1152,7 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
             }
             if (size >= 2) {
                 code = (uint16_t)(((uint8_t)payload[0] << 8) | (uint8_t)payload[1]);
-                if (!close_code_valid(code)) {
+                if (!nw_ws_close_code_valid(code)) {
                     ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
                     return;
                 }

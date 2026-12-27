@@ -47,8 +47,8 @@ extern "C" {
  *
  * a connection the server breaks the protocol on (a masked frame, a reserved
  * bit, a message over max_message_size, a refused handshake) is dropped, said
- * through on_error, and tried again reconnect seconds later. no close frame
- * is sent then.
+ * through on_error, and tried again reconnect seconds later. once it is open
+ * the server is told why, with a close frame of 1002, 1007 or 1009.
  *
  * what is not supported:
  *   - TLS itself. a wss:// url goes through a proxy that does it (stunnel
@@ -169,6 +169,8 @@ struct nw_ws_clt {
     struct {
         /* what decode_pkg found wrong, for on_recv_pkg to act on */
         char error[96];
+        /* and the code of the close frame that tells the server */
+        int error_code;
         /* the frame decode_pkg found */
         uint32_t header_size;
         uint32_t payload_size;

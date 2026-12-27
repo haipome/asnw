@@ -173,6 +173,11 @@ int nw_http_frame_parse(nw_http_frame *frame, char *data, nw_http_request *req);
 # define NW_WS_CLOSE_NO_STATUS      1005
 # define NW_WS_CLOSE_ABNORMAL       1006
 
+/* may a close frame carry this code (RFC 6455 7.4)? 1005, 1006 and 1015 are
+ * for reporting only and never sent, 3000 .. 4999 are for libraries and
+ * applications */
+bool nw_ws_close_code_valid(int code);
+
 /* the first byte of a frame: the last one of its message, and the opcode */
 # define NW_WS_FIN                  0x80
 # define NW_WS_OP_CONTINUATION      0x0

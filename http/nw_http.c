@@ -645,6 +645,11 @@ void nw_ws_accept_key(const char *key, char *accept)
     nw_http_base64_encode(digest, sizeof(digest), accept);
 }
 
+bool nw_ws_close_code_valid(int code)
+{
+    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
+}
+
 bool nw_ws_ping_waits(nw_ws_ping *ping, uint64_t delivered, double now)
 {
     bool waits = delivered < ping->end;

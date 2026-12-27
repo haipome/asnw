@@ -236,11 +236,16 @@ static void on_close(nw_ws_clt *ws, int code, const char *reason)
     snprintf(s->reason, sizeof(s->reason), "%s", reason);
 }
 
+/* what a program that gives up at the first error does */
+static bool stop_on_error;
+
 static void on_error(nw_ws_clt *ws, const char *message)
 {
     seen *s = ws->privdata;
     s->errors++;
     snprintf(s->error, sizeof(s->error), "%s", message);
+    if (stop_on_error)
+        nw_ws_clt_stop(ws);
 }
 
 static nw_ws_clt *client(seen *s, int to, const char *protocol, bool deflate, uint32_t max)
@@ -454,6 +459,117 @@ static void drip_recv(nw_ses *ses, void *data, size_t size)
     drip_left = 30;
     nw_timer_set(&drip_timer, 0.05, true, on_drip, ses->svr);
     nw_timer_start(&drip_timer);
+}
+
+/*
+ * a server that answers the handshake, sends some bytes, and keeps what the
+ * client says to them
+ */
+static const char *raw_bytes;
+static size_t raw_size;
+static bool raw_deflate;
+static uint8_t raw_got[256];
+static size_t raw_got_size;
+
+static void raw_recv(nw_ses *ses, void *data, size_t size)
+{
+    char text[1024], head[512], accept[32];
+    const char *name = "Sec-WebSocket-Key: ";
+    snprintf(text, sizeof(text), "%.*s", (int)size, (char *)data);
+    const char *key = strstr(text, name);
+    if (key == NULL) {
+        CHECK(raw_got_size + size <= sizeof(raw_got));
+        memcpy(raw_got + raw_got_size, data, size);
+        raw_got_size += size;
+        return;
+    }
+    nw_ws_accept_key(key + strlen(name), accept);
+    int n = snprintf(head, sizeof(head), "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\n%sSec-WebSocket-Accept: %s\r\n\r\n",
+            raw_deflate ? "Sec-WebSocket-Extensions: permessage-deflate\r\n" : "", accept);
+    CHECK_EQ(nw_ses_send(ses, head, n), 0);
+    CHECK_EQ(nw_ses_send(ses, raw_bytes, raw_size), 0);
+}
+
+/* the close frame of a client has to answer these bytes, and nothing else:
+ * with this code, 0 for none. on_close is told `told`, on_error `error` */
+static void check_answer(int to, const char *bytes, size_t size, int code, int told, const char *error)
+{
+    raw_bytes = bytes;
+    raw_size = size;
+    raw_got_size = 0;
+    seen s;
+    nw_ws_clt *ws = client(&s, to, NULL, raw_deflate, 1000);
+    wait_for(&s.closed, 1, 5);
+    CHECK_EQ(s.closed, 1);
+    run_for(0.02);
+    CHECK_EQ(s.code, told);
+    CHECK_EQ(s.errors, error ? 1 : 0);
+    if (error)
+        CHECK(strstr(s.error, error) != NULL);
+    CHECK_EQ(raw_got_size, code ? 8 : 6);
+    CHECK_EQ(raw_got[0], NW_WS_FIN | NW_WS_OP_CLOSE);
+    CHECK_EQ(raw_got[1], code ? 0x82 : 0x80);
+    if (code)
+        CHECK_EQ(((raw_got[6] ^ raw_got[2]) << 8) | (raw_got[7] ^ raw_got[3]), code);
+    nw_ws_clt_release(ws);
+    free(s.last);
+}
+
+/* a close is answered with its code, and what the server must not do with
+ * the code that says so. regression (fixed): a code that none may send was
+ * sent back, and to anything else that is wrong nothing was said */
+static void test_wrong_server(void)
+{
+    nw_svr_bind bind;
+    memset(&bind, 0, sizeof(bind));
+    CHECK_EQ(nw_sock_addr_parse("tcp@127.0.0.1:0", &bind.addr, &bind.sock_type), 0);
+    nw_svr_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.bind_count = 1;
+    cfg.binds = &bind;
+    cfg.max_pkg_size = 4096;
+    nw_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.decode_pkg = mute_decode;
+    type.on_recv_pkg = raw_recv;
+    nw_svr *raw = nw_svr_create(&cfg, &type, NULL);
+    CHECK(raw != NULL);
+    CHECK_EQ(nw_svr_start(raw), 0);
+    int to = ut_svr_port(raw, 0);
+
+    static const int good[] = { 1000, 1001, 1003, 1007, 1014, 3000, 4999 };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i) {
+        char frame[4] = { 0x88, 2, good[i] >> 8, good[i] };
+        check_answer(to, frame, 4, good[i], good[i], NULL);
+    }
+    check_answer(to, "\x88\x00", 2, 0, NW_WS_CLOSE_NO_STATUS, NULL);
+
+    for (int round = 0; round < 2; ++round) {
+        /* also when the program stops the client from on_error: one close
+         * frame, not another one of 1000 */
+        stop_on_error = round == 1;
+        static const int bad[] = { 0, 999, 1004, 1005, 1006, 1015, 2999, 5000, 65535 };
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+            char frame[4] = { 0x88, 2, bad[i] >> 8, bad[i] };
+            check_answer(to, frame, 4, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "a code that is none");
+        }
+        check_answer(to, "\x88\x01\x03", 3, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "half a code");
+        check_answer(to, "\xc1\x00", 2, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "protocol error");
+        check_answer(to, "\x81\x81\0\0\0\0a", 7, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "protocol error");
+        check_answer(to, "\x80\x00", 2, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "a continuation");
+        check_answer(to, "\x01\x01" "a\x81\x01" "b", 6, NW_WS_CLOSE_PROTOCOL_ERROR, NW_WS_CLOSE_ABNORMAL, "inside another");
+        check_answer(to, "\x82\x7e\x10\x00", 4, NW_WS_CLOSE_TOO_BIG, NW_WS_CLOSE_ABNORMAL, "a message over 1000 bytes");
+        /* two halves that are too big together */
+        static char halves[2 * 604] = { 0x02, 0x7e, 600 >> 8, 600 & 0xff };
+        memcpy(halves + 604, "\x80\x7e\x02\x58", 4);
+        check_answer(to, halves, sizeof(halves), NW_WS_CLOSE_TOO_BIG, NW_WS_CLOSE_ABNORMAL, "a message over");
+        raw_deflate = true;
+        check_answer(to, "\xc1\x04\xff\xff\xff\xff", 6, NW_WS_CLOSE_INVALID_DATA, NW_WS_CLOSE_ABNORMAL, "broken");
+        raw_deflate = false;
+    }
+    stop_on_error = false;
+    nw_svr_release(raw);
 }
 
 /* a message that takes longer to come than a silence may last: the bytes
@@ -688,6 +804,7 @@ int main(void)
     test_close_and_reconnect();
     test_ping_and_timeouts();
     test_slow_message();
+    test_wrong_server();
     test_lifecycle();
     test_proxy();
 
