@@ -29,7 +29,7 @@ extern "C" {
 
 typedef struct rpc_clt_cfg {
     /* must: a name for the peer, for your logs. copied */
-    char *name;
+    const char *name;
     /* number of entries in addrs, at least 1 */
     uint32_t addr_count;
     /* the servers, addresses or names, as nw_sock_addr_parse gives them,

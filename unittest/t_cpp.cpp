@@ -133,9 +133,8 @@ static void test_rpc()
     CHECK(svr != nullptr);
     CHECK(rpc_svr_start(svr) == 0);
 
-    std::string name = "service";
     rpc_pool_cfg cfg = {};
-    cfg.clt.name = &name[0];
+    cfg.clt.name = "service";
     cfg.clt.addr_count = 1;
     cfg.clt.addrs = &bind.addr;
     cfg.clt.sock_type = bind.sock_type;
