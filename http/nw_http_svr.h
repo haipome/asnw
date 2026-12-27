@@ -86,6 +86,10 @@ extern "C" {
 
 typedef struct nw_http_svr nw_http_svr;
 
+/* seconds that nw_http_svr_shutdown leaves for the requests that are being
+ * handled */
+# define NW_HTTP_SHUTDOWN_TIMEOUT 1.0
+
 /*
  * several threads
  *
@@ -231,6 +235,9 @@ struct nw_http_svr {
     uint64_t *continue_ids;
     uint32_t continue_count;
     uint32_t continue_total;
+    /* see nw_http_svr_shutdown. the timer closes what is still open */
+    bool shutting_down;
+    nw_timer shutdown_timer;
     /* where a response head is put together */
     char *send_buf;
     size_t send_buf_size;
@@ -258,6 +265,36 @@ int nw_http_svr_start(nw_http_svr *svr);
 
 /* stop accepting new connections. existing ones are served on */
 int nw_http_svr_stop(nw_http_svr *svr);
+
+/*
+ * the end of the server, without losing the answers to what it has begun:
+ * for a program that is asked to exit. it takes no new connection and no new
+ * request from here on:
+ *
+ *   - its ports are closed: who connects is refused, and a proxy goes on to
+ *     another server at once
+ *   - a connection whose request is being handled gets its answer, with
+ *     "Connection: close", and is closed after it
+ *   - any other is closed at once: one that is idle, and one whose request
+ *     has not come in whole. what it still has to take of a response goes
+ *     out first
+ *   - what is open after NW_HTTP_SHUTDOWN_TIMEOUT seconds is closed then,
+ *     answered or not
+ *
+ * returns at once, the rest happens in the loop: let it run for as long,
+ * then release the server.
+ *
+ *   static void on_term(int signum, void *privdata)
+ *   {
+ *       nw_http_svr_shutdown(svr);
+ *       nw_loop_break_later(NW_HTTP_SHUTDOWN_TIMEOUT);
+ *   }
+ *
+ * what answers the requests (a nw_job, a client of a database ...) has to
+ * work on until then. return 0, also if it was called before, or -1 if
+ * memory runs out.
+ */
+int nw_http_svr_shutdown(nw_http_svr *svr);
 
 /* close every connection and free the server; with threads, also end the
  * worker threads. don't call it from a callback of this server */

@@ -101,8 +101,9 @@ static void on_level(int signum, void *privdata)
 static void on_stop(int signum, void *privdata)
 {
     log_info("signal %d, stopping", signum);
-    nw_http_svr_stop(svr);
-    nw_loop_break();
+    /* the requests that are being handled get their answers first */
+    nw_http_svr_shutdown(svr);
+    nw_loop_break_later(NW_HTTP_SHUTDOWN_TIMEOUT);
 }
 
 /* a file of each day, kept 7 days; the id of the thread on each line, as

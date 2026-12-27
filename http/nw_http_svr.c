@@ -194,7 +194,7 @@ int nw_http_reply(nw_ses *ses, nw_http_response *rsp)
     nw_http_conn *conn = ses->privdata;
     if (!conn->pending || ses->closing)
         return -1;
-    bool keep_alive = conn->keep_alive && !rsp->close && !conn->close_after_reply;
+    bool keep_alive = conn->keep_alive && !rsp->close && !conn->close_after_reply && !svr->shutting_down;
     return http_send(svr, ses, conn, rsp, keep_alive);
 }
 
@@ -491,6 +491,9 @@ static void on_open(nw_ses *ses)
     nw_http_svr *svr = nw_http_svr_of(ses);
     if (svr->type.on_open)
         svr->type.on_open(ses);
+    /* accepted just before, it was on its way to this thread */
+    if (svr->shutting_down)
+        nw_svr_shutdown(svr->raw_svr, ses);
 }
 
 static void on_close(nw_ses *ses)
@@ -544,9 +547,21 @@ static void on_timeout(nw_ses *ses)
     }
 }
 
+/* the time for the last answers is over */
+static void on_shutdown_timer(nw_timer *timer, void *privdata)
+{
+    nw_http_svr *svr = privdata;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr->raw_svr);
+    while ((ses = nw_svr_next(&iter)) != NULL)
+        nw_svr_close(svr->raw_svr, ses);
+}
+
 static void http_svr_free(nw_http_svr *svr)
 {
     nw_timer_stop(&svr->continue_timer);
+    nw_timer_stop(&svr->shutdown_timer);
     if (svr->raw_svr)
         nw_svr_release(svr->raw_svr);
     if (svr->conn_cache)
@@ -615,6 +630,7 @@ static nw_http_svr *http_svr_new(nw_http_svr_cfg *cfg, nw_http_svr_type *type, v
             return NULL;
         }
         nw_timer_set(&svr->continue_timer, 0, false, on_continue_timer, svr);
+        nw_timer_set(&svr->shutdown_timer, NW_HTTP_SHUTDOWN_TIMEOUT, false, on_shutdown_timer, svr);
     }
     if (raw_cfg_out)
         *raw_cfg_out = raw_cfg;
@@ -706,7 +722,28 @@ nw_http_svr *nw_http_svr_create(nw_http_svr_cfg *cfg, nw_http_svr_type *type, vo
     return svr;
 }
 
-/* these three are for the server nw_http_svr_create returned, not for the
+/* on the thread of the connections: those with a request that is being
+ * handled are closed by its answer, see nw_http_reply */
+static void shutdown_conns(nw_http_svr *svr)
+{
+    svr->shutting_down = true;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr->raw_svr);
+    while ((ses = nw_svr_next(&iter)) != NULL) {
+        nw_http_conn *conn = ses->privdata;
+        if (!conn->pending)
+            nw_svr_shutdown(svr->raw_svr, ses);
+    }
+    nw_timer_start(&svr->shutdown_timer);
+}
+
+static void worker_shutdown(nw_hub *hub, void *privdata)
+{
+    shutdown_conns(nw_hub_svr(hub)->privdata);
+}
+
+/* these four are for the server nw_http_svr_create returned, not for the
  * one of a worker thread */
 int nw_http_svr_start(nw_http_svr *svr)
 {
@@ -720,6 +757,25 @@ int nw_http_svr_stop(nw_http_svr *svr)
     if (svr->front)
         return -1;
     return svr->hub ? nw_hub_stop(svr->hub) : nw_svr_stop(svr->raw_svr);
+}
+
+int nw_http_svr_shutdown(nw_http_svr *svr)
+{
+    if (svr->front)
+        return -1;
+    if (svr->shutting_down)
+        return 0;
+    if (svr->hub && nw_hub_run(svr->hub, worker_shutdown, NULL, NULL, NULL) < 0)
+        return -1;
+    /* not only stopped: the kernel would go on to take connections, which
+     * nobody serves */
+    for (uint32_t i = 0; i < svr->raw_svr->bind_count; ++i)
+        nw_ses_close(&svr->raw_svr->binds[i]);
+    if (svr->hub)
+        svr->shutting_down = true;
+    else
+        shutdown_conns(svr);
+    return 0;
 }
 
 void nw_http_svr_release(nw_http_svr *svr)

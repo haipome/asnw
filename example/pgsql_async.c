@@ -369,8 +369,9 @@ static void on_pg_error(const char *message)
 
 static void on_signal(int signum, void *privdata)
 {
-    nw_http_svr_stop(svr);
-    nw_loop_break();
+    /* the requests that are being handled get their answers first */
+    nw_http_svr_shutdown(svr);
+    nw_loop_break_later(NW_HTTP_SHUTDOWN_TIMEOUT);
 }
 
 /* before the loop runs: here waiting for the database blocks nothing */
