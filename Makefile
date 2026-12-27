@@ -78,7 +78,7 @@ REDIS_LIB := $(B)/libas_redis.a
 KAFKA_LIB := $(B)/libas_kafka.a
 CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(REDIS_LIB) $(KAFKA_LIB)
 
-EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
+EXAMPLE_SRC := $(wildcard example/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
 
 UT_SRC := $(wildcard unittest/*.c) $(wildcard unittest/*.cpp)

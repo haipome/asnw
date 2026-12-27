@@ -1,5 +1,5 @@
 /*
- * c1000k test: client opening one million connections.
+ * c1000k test: client opening one million connections to c1000k_server.
  */
 
 # include <stdio.h>

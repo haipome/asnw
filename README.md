@@ -334,8 +334,7 @@ Built into `build/debug/example/`. How to run one is said at the start of its fi
 | `kafka_pgsql` | From Kafka to PostgreSQL, each message written once |
 | `rpc_server`, `rpc_clt` | The protocol of `rpc/`, a server and a client |
 | `timer`, `state` | Timers, and the table of pending requests |
-
-`c1000k/` has a server and a client for a test with one million connections.
+| `c1000k_server`, `c1000k_client` | A test with one million connections |
 
 ## Testing
 
