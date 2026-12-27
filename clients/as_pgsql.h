@@ -13,6 +13,10 @@
 # include "nw_timer.h"
 # include "nw_dns.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a pool is a few connections to one server, each watched on the loop of
  * the thread that created the pool, where everything of it happens: the
@@ -252,5 +256,9 @@ void as_pgsql_get_stats(as_pgsql_pool *pool, as_pgsql_stats *stats);
  * pool. the connections acquired end with it: don't use or release them
  * afterwards */
 void as_pgsql_release(as_pgsql_pool *pool);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

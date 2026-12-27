@@ -9,6 +9,10 @@
 # include "nw_clt.h"
 # include "nw_timer.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * rpc_clt keeps a connection to one of several equivalent servers, the
  * way a nw_clt does (see nw_clt.h): they have their turn one after the
@@ -25,7 +29,7 @@
 
 typedef struct rpc_clt_cfg {
     /* must: a name for the peer, for your logs. copied */
-    char *name;
+    const char *name;
     /* number of entries in addrs, at least 1 */
     uint32_t addr_count;
     /* the servers, addresses or names, as nw_sock_addr_parse gives them,
@@ -133,5 +137,9 @@ void rpc_clt_release(rpc_clt *clt);
 bool rpc_clt_connected(rpc_clt *clt);
 /* the rpc_clt of a connection, in any of its callbacks */
 rpc_clt *rpc_clt_of(nw_ses *ses);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

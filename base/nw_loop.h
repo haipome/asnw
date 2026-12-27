@@ -10,6 +10,10 @@
 
 # include "ev.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * asnw runs on one libev loop per thread. everything created on a thread -
  * servers, clients, timers, states, job results - is driven by the loop of
@@ -125,5 +129,9 @@ int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *pri
 /* stop watching signum, which has its default action again. on a thread
  * that does not watch it, nothing happens */
 void nw_loop_signal_stop(int signum);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

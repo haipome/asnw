@@ -11,6 +11,10 @@
 # include "nw_loop.h"
 # include "nw_sock.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_ses is the low level object under nw_svr and nw_clt: one socket, its
  * read buffer, its pending send list and the callbacks that handle its
@@ -245,5 +249,9 @@ void nw_ses_shutdown(nw_ses *ses);
 int nw_ses_close(nw_ses *ses);
 /* close, and free what nw_ses_init allocated */
 int nw_ses_release(nw_ses *ses);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

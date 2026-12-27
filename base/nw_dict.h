@@ -10,6 +10,10 @@
 
 # include "nw_buf.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_dict maps a uint64_t key to a void pointer. it is what nw_svr uses to
  * find a connection by its id and what nw_state uses to find an entry, and
@@ -108,5 +112,9 @@ void nw_dict_release(nw_dict *dict);
 void nw_dict_iter_init(nw_dict_iterator *iter, nw_dict *dict);
 /* the next entry, NULL when all were visited */
 nw_dict_entry *nw_dict_next(nw_dict_iterator *iter);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

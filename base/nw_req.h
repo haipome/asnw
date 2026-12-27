@@ -8,6 +8,10 @@
 # include <stdint.h>
 # include <stddef.h>
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_req makes a http request for a program that cannot wait for it: the
  * request is made on a thread of its own with plain blocking code (look
@@ -164,5 +168,9 @@ int nw_req_url_encode(const void *data, size_t size, char *dest, size_t dest_siz
 /* the value of a header of the response, whatever the case of its name,
  * or NULL */
 char *nw_req_get_header(nw_req_response *rsp, const char *name);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

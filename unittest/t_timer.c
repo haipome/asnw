@@ -1,5 +1,5 @@
-/* nw_timer: one-shot, repeat, stop, remaining, and a start before the loop
- * runs */
+/* nw_timer: one-shot, repeat, stop, remaining, a start before the loop runs,
+ * and a whole interval with every start */
 # include "common.h"
 # include "nw_state.h"
 
@@ -55,6 +55,76 @@ static void test_late_start(void)
     nw_state_release(state);
 }
 
+static int retries, zeros, repeats;
+static double again_at[8], stopped_at, whole_at, repeat_at[2];
+static nw_timer whole, again_repeat;
+
+/* a retry: set once, started again from its own callback */
+static void on_retry(nw_timer *timer, void *privdata)
+{
+    again_at[++retries] = ev_time();
+    if (retries < 4)
+        nw_timer_start(timer);
+}
+
+static void on_zero(nw_timer *timer, void *privdata)
+{
+    if (++zeros < 3)
+        nw_timer_start(timer);
+}
+
+static void on_whole(nw_timer *timer, void *privdata)
+{
+    whole_at = ev_time();
+}
+
+static void on_again_repeat(nw_timer *timer, void *privdata)
+{
+    repeat_at[repeats++] = ev_time();
+    if (repeats == 2)
+        nw_timer_stop(timer);
+}
+
+static void on_restart(nw_timer *timer, void *privdata)
+{
+    stopped_at = ev_time();
+    nw_timer_stop(&whole);
+    nw_timer_start(&whole);
+    nw_timer_stop(&again_repeat);
+    nw_timer_start(&again_repeat);
+    CHECK(nw_timer_remaining(&whole) > 0.19);
+}
+
+/* every start counts the whole interval, without another set. regression
+ * (fixed): a timer went on with the time that was left, which was nothing for
+ * one that had fired, so a retry came at once, again and again */
+static void test_start_again(void)
+{
+    nw_timer retry, zero, restart;
+    nw_timer_set(&retry, 0.05, false, on_retry, NULL);
+    nw_timer_set(&zero, 0, false, on_zero, NULL);
+    nw_timer_set(&whole, 0.2, false, on_whole, NULL);
+    nw_timer_set(&again_repeat, 0.2, true, on_again_repeat, NULL);
+    nw_timer_set(&restart, 0.15, false, on_restart, NULL);
+    again_at[0] = ev_time();
+    nw_timer_start(&retry);
+    nw_timer_start(&zero);
+    nw_timer_start(&whole);
+    nw_timer_start(&again_repeat);
+    nw_timer_start(&restart);
+    nw_loop_run();
+
+    CHECK_EQ(retries, 4);
+    for (int i = 1; i <= 4; ++i)
+        CHECK(again_at[i] - again_at[i - 1] >= 0.045);
+    /* of interval 0: in the next turn of the loop, as before */
+    CHECK_EQ(zeros, 3);
+    CHECK(whole_at - stopped_at >= 0.19);
+    CHECK_EQ(repeats, 2);
+    CHECK(repeat_at[0] - stopped_at >= 0.19);
+    CHECK(repeat_at[1] - repeat_at[0] >= 0.15);
+}
+
 int main(void)
 {
     nw_timer once, repeat, never;
@@ -80,5 +150,6 @@ int main(void)
     CHECK(!nw_timer_active(&repeat));
 
     test_late_start();
+    test_start_again();
     return 0;
 }

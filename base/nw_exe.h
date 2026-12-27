@@ -12,6 +12,10 @@
 
 # include "nw_loop.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_exe is one thread and one queue. any thread adds a task, which is a
  * block of bytes of yours, and the thread of the exe is given the tasks
@@ -228,6 +232,10 @@ void nw_exe_stop(nw_exe *exe);
  * it. no other thread may still be using the exe. not to be called from a
  * callback of this exe */
 void nw_exe_release(nw_exe *exe);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif
 

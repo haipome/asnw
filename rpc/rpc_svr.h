@@ -9,6 +9,10 @@
 # include "nw_svr.h"
 # include "nw_hub.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * rpc_svr is a nw_svr that receives and sends rpc_pkg. it answers the
  * heartbeats of its clients and closes a connection that sent no
@@ -197,5 +201,9 @@ int rpc_hub_send(rpc_svr *svr, uint64_t id, const void *data, size_t size);
  * memory ran out or some thread could not be reached (queue_limit): the
  * others still get it */
 int rpc_svr_broadcast(rpc_svr *svr, rpc_pkg *pkg);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

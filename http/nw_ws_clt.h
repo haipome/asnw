@@ -15,6 +15,10 @@
 # include "nw_timer.h"
 # include "nw_http.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a client keeps one connection to the server of its url, on the loop of the
  * thread that created it, where all of it happens. nw_clt makes the
@@ -221,5 +225,9 @@ int nw_ws_clt_send_binary(nw_ws_clt *ws, const void *data, size_t size);
 /* close at once, without on_close, and free the client. not from a callback
  * of it */
 void nw_ws_clt_release(nw_ws_clt *ws);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

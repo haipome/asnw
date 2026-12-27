@@ -1,5 +1,6 @@
 /*
- * c1000k test: server listening on 100 ports.
+ * c1000k test: server listening on 100 ports. start it before c1000k_client;
+ * both raise their limit of open files over a million, which takes root.
  */
 
 # include <stdio.h>

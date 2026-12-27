@@ -14,6 +14,10 @@
 # include "nw_hub.h"
 # include "nw_http.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_ws_svr is a websocket server: clients connect to its tcp or unix
  * stream binds, upgrade with the usual http handshake, and from then on
@@ -407,5 +411,9 @@ void nw_ws_close(nw_ses *ses, uint16_t code, const char *reason);
 /* the same by id. nothing happens if the connection is gone. return 0, or
  * -1 if, with threads, the request could not be queued */
 int nw_ws_close_id(nw_ws_svr *svr, uint64_t id, uint16_t code, const char *reason);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

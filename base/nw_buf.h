@@ -8,6 +8,10 @@
 # include <stdint.h>
 # include <stdlib.h>
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * these are the building blocks nw_ses uses for its read buffer and pending
  * send list. you only need them directly to share one nw_buf_pool between
@@ -154,5 +158,9 @@ void nw_cache_release(nw_cache *cache);
 /* the same for the free objects of a cache, and NW_CACHE_MIN_FREE. a pointer
  * that somebody kept to an object freed this way points to nothing */
 uint32_t nw_cache_shrink(nw_cache *cache, uint32_t keep);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

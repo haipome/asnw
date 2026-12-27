@@ -16,6 +16,10 @@
 # include "nw_timer.h"
 # include "nw_dns.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a pool is a few connections to one server, each watched on the loop of
  * the thread that created the pool, where everything of it happens: the
@@ -288,6 +292,10 @@ void as_redis_get_stats(as_redis_pool *pool, as_redis_stats *stats);
 /* close the connections and free the pool. every command not answered yet
  * is, with AS_REDIS_SHUTDOWN. not from a callback of the pool */
 void as_redis_release(as_redis_pool *pool);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif
 

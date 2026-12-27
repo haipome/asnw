@@ -6,10 +6,10 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 
 - **For servers that run for long:** daemons that are started once and stay up.
 - **One event loop per thread, no locks in the callbacks.** When one thread is not enough there are a thread pool, servers on several threads or processes, and threads that each own a part of the state.
-- **No dependency but libev.** HTTP and WebSocket, a library of their own on top, also need zlib and libcurl.
+- **No dependency but libev.** WebSocket also needs zlib, and the HTTP client libcurl, each a library of its own.
 - **No TLS, by design.** Only the HTTP client has it, from libcurl. For the rest put something in front that does it (nginx, haproxy, stunnel ...).
 
-**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [base/AGENTS.md](base/AGENTS.md) has the rules that are easy to get wrong and the design decisions, written for AI agents and useful to people too.
+**The headers are the reference.** Each one starts with an overview of its module and documents every field, callback and function. This page only shows what there is and what to know first. [base/AGENTS.md](base/AGENTS.md) has the rules that are easy to get wrong, [AGENTS.md](AGENTS.md) the design decisions and how to change the library, both written for AI agents and useful to people too.
 
 ## What is in it
 
@@ -58,23 +58,29 @@ You describe a server or a client with a config struct and a few callbacks; asnw
 With gcc or clang, on Linux:
 
 ```
-sudo apt-get install build-essential libev-dev zlib1g-dev libcurl4-openssl-dev
-make lib                    # libasnw.a, libnwhttp.a and librpc.a into build/debug
+sudo apt-get install build-essential libev-dev
+make lib                    # the library, the HTTP server and rpc, into build/debug
 make lib VARIANT=release    # optimized, into build/release
-make as_redis               # one client, with libasnw.a: as_mysql, as_pgsql, as_kafka
+make ws                     # WebSocket, needs zlib1g-dev
+make httpclt                # the HTTP client, needs libcurl4-openssl-dev
+make as_redis               # one client, needs its library: as_mysql, as_pgsql, as_kafka
 ```
 
-Plain `make` builds the examples and the tests too, which need the libraries of all the clients, jemalloc and SQLite: `libhiredis-dev libmariadb-dev libpq-dev librdkafka-dev libjemalloc-dev libsqlite3-dev`.
+Plain `make` builds all of it, the examples and the tests too, which need the libraries of all the clients, jemalloc and SQLite: `zlib1g-dev libcurl4-openssl-dev libhiredis-dev libmariadb-dev libpq-dev librdkafka-dev libjemalloc-dev libsqlite3-dev`.
 
 What a program links:
 
 | It uses | Include path | Link with |
 |---------|--------------|-----------|
 | the library | `base/` | `-lasnw -lev -lpthread` |
-| HTTP or WebSocket | `base/ http/` | `-lnwhttp -lasnw -lev -lpthread -lz`, and `-lcurl` for `nw_http_clt` |
+| `nw_http_svr` | `base/ http/` | `-lnwhttp -lasnw -lev -lpthread` |
+| `nw_ws_svr`, `nw_ws_clt` | `base/ http/` | `-lnwws -lnwhttp -lasnw -lev -lpthread -lz` |
+| `nw_http_clt` | `base/ http/` | `-lnwhttpclt -lasnw -lcurl -lev -lpthread` |
 | a client | `base/ clients/` | `-las_redis -lasnw -lhiredis -lev -lpthread` |
 
-`base/` can be copied into another project as it is, under any name: its own makefile builds an optimized `libasnw.a`. `http/makefile` does the same for `libnwhttp.a`, with `base/` next to it.
+A C++ program (C++11 or later) includes the headers as they are, and compiles the library as C. A lambda that captures nothing can be a callback. Don't let an exception leave a callback: the C code that called it would be left half done.
+
+`base/` can be copied into another project as it is, under any name: its own makefile builds an optimized `libasnw.a`. `http/makefile` does the same for the three of `http/`, with `base/` next to it.
 
 ## A server in 40 lines
 
@@ -328,8 +334,7 @@ Built into `build/debug/example/`. How to run one is said at the start of its fi
 | `kafka_pgsql` | From Kafka to PostgreSQL, each message written once |
 | `rpc_server`, `rpc_clt` | The protocol of `rpc/`, a server and a client |
 | `timer`, `state` | Timers, and the table of pending requests |
-
-`c1000k/` has a server and a client for a test with one million connections.
+| `c1000k_server`, `c1000k_client` | A test with one million connections |
 
 ## Testing
 

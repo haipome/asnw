@@ -9,6 +9,10 @@
 
 # include "nw_sock.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_dns resolves a host name with the resolver of the system
  * (getaddrinfo: /etc/hosts, the name servers of /etc/resolv.conf, the
@@ -73,5 +77,9 @@ int nw_dns_set_threads(uint32_t count);
 
 /* what an error given to the callback means, for your log */
 const char *nw_dns_strerror(int error);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

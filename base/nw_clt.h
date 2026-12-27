@@ -15,6 +15,10 @@
 # include "nw_sock.h"
 # include "nw_timer.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_clt is a client: it keeps a connection to a server and connects again
  * by itself whenever the connection is lost or can't be established.
@@ -259,5 +263,9 @@ void nw_clt_release(nw_clt *clt);
  * when a send has failed, see nw_ses_send). dgram: the client is started
  * and, if its server was given by name, the lookup is done */
 bool nw_clt_connected(nw_clt *clt);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

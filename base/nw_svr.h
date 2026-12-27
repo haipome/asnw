@@ -14,6 +14,10 @@
 # include "nw_sock.h"
 # include "nw_timer.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /* seconds a connection of a server with proxy_protocol has to send its
  * header in */
 # define NW_SVR_PROXY_TIMEOUT 5.0
@@ -460,5 +464,9 @@ int nw_svr_add_fd(nw_svr *svr, int fd);
  * is. this is how nw_hub moves connections to its threads.
  * return 0, or -1 on failure, in which case fd is still yours to close */
 int nw_svr_add_accepted_fd(nw_svr *svr, uint32_t bind_index, int fd, nw_addr *peer_addr);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif
