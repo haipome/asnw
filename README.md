@@ -267,7 +267,7 @@ nw_svr_release(svr);        /* closes the connections, on_close for each */
 nw_loop_release();
 ```
 
-- **To let the last replies go out**, call `nw_loop_break_later(seconds)` in place of `nw_loop_break`. A `nw_http_svr` has `nw_http_svr_shutdown` for it: no new requests, those that are being handled get their answers, and after a second all is closed.
+- **To let the last replies go out**, call `nw_loop_break_later(seconds)` in place of `nw_loop_break`. A `nw_http_svr` has `nw_http_svr_shutdown` for it: no new requests, those that are being handled get their answers, and after a second all is closed. `nw_ws_svr_shutdown` tells the clients of a `nw_ws_svr` that the server goes, in the same way.
 - **Release first what takes work in, then what does it**: a server before the `nw_job` it uses.
 - **Under systemd** run in the foreground, and log to stderr or with `nw_log`. Raise `LimitNOFILE`, as every connection is a file descriptor, and keep `TimeoutStopSec` longer than the slowest `nw_job`, which can't be interrupted.
 

@@ -12,6 +12,7 @@
 # include "nw_buf.h"
 # include "nw_svr.h"
 # include "nw_hub.h"
+# include "nw_timer.h"
 # include "nw_http.h"
 
 # ifdef __cplusplus
@@ -129,6 +130,10 @@ extern "C" {
  */
 
 typedef struct nw_ws_svr nw_ws_svr;
+
+/* seconds that nw_ws_svr_shutdown leaves for the last messages, and for the
+ * clients to answer its close frame */
+# define NW_WS_SHUTDOWN_TIMEOUT 1.0
 
 typedef struct nw_ws_svr_cfg {
     /* number of entries in binds, at least 1 */
@@ -303,6 +308,9 @@ struct nw_ws_svr {
     char *protocol;
     char *origin;
     nw_cache *conn_cache;
+    /* see nw_ws_svr_shutdown. the timer closes what is still open */
+    bool shutting_down;
+    nw_timer shutdown_timer;
     /* with threads: the hub, NULL otherwise. for nw_hub_run and
      * nw_hub_post only, never to send with: see "several threads" */
     nw_hub *hub;
@@ -325,6 +333,35 @@ int nw_ws_svr_start(nw_ws_svr *svr);
 
 /* stop accepting new connections. existing ones are served on */
 int nw_ws_svr_stop(nw_ws_svr *svr);
+
+/*
+ * the end of the server, told to its clients: for a program that is asked to
+ * exit. released without it, they see a connection that broke (1006), as
+ * when the network fails.
+ *
+ *   - its ports are closed: who connects is refused, and a proxy goes on to
+ *     another server at once
+ *   - every connection gets a close frame with NW_WS_CLOSE_GOING_AWAY, after
+ *     the messages that were sent to it before, and is closed once the
+ *     client has answered. nothing can be sent to it any more, and what it
+ *     still sends is ignored
+ *   - one that has not finished the handshake is closed without a word
+ *   - what is open after NW_WS_SHUTDOWN_TIMEOUT seconds is closed then
+ *
+ * returns at once, the rest happens in the loop: let it run for as long,
+ * then release the server.
+ *
+ *   static void on_term(int signum, void *privdata)
+ *   {
+ *       nw_ws_svr_shutdown(svr);
+ *       nw_loop_break_later(NW_WS_SHUTDOWN_TIMEOUT);
+ *   }
+ *
+ * all the clients are told at the same time: tell those who write them to
+ * wait for a moment, at random, before they connect again. return 0, also
+ * if it was called before, or -1 if memory runs out.
+ */
+int nw_ws_svr_shutdown(nw_ws_svr *svr);
 
 /* close every connection (on_close is called for each) and free the
  * server; with threads, also end the worker threads. don't call it from

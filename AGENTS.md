@@ -117,9 +117,9 @@ New names follow the ones that exist:
   `nw_<module>_callback`. No `_t` suffix.
 - **Life of an object**: `create`, `start`, `stop`, `release`. `close` and
   `shutdown` act on one connection: `close` drops it now, `shutdown`
-  closes it once what is pending was sent (`nw_http_svr_shutdown`: every
-  connection of the server, after the answers to the requests that are
-  being handled). `free` gives an item back to a pool, `cancel` forgets
+  closes it once what is pending was sent (`nw_http_svr_shutdown` and
+  `nw_ws_svr_shutdown`: every connection of the server, each in the way
+  of its protocol). `free` gives an item back to a pool, `cancel` forgets
   something asynchronous.
 - **Callbacks** start with `on_`, except `decode_pkg`, which is a question,
   not an event. A connection of a server opens and closes (`on_open`,

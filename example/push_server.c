@@ -217,8 +217,9 @@ static void on_thread_stop(nw_ws_svr *worker, uint32_t index)
 
 static void on_term(int signum, void *privdata)
 {
-    nw_ws_svr_stop(svr);
-    nw_loop_break();
+    /* the clients are told that the server goes, and not cut off */
+    nw_ws_svr_shutdown(svr);
+    nw_loop_break_later(NW_WS_SHUTDOWN_TIMEOUT);
 }
 
 int main(int argc, char *argv[])
