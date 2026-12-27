@@ -9,6 +9,10 @@
 
 # include "nw_svr.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_cli gives a running program a command line: it listens on an address
  * of its own, a person connects with telnet or nc, types a line, and the
@@ -120,6 +124,10 @@ nw_cli *nw_cli_of(nw_ses *ses);
  * end a line with \n yourself. nw_ses_send does the same for bytes that
  * are ready. return as nw_ses_send: 0, or -1 if it could not be sent */
 int nw_cli_printf(nw_ses *ses, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif
 

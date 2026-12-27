@@ -10,6 +10,10 @@
 # include <stddef.h>
 # include <stdbool.h>
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a program does not include this header itself, those of nw_http_svr,
  * nw_ws_svr and nw_ws_clt do. from here it uses the request and the
@@ -206,5 +210,9 @@ bool nw_ws_reserve(uint8_t **buf, size_t *buf_size, size_t size);
 
 /* out needs (size + 2) / 3 * 4 + 1 bytes, it is '\0' terminated */
 void nw_http_base64_encode(const void *data, size_t size, char *out);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

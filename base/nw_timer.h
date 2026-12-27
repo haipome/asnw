@@ -9,6 +9,10 @@
 
 # include "nw_loop.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a nw_timer is owned by the caller (on the stack, in a struct ...) and must
  * stay valid, at the same address, for as long as it is started.
@@ -52,5 +56,9 @@ void nw_timer_stop(nw_timer *timer);
 bool nw_timer_active(nw_timer *timer);
 /* seconds until a started timer fires next */
 double nw_timer_remaining(nw_timer *timer);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

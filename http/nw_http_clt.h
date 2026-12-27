@@ -14,6 +14,10 @@
 # include "nw_loop.h"
 # include "nw_timer.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * for the APIs a service calls often: https, keep-alive, many requests at a
  * time on one thread. libcurl does the protocol (TLS, HTTP/2, chunked,
@@ -168,5 +172,9 @@ void nw_http_clt_get_stats(nw_http_clt *h, nw_http_clt_stats *stats);
 /* end every request in flight, with NW_HTTP_CLT_SHUTDOWN, and free the client.
  * not from a callback of it */
 void nw_http_clt_release(nw_http_clt *h);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

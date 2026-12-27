@@ -74,6 +74,8 @@ What a program links:
 | HTTP or WebSocket | `base/ http/` | `-lnwhttp -lasnw -lev -lpthread -lz`, and `-lcurl` for `nw_http_clt` |
 | a client | `base/ clients/` | `-las_redis -lasnw -lhiredis -lev -lpthread` |
 
+A C++ program (C++11 or later) includes the headers as they are, and compiles the library as C. A lambda that captures nothing can be a callback. Don't let an exception leave a callback: the C code that called it would be left half done.
+
 `base/` can be copied into another project as it is, under any name: its own makefile builds an optimized `libasnw.a`. `http/makefile` does the same for `libnwhttp.a`, with `base/` next to it.
 
 ## A server in 40 lines

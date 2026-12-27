@@ -13,6 +13,10 @@
 # include "nw_timer.h"
 # include "nw_dns.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * as clients/as_pgsql.h, for MySQL and MariaDB servers, with the client library
  * of MariaDB (libmariadb, "Connector/C"), whose calls have a form that does
@@ -264,5 +268,9 @@ void as_mysql_get_stats(as_mysql_pool *pool, as_mysql_stats *stats);
  * answered yet is, with AS_MYSQL_SHUTDOWN or NULL. not from a callback of the
  * pool. the connections acquired end with it */
 void as_mysql_release(as_mysql_pool *pool);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

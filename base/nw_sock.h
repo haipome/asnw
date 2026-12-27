@@ -15,6 +15,10 @@
 # include <netinet/in.h>
 # include <netinet/tcp.h>
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /* the family of a nw_addr that holds a host name. no AF_ value is that big */
 # define NW_SOCK_AF_NAME 0x10000
 /* room for a host name in a nw_addr, '\0' included. it shares the place of
@@ -161,5 +165,9 @@ int nw_sock_set_reuse_addr(int sockfd);
  * address and port at the same time (SO_REUSEPORT): the kernel spreads the
  * connections (tcp) or the datagrams (udp) over them. tcp and udp only */
 int nw_sock_set_reuse_port(int sockfd);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

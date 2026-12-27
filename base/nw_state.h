@@ -13,6 +13,10 @@
 # include "nw_buf.h"
 # include "nw_dict.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_state keeps track of things you are waiting for, each with a timeout.
  *
@@ -119,5 +123,9 @@ void nw_state_release(nw_state *state);
 void nw_state_iter_init(nw_state_iterator *iter, nw_state *state);
 /* the next entry, NULL when all were visited */
 nw_state_entry *nw_state_next(nw_state_iterator *iter);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

@@ -10,6 +10,10 @@
 
 # include "nw_svr.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_hub is a nw_svr on several threads. one thread, the one that creates
  * the hub, accepts the connections and deals them out in turn to a number
@@ -308,5 +312,9 @@ nw_svr *nw_hub_svr(nw_hub *hub);
 
 /* the index of the worker a connection id belongs to */
 uint32_t nw_hub_index_of(uint64_t id);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

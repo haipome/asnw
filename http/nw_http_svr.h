@@ -22,6 +22,10 @@
 # include "nw_timer.h"
 # include "nw_http.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_http_svr is a http server: it receives requests on its tcp or unix
  * stream binds, hands every complete request to on_request and sends the
@@ -288,5 +292,9 @@ int nw_http_reply_id(nw_http_svr *svr, uint64_t id, nw_http_response *rsp);
 /* shortcut for a response that is only a status and a body. content_type
  * may be NULL when there is no body */
 int nw_http_reply_body(nw_ses *ses, int status, const char *content_type, const void *body, size_t size);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

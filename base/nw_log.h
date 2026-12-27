@@ -11,6 +11,10 @@
 # include <stdarg.h>
 # include <stdbool.h>
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a thread that logs formats the line on its own stack and copies it into
  * the buffer of the log, a place taken with one compare and swap, as
@@ -296,5 +300,9 @@ void nw_log_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
             nw_log_backtrace(nw_log_default); \
     } \
 } while (0)
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

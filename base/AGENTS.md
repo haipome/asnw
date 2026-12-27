@@ -361,6 +361,9 @@ them again without a new reason:
   `__thread`), no C++, no new dependency (zlib and libcurl are the
   ones taken, and only by `http/`), no configuration knob without a user
   for it. A fixed constant beats an option.
+- **The headers are for C++ too** (C++11). A new one has its declarations
+  in `extern "C"`, after its includes, as the others do, and goes into
+  `unittest/t_cpp.cpp`.
 
 ## Names
 

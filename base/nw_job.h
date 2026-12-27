@@ -12,6 +12,10 @@
 # include "nw_loop.h"
 # include "nw_buf.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * nw_job is a thread pool for work that would block the event loop: a
  * database query, a disk read, heavy computation.
@@ -164,5 +168,9 @@ uint32_t nw_job_pending(nw_job *job);
  * loop thread, not from a callback of this pool, and only when no other
  * thread can call nw_job_add any more (release the hub first) */
 void nw_job_release(nw_job *job);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

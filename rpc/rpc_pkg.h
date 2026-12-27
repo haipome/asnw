@@ -5,9 +5,14 @@
 # ifndef _RPC_PKG_H_
 # define _RPC_PKG_H_
 
+# include <assert.h>
 # include <stddef.h>
 # include <stdint.h>
 # include "nw_ses.h"
+
+# ifdef __cplusplus
+extern "C" {
+# endif
 
 /*
  * rpc/ is a small rpc protocol on top of nw_svr and nw_clt, and an
@@ -77,7 +82,7 @@ typedef struct rpc_pkg {
 
 /* size of the header on the wire */
 # define RPC_PKG_HEAD_SIZE offsetof(rpc_pkg, ext)
-_Static_assert(RPC_PKG_HEAD_SIZE == 40, "the header of rpc_pkg is 40 bytes on the wire");
+static_assert(RPC_PKG_HEAD_SIZE == 40, "the header of rpc_pkg is 40 bytes on the wire");
 
 /*
  * the decode_pkg callback for nw_svr / nw_clt. checks magic, size and
@@ -191,5 +196,9 @@ uint32_t rpc_checksum(uint32_t sum, const void *data, size_t size);
 
 /* reserved command, don't use 0 for your own packets */
 # define RPC_CMD_HEARTBEAT 0
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

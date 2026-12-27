@@ -8,6 +8,10 @@
 # include "rpc_clt.h"
 # include "nw_state.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a pool is a few connections to one service, each a rpc_clt with the same
  * list of servers. rpc_pool_call sends a request, and its callback is told
@@ -153,5 +157,9 @@ void rpc_pool_get_stats(rpc_pool *pool, rpc_pool_stats *stats);
 /* close the connections and free the pool. every request without a reply
  * is told RPC_POOL_SHUTDOWN. not from a callback of the pool */
 void rpc_pool_release(rpc_pool *pool);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif

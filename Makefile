@@ -41,6 +41,8 @@ LDFLAGS_cov    := --coverage
 LDFLAGS_shrink := $(LDFLAGS_asan)
 
 CFLAGS  := $(CFLAGS_COMMON) $(CFLAGS_$(VARIANT))
+# for the test of the headers in C++, all else is C
+CXXFLAGS := $(patsubst -std=%,-std=c++11,$(CFLAGS))
 LDFLAGS := $(LDFLAGS_$(VARIANT))
 LDLIBS  := -lev -lpthread -lz
 
@@ -72,8 +74,8 @@ CLIENT_LIBS := $(PGSQL_LIB) $(MYSQL_LIB) $(REDIS_LIB) $(KAFKA_LIB)
 EXAMPLE_SRC := $(wildcard example/*.c) $(wildcard c1000k/*.c)
 EXAMPLES    := $(patsubst %.c,$(B)/%,$(EXAMPLE_SRC))
 
-UT_SRC := $(wildcard unittest/*.c)
-UT_BIN := $(patsubst %.c,$(B)/%,$(UT_SRC))
+UT_SRC := $(wildcard unittest/*.c) $(wildcard unittest/*.cpp)
+UT_BIN := $(addprefix $(B)/,$(basename $(UT_SRC)))
 
 .PHONY: all lib examples tests check check-asan check-tsan check-valgrind coverage lint clean check-shrink
 .PHONY: clients as_pgsql as_mysql as_redis as_kafka
@@ -94,6 +96,10 @@ tests: $(UT_BIN) $(B)/unittest/clock_jump.so $(B)/unittest/clock_boundary.so
 $(B)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(B)/%.o: %.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
 $(LIB): $(LIB_OBJ)
 	rm -f $@
@@ -150,6 +156,10 @@ $(KAFKA_USERS): LDLIBS := $(KAFKA_LIB) $(LIB) -lrdkafka $(LDLIBS)
 $(B)/example/kafka_pgsql.o: CFLAGS += $(PGSQL_CFLAGS)
 $(B)/example/kafka_pgsql: $(KAFKA_LIB) $(PGSQL_LIB)
 $(B)/example/kafka_pgsql: LDLIBS := $(KAFKA_LIB) $(PGSQL_LIB) $(LIB) -lrdkafka -lpq $(LDLIBS)
+# every header, and so every library
+$(B)/unittest/t_cpp.o: CXXFLAGS += $(PGSQL_CFLAGS) $(MYSQL_CFLAGS) $(HTTP_CFLAGS)
+$(B)/unittest/t_cpp: $(CLIENT_LIBS)
+$(B)/unittest/t_cpp: LDLIBS := $(CLIENT_LIBS) $(LIB) -lpq -lmariadb -lhiredis -lrdkafka -lcurl $(LDLIBS) -lstdc++
 
 # the memcached and redis_list examples run on jemalloc, but not under a
 # sanitizer, which brings its own malloc

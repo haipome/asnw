@@ -15,6 +15,10 @@
 # include "nw_loop.h"
 # include "nw_timer.h"
 
+# ifdef __cplusplus
+extern "C" {
+# endif
+
 /*
  * a producer is one librdkafka handle, owned by the loop of the thread that
  * created it: messages are given there, and their callbacks are called
@@ -411,5 +415,9 @@ void as_kafka_consumer_resume(as_kafka_consumer *c);
  * and finds a member that is gone sooner too. no on_message comes from
  * inside. not from a callback of the consumer */
 void as_kafka_consumer_release(as_kafka_consumer *c);
+
+# ifdef __cplusplus
+}
+# endif
 
 # endif
