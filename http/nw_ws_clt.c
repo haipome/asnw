@@ -161,6 +161,17 @@ static void fail(nw_ws_clt *ws, const char *fmt, const char *detail)
     drop(ws);
 }
 
+/* the server did what it must not: it is told so first. the close frame is
+ * the last one that is sent, whatever on_error does */
+static void refuse(nw_ws_clt *ws, int code, const char *fmt, const char *detail)
+{
+    if (ws->state == OPEN) {
+        ws->state = CLOSING;
+        send_close(ws, code, NULL);
+    }
+    fail(ws, fmt, detail);
+}
+
 static void on_timeout(nw_timer *timer, void *privdata)
 {
     nw_ws_clt *ws = privdata;
@@ -426,6 +437,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
             (opcode > NW_WS_OP_BINARY && opcode < NW_WS_OP_CLOSE) || opcode > NW_WS_OP_PONG ||
             (control && (!fin || size > 125))) {
         snprintf(ws->recv.error, sizeof(ws->recv.error), "protocol error in a frame");
+        ws->recv.error_code = NW_WS_CLOSE_PROTOCOL_ERROR;
         return max;
     }
     if (size == 126) {
@@ -444,6 +456,7 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
     /* the length is checked before it is added to: it can be anything */
     if (size > ws->cfg.max_message_size) {
         snprintf(ws->recv.error, sizeof(ws->recv.error), "a message over %u bytes", ws->cfg.max_message_size);
+        ws->recv.error_code = NW_WS_CLOSE_TOO_BIG;
         return max;
     }
     ws->recv.header_size = header;
@@ -501,8 +514,12 @@ static void deliver(nw_ws_clt *ws)
     if (ws->recv.msg_deflated) {
         ssize_t n = inflate_message(ws);
         ws->recv.msg_size = 0;
+        if (n == -2) {
+            refuse(ws, NW_WS_CLOSE_TOO_BIG, "%s", "a message too big when inflated");
+            return;
+        }
         if (n < 0) {
-            fail(ws, "%s", n == -2 ? "a message too big when inflated" : "a compressed message that is broken");
+            refuse(ws, NW_WS_CLOSE_INVALID_DATA, "%s", "a compressed message that is broken");
             return;
         }
         ws->type.on_message(ws, binary, ws->recv.inflated, n);
@@ -534,8 +551,16 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
         return;
     case NW_WS_OP_CLOSE: {
         int code = NW_WS_CLOSE_NO_STATUS;
+        if (size == 1) {
+            refuse(ws, NW_WS_CLOSE_PROTOCOL_ERROR, "%s", "half a code in a close frame");
+            return;
+        }
         if (size >= 2) {
             code = (payload[0] << 8) | payload[1];
+            if (!nw_ws_close_code_valid(code)) {
+                refuse(ws, NW_WS_CLOSE_PROTOCOL_ERROR, "%s", "a close frame with a code that is none");
+                return;
+            }
             size_t len = size - 2 < sizeof(ws->close.reason) - 1 ? size - 2 : sizeof(ws->close.reason) - 1;
             memcpy(ws->close.reason, payload + 2, len);
             ws->close.reason[len] = 0;
@@ -554,7 +579,7 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
     case NW_WS_OP_TEXT:
     case NW_WS_OP_BINARY:
         if (ws->recv.in_message) {
-            fail(ws, "%s", "a message began inside another");
+            refuse(ws, NW_WS_CLOSE_PROTOCOL_ERROR, "%s", "a message began inside another");
             return;
         }
         ws->recv.in_message = true;
@@ -564,13 +589,13 @@ static void on_frame(nw_ws_clt *ws, uint8_t *frame)
         break;
     default:
         if (!ws->recv.in_message) {
-            fail(ws, "%s", "a continuation of no message");
+            refuse(ws, NW_WS_CLOSE_PROTOCOL_ERROR, "%s", "a continuation of no message");
             return;
         }
         break;
     }
     if (ws->recv.msg_size + size > ws->cfg.max_message_size) {
-        fail(ws, "a message over %s bytes", "max_message_size");
+        refuse(ws, NW_WS_CLOSE_TOO_BIG, "a message over %s bytes", "max_message_size");
         return;
     }
     if (!nw_ws_reserve(&ws->recv.msg, &ws->recv.msg_cap, ws->recv.msg_size + size + 4)) {
@@ -590,7 +615,7 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
         char error[sizeof(ws->recv.error)];
         snprintf(error, sizeof(error), "%s", ws->recv.error);
         ws->recv.error[0] = 0;
-        fail(ws, "%s", error);
+        refuse(ws, ws->recv.error_code, "%s", error);
         return;
     }
     if (ws->state == HANDSHAKE) {

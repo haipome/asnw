@@ -39,14 +39,6 @@
  * what the server keeps per connection, it is the privdata of the session
  */
 
-/* the codes a close frame may carry (RFC 6455 7.4): 1005, 1006 and 1015
- * are for reporting only and never sent, 3000..4999 are for libraries
- * and applications */
-static bool close_code_valid(uint16_t code)
-{
-    return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
-}
-
 typedef struct nw_ws_conn {
     /* the handshake is done, frames from here on */
     bool upgraded;
@@ -75,6 +67,8 @@ typedef struct nw_ws_conn {
     char *message;
     size_t message_size;
     size_t message_total;
+    /* of the first close frame, theirs or ours, see nw_ws_close_code */
+    uint16_t close_code;
     nw_ws_ping ping;
     void *privdata;
 } nw_ws_conn;
@@ -693,6 +687,8 @@ static void ws_close(nw_ses *ses, nw_ws_conn *conn, uint16_t code, const char *r
 
     if (send_frame(ses, NW_WS_OP_CLOSE, payload, payload_size) < 0)
         return;
+    if (conn->close_code == 0)
+        conn->close_code = code;
     /* nothing is sent after the close frame, what the client still sends
      * is ignored, and the connection ends when it hangs up */
     nw_svr_shutdown(ses->svr, ses);
@@ -1156,11 +1152,12 @@ static void on_frame(nw_ws_svr *svr, nw_ses *ses, nw_ws_conn *conn, uint8_t *fra
             }
             if (size >= 2) {
                 code = (uint16_t)(((uint8_t)payload[0] << 8) | (uint8_t)payload[1]);
-                if (!close_code_valid(code)) {
+                if (!nw_ws_close_code_valid(code)) {
                     ws_fail(svr, ses, conn, NW_WS_CLOSE_PROTOCOL_ERROR);
                     return;
                 }
             }
+            conn->close_code = size >= 2 ? code : NW_WS_CLOSE_NO_STATUS;
             ws_close(ses, conn, code, NULL);
         }
         return;
@@ -1269,12 +1266,17 @@ static void on_recv_pkg(nw_ses *ses, void *data, size_t size)
 static void on_open(nw_ses *ses)
 {
     nw_svr_set_deadline(ses->svr, ses, NW_WS_HANDSHAKE_TIMEOUT);
+    /* accepted just before, it was on its way to this thread */
+    if (nw_ws_svr_of(ses)->shutting_down)
+        nw_svr_shutdown(ses->svr, ses);
 }
 
 static void on_close(nw_ses *ses)
 {
     nw_ws_svr *svr = nw_ws_svr_of(ses);
     nw_ws_conn *conn = ses->privdata;
+    if (conn->close_code == 0)
+        conn->close_code = NW_WS_CLOSE_ABNORMAL;
     if (conn->opened && svr->type.on_close)
         svr->type.on_close(ses);
     if (conn->privdata) {
@@ -1283,6 +1285,12 @@ static void on_close(nw_ses *ses)
     }
     free(conn->message);
     conn->message = NULL;
+}
+
+int nw_ws_close_code(nw_ses *ses)
+{
+    nw_ws_conn *conn = ses->privdata;
+    return conn->close_code;
 }
 
 int nw_ws_close_id(nw_ws_svr *svr, uint64_t id, uint16_t code, const char *reason)
@@ -1349,8 +1357,20 @@ static void on_timeout(nw_ses *ses)
     }
 }
 
+/* the time of the shutdown is over */
+static void on_shutdown_timer(nw_timer *timer, void *privdata)
+{
+    nw_ws_svr *svr = privdata;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr->raw_svr);
+    while ((ses = nw_svr_next(&iter)) != NULL)
+        nw_svr_close(svr->raw_svr, ses);
+}
+
 static void ws_svr_free(nw_ws_svr *svr)
 {
+    nw_timer_stop(&svr->shutdown_timer);
     if (svr->raw_svr)
         nw_svr_release(svr->raw_svr);
     if (svr->conn_cache)
@@ -1426,6 +1446,7 @@ static nw_ws_svr *ws_svr_new(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *pri
             ws_svr_free(svr);
             return NULL;
         }
+        nw_timer_set(&svr->shutdown_timer, NW_WS_SHUTDOWN_TIMEOUT, false, on_shutdown_timer, svr);
     }
     if (raw_cfg_out)
         *raw_cfg_out = raw_cfg;
@@ -1519,7 +1540,31 @@ nw_ws_svr *nw_ws_svr_create(nw_ws_svr_cfg *cfg, nw_ws_svr_type *type, void *priv
     return svr;
 }
 
-/* these three are for the server nw_ws_svr_create returned, not for the
+/* on the thread of the connections */
+static void shutdown_conns(nw_ws_svr *svr)
+{
+    svr->shutting_down = true;
+    nw_svr_iterator iter;
+    nw_ses *ses;
+    nw_svr_iter_init(&iter, svr->raw_svr);
+    while ((ses = nw_svr_next(&iter)) != NULL) {
+        nw_ws_conn *conn = ses->privdata;
+        if (conn->upgraded)
+            nw_ws_close(ses, NW_WS_CLOSE_GOING_AWAY, "shutdown");
+        else
+            /* not closed right here: it may be the one whose on_upgrade
+             * is running */
+            nw_svr_shutdown(svr->raw_svr, ses);
+    }
+    nw_timer_start(&svr->shutdown_timer);
+}
+
+static void worker_shutdown(nw_hub *hub, void *privdata)
+{
+    shutdown_conns(nw_hub_svr(hub)->privdata);
+}
+
+/* these four are for the server nw_ws_svr_create returned, not for the
  * one of a worker thread */
 int nw_ws_svr_start(nw_ws_svr *svr)
 {
@@ -1533,6 +1578,25 @@ int nw_ws_svr_stop(nw_ws_svr *svr)
     if (svr->front)
         return -1;
     return svr->hub ? nw_hub_stop(svr->hub) : nw_svr_stop(svr->raw_svr);
+}
+
+int nw_ws_svr_shutdown(nw_ws_svr *svr)
+{
+    if (svr->front)
+        return -1;
+    if (svr->shutting_down)
+        return 0;
+    if (svr->hub && nw_hub_run(svr->hub, worker_shutdown, NULL, NULL, NULL) < 0)
+        return -1;
+    /* not only stopped: the kernel would go on to take connections, which
+     * nobody serves */
+    for (uint32_t i = 0; i < svr->raw_svr->bind_count; ++i)
+        nw_ses_close(&svr->raw_svr->binds[i]);
+    if (svr->hub)
+        svr->shutting_down = true;
+    else
+        shutdown_conns(svr);
+    return 0;
 }
 
 void nw_ws_svr_release(nw_ws_svr *svr)
